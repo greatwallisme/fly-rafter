@@ -43,20 +43,83 @@ pub fn canonical_path(path: &str) -> String {
 /// policy's workspace root, the host `/tmp`, and the per-user platform
 /// temp dir (the real temp area for mkstemp-family tools; omitting it
 /// would deny what the mode promises).
-#[must_use]
-pub fn writable_roots(mode: SandboxMode, workspace_root: &str) -> Vec<String> {
+/// The workspace-owned writable roots (workspace plus explicit extra
+/// directories) as a canonical, deduplicated allow-list.
+///
+/// # Errors
+///
+/// An explicit extra directory that cannot be inspected, is not a
+/// directory, or uses a symlinked spelling.
+pub fn workspace_writable_roots(
+    mode: SandboxMode,
+    workspace_root: &str,
+    additional: &[String],
+) -> Result<Vec<String>, String> {
     if mode != SandboxMode::WorkspaceWrite {
-        return Vec::new();
+        return Ok(Vec::new());
+    }
+    let mut roots = vec![canonical_path(workspace_root)];
+    for path in additional {
+        let quoted = serde_json::to_string(path).unwrap_or_else(|_| format!("\"{path}\""));
+        let physical = std::fs::canonicalize(path).map_err(|error| {
+            format!(
+                "Invalid additional writable directory {quoted}: cannot read the directory: {error}"
+            )
+        })?;
+        let physical = physical.to_string_lossy().into_owned();
+        if !std::path::Path::new(&physical).is_dir() {
+            return Err(format!(
+                "Invalid additional writable directory {quoted}: expected an existing directory"
+            ));
+        }
+        if path != &physical {
+            return Err(format!(
+                "Invalid additional writable directory {quoted}: use the physical directory path {}; symlinked grants are not supported",
+                serde_json::to_string(&physical).unwrap_or_default()
+            ));
+        }
+        if !roots.contains(&physical) {
+            roots.push(physical);
+        }
+    }
+    Ok(roots)
+}
+
+/// The roots one confined execution may WRITE under (dsh `writableRoots`): the mode's meaning as a canonical, deduplicated allow-list.
+///
+/// `read-only` allows nothing; `workspace-write` allows the
+/// policy's workspace root, its explicit extra directories, the host
+/// `/tmp`, and the per-user platform temp dir.
+///
+/// # Errors
+///
+/// An explicit extra directory that cannot be inspected, is not a
+/// directory, or uses a symlinked spelling (the dsh
+/// `SandboxInvalidRootError` family).
+pub fn writable_roots_with_additional(
+    mode: SandboxMode,
+    workspace_root: &str,
+    additional: &[String],
+) -> Result<Vec<String>, String> {
+    if mode != SandboxMode::WorkspaceWrite {
+        return Ok(Vec::new());
     }
     let tempdir = std::env::temp_dir().to_string_lossy().into_owned();
-    let mut roots: Vec<String> = Vec::with_capacity(3);
-    for raw in [workspace_root, "/tmp", tempdir.as_str()] {
+    let mut roots = workspace_writable_roots(mode, workspace_root, additional)?;
+    for raw in ["/tmp", tempdir.as_str()] {
         let canonical = canonical_path(raw);
         if !roots.contains(&canonical) {
             roots.push(canonical);
         }
     }
-    roots
+    Ok(roots)
+}
+
+/// The roots one confined execution may WRITE under (the no-additional
+/// convenience over [`writable_roots_with_additional`]).
+#[must_use]
+pub fn writable_roots(mode: SandboxMode, workspace_root: &str) -> Vec<String> {
+    writable_roots_with_additional(mode, workspace_root, &[]).unwrap_or_default()
 }
 
 #[cfg(test)]

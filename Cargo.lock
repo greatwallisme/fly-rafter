@@ -1493,6 +1493,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-exec-host"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-exec-host-policy"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-feedback"
 version = "0.1.0"
 dependencies = [
@@ -2026,6 +2048,16 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "zstd 0.14.3",
+]
+
+[[package]]
+name = "fr-session-environment"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-wire",
+ "serde_json",
 ]
 
 [[package]]

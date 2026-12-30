@@ -7,12 +7,12 @@
 //! directory leg over the `'fs'` service's resolve/stat/processPath
 //! selectors.
 
-use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
+use dougong_abi::{HostExports, MODE_WATERFALL, STATUS_CAPACITY, STATUS_OK};
 use serde_json::Value;
 
-use crate::core::{AbortProbe, AgentInject, ColdLog, SessionLog};
+use crate::core::{AbortProbe, AccessSeam, AgentInject, ColdLog, SessionLog};
 use crate::wire::{
-    CHANGE_EVENT, METHOD_CONTEXT_TEXT, METHOD_FOLD, ROOT_CHANGE_EVENT, SERVICE_NAME,
+    CHANGE_EVENT, ExecutionHost, METHOD_CONTEXT_TEXT, METHOD_FOLD, ROOT_CHANGE_EVENT, SERVICE_NAME,
 };
 use fr_wire::outbound::error_message;
 use fr_wire::services::{agent, session_persistence, session_projections, system_prompt, tools};
@@ -56,6 +56,53 @@ impl Outbound {
                     service.as_ptr(),
                     service.len(),
                     method,
+                    body.as_ptr(),
+                    body.len(),
+                    buffer.as_mut_ptr(),
+                    buffer.len(),
+                    &raw mut written,
+                )
+            };
+            match status {
+                STATUS_OK => {
+                    buffer.truncate(written);
+                    return Ok(buffer);
+                }
+                STATUS_CAPACITY => {
+                    if buffer.len() >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                        return Err((
+                            status,
+                            "out-buffer exhausted at the documented ceiling".to_owned(),
+                        ));
+                    }
+                    buffer.resize(buffer.len() * 2, 0);
+                }
+                failed => {
+                    let detail =
+                        String::from_utf8_lossy(&buffer[..written.min(buffer.len())]).to_string();
+                    return Err((failed, detail));
+                }
+            }
+        }
+    }
+
+    /// Dispatches one waterfall event with the growable buffer protocol.
+    ///
+    /// # Errors
+    ///
+    /// The host refusal status plus the JSON detail document.
+    pub fn dispatch(&self, event: &str, body: &[u8]) -> Result<Vec<u8>, (i32, String)> {
+        let mut buffer = vec![0_u8; fr_wire::outbound::INITIAL_REPLY_CAPACITY];
+        loop {
+            let mut written: usize = 0;
+            // SAFETY: the copied vtable is live for the activation; the
+            // call runs on a host-invoked foreign entry's thread.
+            let status = unsafe {
+                (self.0.dispatch)(
+                    self.0.host_handle,
+                    event.as_ptr(),
+                    event.len(),
+                    MODE_WATERFALL,
                     body.as_ptr(),
                     body.len(),
                     buffer.as_mut_ptr(),
@@ -214,6 +261,67 @@ impl SessionLog for WireSessionLog {
             )
             .map(|_| ())
             .map_err(|(_, detail)| error_message(&detail))
+    }
+
+    fn append_host(&self, id: &str, cwd: &str, host: Option<&ExecutionHost>) -> Result<(), String> {
+        let change = crate::wire::WorkspaceRootChange {
+            cwd: cwd.to_owned(),
+            host: host.cloned(),
+        };
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "id": id,
+            "type": ROOT_CHANGE_EVENT,
+            "data": change,
+        }))
+        .map_err(|error| format!("session append encode failed: {error}"))?;
+        self.outbound
+            .require(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_SESSION_APPEND,
+                &bytes,
+            )
+            .map(|_| ())
+            .map_err(|(_, detail)| error_message(&detail))
+    }
+}
+
+/// The `working-directory/access` waterfall over the host dispatch face.
+#[derive(Debug, Clone, Copy)]
+pub struct WireAccess {
+    outbound: Outbound,
+}
+
+impl WireAccess {
+    /// One access seam over one outbound face.
+    #[must_use]
+    pub const fn new(outbound: Outbound) -> Self {
+        Self { outbound }
+    }
+}
+
+impl AccessSeam for WireAccess {
+    fn check(&self, request: &Value) -> Result<(), String> {
+        let bytes = serde_json::to_vec(request)
+            .map_err(|error| format!("access request encode failed: {error}"))?;
+        // The waterfall must originate on a plugin-owned thread: a service
+        // entry (for example the prompt registry reading the working-directory
+        // context) runs as a foreign entry whose thread dougong refuses for
+        // dispatch. A scoped thread is owned by this activation and joins
+        // before the call returns.
+        let outbound = self.outbound;
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || outbound.dispatch(crate::wire::ACCESS_EVENT, &bytes))
+                .join()
+                .unwrap_or_else(|_| {
+                    Err((
+                        dougong_abi::STATUS_FAILED,
+                        "access waterfall dispatch thread panicked".to_owned(),
+                    ))
+                })
+        })
+        .map(|_| ())
+        .map_err(|(_, detail)| error_message(&detail))
     }
 }
 

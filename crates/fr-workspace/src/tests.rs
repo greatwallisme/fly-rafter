@@ -813,3 +813,119 @@ fn start_refuses_two_workspaces_claiming_one_path() {
     let error = t.registry.start().expect_err("duplicate path refuses");
     assert!(error.contains("is claimed by both workspace"), "{error}");
 }
+
+#[test]
+fn environments_v3_create_set_resources_and_resolve_by_session() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.paths.directory("/tmp/extra");
+    let (view, _) = t.registry.create("/tmp/ws-a").expect("creates");
+    assert_ne!(view.default_environment_id, "");
+    assert_eq!(view.path, "/tmp/ws-a");
+    let environment = t
+        .registry
+        .environment_get(&view.default_environment_id)
+        .expect("environment get")
+        .expect("environment exists");
+    assert_eq!(environment.resources[0].path, "/tmp/ws-a");
+    let updated = t
+        .registry
+        .environment_set_resources(
+            &view.default_environment_id,
+            vec![
+                crate::domain::EnvironmentResource::directory("/tmp/ws-a"),
+                crate::domain::EnvironmentResource::directory("/tmp/extra"),
+            ],
+        )
+        .expect("set resources");
+    assert_eq!(updated.resources.len(), 2);
+    assert_eq!(updated.resources[1].path, "/tmp/extra");
+    let unavailable = t
+        .registry
+        .environment_unavailable(&[
+            crate::domain::EnvironmentResource::directory("/tmp/ws-a"),
+            crate::domain::EnvironmentResource::directory("/tmp/missing"),
+        ])
+        .expect("unavailable");
+    assert_eq!(unavailable.len(), 1);
+    assert_eq!(unavailable[0].path, "/tmp/missing");
+    let error = t
+        .registry
+        .environment_set_resources(
+            &view.default_environment_id,
+            vec![
+                crate::domain::EnvironmentResource::directory("/tmp/ws-a"),
+                crate::domain::EnvironmentResource::directory("/tmp/ws-a"),
+            ],
+        )
+        .expect_err("duplicate");
+    assert!(error.contains("is listed twice"), "{error}");
+    let error = t
+        .registry
+        .environment_set_resources(
+            "missing-env",
+            vec![crate::domain::EnvironmentResource::directory("/tmp/ws-a")],
+        )
+        .expect_err("unknown environment");
+    assert_eq!(error, "no environment has the id 'missing-env'");
+
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    let attached = t
+        .registry
+        .attach_session(&view.workspace_id, "s1")
+        .expect("attaches");
+    assert_eq!(attached.session_ids, vec!["s1".to_owned()]);
+    let resolved = t
+        .registry
+        .resolve_by_session("s1")
+        .expect("resolve")
+        .expect("workspace");
+    assert_eq!(resolved.workspace_id, view.workspace_id);
+    assert_eq!(resolved.default_environment_id, view.default_environment_id);
+}
+
+#[test]
+fn version_two_records_rewrite_to_environments_on_start() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.storage.set_row(
+        "w1",
+        json!({
+            "path": "/tmp/ws-a",
+            "title": "ws-a",
+            "sessionIds": [],
+            "createdAt": "2026-11-26T00:00:00.000Z",
+            "updatedAt": "2026-11-26T00:00:00.000Z",
+        }),
+    );
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+        "historyBackfillDone": true,
+        "historyAutoCreateDone": true,
+        "historyReconcileDone": true,
+    }));
+    t.registry.start().expect("starts and rewrites");
+    let row = t.row_of("w1").expect("row");
+    assert!(row.get("path").is_none());
+    let environment_id = row
+        .get("defaultEnvironmentId")
+        .and_then(serde_json::Value::as_str)
+        .expect("defaultEnvironmentId");
+    let environment = t
+        .registry
+        .environment_get(environment_id)
+        .expect("get")
+        .expect("environment");
+    assert_eq!(environment.resources[0].path, "/tmp/ws-a");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items[0].path, "/tmp/ws-a");
+    assert_eq!(baseline.items[0].default_environment_id, environment_id);
+    // The environment row is the only stored environment after the rewrite.
+    assert_eq!(
+        t.storage.environment_entries().expect("environments").len(),
+        1
+    );
+}

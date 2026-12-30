@@ -383,6 +383,18 @@ pub mod workspace {
     /// fr-own wire projection used by the webhook session-creation rollback;
     /// idempotent (an absent session leaves the record unchanged).
     pub const METHOD_DETACH_SESSION: u32 = 15;
+    /// Resolve the Workspace accounting one Session (`{sessionId}` →
+    /// `{workspace: view | null}`; the dsh `resolveBySession`).
+    pub const METHOD_RESOLVE_BY_SESSION: u32 = 16;
+    /// Read one saved environment (`{environmentId}` →
+    /// `{environment: view | null}`; the dsh `environments.get`).
+    pub const METHOD_ENVIRONMENT_GET: u32 = 17;
+    /// Replace one saved environment's resource list (`{environmentId,
+    /// resources}` → `{environment}`; the dsh `environments.setResources`).
+    pub const METHOD_ENVIRONMENT_SET_RESOURCES: u32 = 18;
+    /// Read which resources do not resolve to existing directories
+    /// (`{resources}` → `{unavailable}`; the dsh `environments.unavailable`).
+    pub const METHOD_ENVIRONMENT_UNAVAILABLE: u32 = 19;
 }
 
 /// The `'workspaceFiles'` service face (owner crate `fr-workspace`,

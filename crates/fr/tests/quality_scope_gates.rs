@@ -96,6 +96,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "sandbox-policy",
     // The session-data State Map seam (Phase 3 layering: fr-session-store).
     "session-data",
+    "session-environment",
     "session-folds",
     "session-persistence",
     "session-projections",
@@ -141,6 +142,8 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     // The dsh 0.4 Office tool and skill-provider faces.
     "document-tools",
     "skill-office",
+    "execHosts",
+    "execHostPolicy",
     // M5 Web rows (appendix v3 §9.1; PRD 4.4 amended 2026-11-23).
     "agentPresets",
     "connection",

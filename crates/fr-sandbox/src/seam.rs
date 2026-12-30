@@ -107,6 +107,10 @@ pub struct SandboxExecutionPolicy {
     /// calls, which fall back to per-call backend state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Extra writable directories under `workspace-write` (configured plus
+    /// Session registrations; absent when none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_writable_roots: Option<Vec<String>>,
 }
 
 /// Sandbox mode serde over the kebab wire words.
@@ -199,6 +203,9 @@ pub struct SandboxPolicy {
     /// Opaque identity of the calling session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Extra writable directories under `workspace-write`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_writable_roots: Option<Vec<String>>,
 }
 
 impl SandboxPolicy {
@@ -215,6 +222,7 @@ impl SandboxPolicy {
             mode,
             workspace_root: execution.workspace_root.clone(),
             session_id: execution.session_id.clone(),
+            additional_writable_roots: execution.additional_writable_roots.clone(),
         })
     }
 }

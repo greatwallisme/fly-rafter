@@ -2,7 +2,7 @@
 //! Internal platform-profile builders for the local sandbox provider
 //! (dsh `sandbox-local/src/profiles.ts`).
 
-use crate::roots::writable_roots;
+use crate::roots::{workspace_writable_roots, writable_roots_with_additional};
 use crate::seam::SandboxPolicy;
 
 /// Builds the bwrap profile arguments for one file-effect policy (dsh
@@ -30,9 +30,20 @@ pub fn bwrap_profile_args(policy: &SandboxPolicy) -> Vec<String> {
     if matches!(policy.mode, crate::seam::ConfinedMode::WorkspaceWrite) {
         args.push("--tmpfs".to_owned());
         args.push("/tmp".to_owned());
-        args.push("--bind".to_owned());
-        args.push(policy.workspace_root.clone());
-        args.push(policy.workspace_root.clone());
+        let roots = workspace_writable_roots(
+            crate::seam::SandboxMode::from(policy.mode),
+            &policy.workspace_root,
+            policy.additional_writable_roots.as_deref().unwrap_or(&[]),
+        )
+        .unwrap_or_else(|error| {
+            eprintln!("fr: sandbox: {error}");
+            vec![policy.workspace_root.clone()]
+        });
+        for root in roots {
+            args.push("--bind".to_owned());
+            args.push(root.clone());
+            args.push(root);
+        }
     }
     args
 }
@@ -51,7 +62,20 @@ pub fn landlock_profile_args(policy: &SandboxPolicy) -> Vec<String> {
     let mut read_write = vec!["/dev/null".to_owned()];
     if matches!(policy.mode, crate::seam::ConfinedMode::WorkspaceWrite) {
         read_write.push("/tmp".to_owned());
-        read_write.push(policy.workspace_root.clone());
+        let roots = workspace_writable_roots(
+            crate::seam::SandboxMode::from(policy.mode),
+            &policy.workspace_root,
+            policy.additional_writable_roots.as_deref().unwrap_or(&[]),
+        )
+        .unwrap_or_else(|error| {
+            eprintln!("fr: sandbox: {error}");
+            vec![policy.workspace_root.clone()]
+        });
+        for root in roots {
+            if !read_write.contains(&root) {
+                read_write.push(root);
+            }
+        }
     }
     let mut args = vec!["--ro".to_owned(), "/".to_owned()];
     for root in read_write {
@@ -80,7 +104,7 @@ fn sbpl_string(path: &str) -> String {
 /// Builds the sandbox-exec arguments and SBPL profile for one policy (dsh `seatbeltProfileArgs`).
 ///
 /// The writable roots come from the shared
-/// [`writable_roots`] helper (canonical, deduplicated) so the Seatbelt
+/// [`writable_roots_with_additional`] helper (canonical, deduplicated) so the Seatbelt
 /// grant and the in-process fs fence can never drift apart.
 #[must_use]
 pub fn seatbelt_profile_args(policy: &SandboxPolicy) -> Vec<String> {
@@ -90,10 +114,18 @@ pub fn seatbelt_profile_args(policy: &SandboxPolicy) -> Vec<String> {
         "(deny file-write*)".to_owned(),
         format!("(allow file-write* (literal {}))", sbpl_string("/dev/null")),
     ];
-    let roots = writable_roots(
+    let roots = writable_roots_with_additional(
         crate::seam::SandboxMode::from(policy.mode),
         &policy.workspace_root,
-    );
+        policy.additional_writable_roots.as_deref().unwrap_or(&[]),
+    )
+    .unwrap_or_else(|error| {
+        eprintln!("fr: sandbox: {error}");
+        crate::roots::writable_roots(
+            crate::seam::SandboxMode::from(policy.mode),
+            &policy.workspace_root,
+        )
+    });
     if !roots.is_empty() {
         let grants = roots
             .iter()
@@ -115,6 +147,7 @@ mod tests {
             mode,
             workspace_root: root.to_owned(),
             session_id: None,
+            additional_writable_roots: None,
         }
     }
 

@@ -748,6 +748,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-llm-anthropic", llm_provider_row("fr-llm-anthropic")),
         ("fr-llm-retry", llm_retry_row()),
         ("fr-working-directory", working_directory_row()),
+        ("fr-exec-host-policy", rows_misc::exec_host_policy_row()),
         ("fr-office-kit", rows_misc::office_kit_row()),
         ("fr-tool-document", rows_misc::tool_document_row()),
         ("fr-skill-office", rows_misc::skill_office_row()),

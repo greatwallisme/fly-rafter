@@ -26,7 +26,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 
 use crate::domain::{
-    DOMAIN_NAME, DOMAIN_TABLE, DOMAIN_VERSION, WorkspaceDomainState, WorkspaceRecord,
+    COMPATIBLE_VERSIONS, DOMAIN_NAME, DOMAIN_TABLE, DOMAIN_VERSION, ENVIRONMENTS_TABLE,
+    EnvironmentRecord, StoredWorkspaceRecord, WorkspaceDomainState,
 };
 use crate::registry::WorkspaceRegistry;
 use crate::seams::{
@@ -65,7 +66,8 @@ fn open_workspace_domain(link: &HostLink) -> Result<(), String> {
     let payload = serde_json::to_vec(&json!({
         "name": DOMAIN_NAME,
         "version": DOMAIN_VERSION,
-        "tables": [DOMAIN_TABLE],
+        "compatibleVersions": COMPATIBLE_VERSIONS,
+        "tables": [DOMAIN_TABLE, ENVIRONMENTS_TABLE],
         "hasGlobal": true,
     }))
     .map_err(|error| format!("open encode failed: {error}"))?;
@@ -84,7 +86,7 @@ fn open_workspace_domain(link: &HostLink) -> Result<(), String> {
         .and_then(Value::as_object)
     {
         for (key, row) in rows {
-            if WorkspaceRecord::from_value(row).is_err() {
+            if StoredWorkspaceRecord::from_value(row).is_err() {
                 let _ = writeln!(
                     std::io::stderr(),
                     "workspace: stored workspace row \"{key}\" is not a valid record"
@@ -99,6 +101,29 @@ fn open_workspace_domain(link: &HostLink) -> Result<(), String> {
             "workspace: the prepared snapshot carries no workspaces table"
         );
         valid = false;
+    }
+    if valid {
+        if let Some(rows) = snapshot
+            .pointer("/records/environments")
+            .and_then(Value::as_object)
+        {
+            for (key, row) in rows {
+                if EnvironmentRecord::from_value(row).is_err() {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "workspace: stored environment row \"{key}\" is not a valid record"
+                    );
+                    valid = false;
+                    break;
+                }
+            }
+        } else {
+            let _ = writeln!(
+                std::io::stderr(),
+                "workspace: the prepared snapshot carries no environments table"
+            );
+            valid = false;
+        }
     }
     // The global state decodes (a prepared open carries the stored
     // document; an empty medium answers the initial state).
@@ -199,6 +224,73 @@ impl WorkspaceStorage for StorageWire {
         )?;
         let parsed: Value = serde_json::from_slice(&reply)
             .map_err(|error| format!("delete decode failed: {error}"))?;
+        Ok(parsed
+            .get("deleted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    }
+
+    fn environment_entries(&self) -> Result<Vec<(String, Value)>, String> {
+        let payload = serde_json::to_vec(&json!({
+            "domain": DOMAIN_NAME,
+            "table": ENVIRONMENTS_TABLE,
+        }))
+        .map_err(|error| format!("environment entries encode failed: {error}"))?;
+        let reply = self.link.require(
+            fr_wire::services::storage_domain::SERVICE_NAME,
+            fr_wire::services::storage_domain::METHOD_TABLE_ENTRIES,
+            &payload,
+        )?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("environment entries decode failed: {error}"))?;
+        let mut rows = Vec::new();
+        for entry in parsed
+            .get("entries")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let key = entry
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "environment entries reply carries a non-string key".to_owned())?
+                .to_owned();
+            rows.push((key, entry.get("value").cloned().unwrap_or(Value::Null)));
+        }
+        Ok(rows)
+    }
+
+    fn put_environment(&self, id: &str, record: &Value) -> Result<(), String> {
+        let payload = serde_json::to_vec(&json!({
+            "domain": DOMAIN_NAME,
+            "table": ENVIRONMENTS_TABLE,
+            "key": id,
+            "value": record,
+        }))
+        .map_err(|error| format!("environment put encode failed: {error}"))?;
+        self.link
+            .require(
+                fr_wire::services::storage_domain::SERVICE_NAME,
+                fr_wire::services::storage_domain::METHOD_PUT_RECORD,
+                &payload,
+            )
+            .map(|_| ())
+    }
+
+    fn delete_environment(&self, id: &str) -> Result<bool, String> {
+        let payload = serde_json::to_vec(&json!({
+            "domain": DOMAIN_NAME,
+            "table": ENVIRONMENTS_TABLE,
+            "key": id,
+        }))
+        .map_err(|error| format!("environment delete encode failed: {error}"))?;
+        let reply = self.link.require(
+            fr_wire::services::storage_domain::SERVICE_NAME,
+            fr_wire::services::storage_domain::METHOD_DELETE_RECORD,
+            &payload,
+        )?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("environment delete decode failed: {error}"))?;
         Ok(parsed
             .get("deleted")
             .and_then(Value::as_bool)
@@ -496,7 +588,8 @@ fn descriptor_json() -> String {
     reason = "the match table mirrors the wire face one arm per method; splitting it would hide the correspondence (the builtin-tools serve precedent)"
 )]
 pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-    if !(workspace_wire::METHOD_DESCRIBE..=workspace_wire::METHOD_DETACH_SESSION).contains(&method)
+    if !(workspace_wire::METHOD_DESCRIBE..=workspace_wire::METHOD_ENVIRONMENT_UNAVAILABLE)
+        .contains(&method)
     {
         return Err(format!("unknown workspace method {method}"));
     }
@@ -619,6 +712,43 @@ pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Resul
             let view = registry.detach_session(&id, &session)?;
             json!({ "workspace": workspace_view_value(&view) })
         }
+        workspace_wire::METHOD_RESOLVE_BY_SESSION => {
+            let session = require_str(&request, "sessionId")?;
+            let view = registry.resolve_by_session(&session)?;
+            json!({ "workspace": view.map(|view| workspace_view_value(&view)) })
+        }
+        workspace_wire::METHOD_ENVIRONMENT_GET => {
+            let id = require_str(&request, "environmentId")?;
+            let view = registry.environment_get(&id)?;
+            json!({ "environment": view.map(|view| environment_view_value(&view)) })
+        }
+        workspace_wire::METHOD_ENVIRONMENT_SET_RESOURCES => {
+            let id = require_str(&request, "environmentId")?;
+            let resources = request
+                .get("resources")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "resources must be an array".to_owned())?;
+            let mut parsed = Vec::with_capacity(resources.len());
+            for resource in resources {
+                parsed.push(crate::domain::EnvironmentResource::from_value(resource)?);
+            }
+            let view = registry.environment_set_resources(&id, parsed)?;
+            json!({ "environment": environment_view_value(&view) })
+        }
+        workspace_wire::METHOD_ENVIRONMENT_UNAVAILABLE => {
+            let resources = request
+                .get("resources")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "resources must be an array".to_owned())?;
+            let mut parsed = Vec::with_capacity(resources.len());
+            for resource in resources {
+                parsed.push(crate::domain::EnvironmentResource::from_value(resource)?);
+            }
+            let unavailable = registry.environment_unavailable(&parsed)?;
+            json!({
+                "unavailable": unavailable.iter().map(crate::domain::EnvironmentResource::to_value).collect::<Vec<_>>(),
+            })
+        }
         other => return Err(format!("unknown workspace method {other}")),
     };
     serde_json::to_vec(&reply).map_err(|error| format!("reply encode failed: {error}"))
@@ -652,8 +782,19 @@ fn workspace_view_value(view: &crate::registry::WorkspaceView) -> Value {
     json!({
         "workspaceId": view.workspace_id,
         "path": view.path,
+        "defaultEnvironmentId": view.default_environment_id,
         "title": view.title,
         "sessionIds": view.session_ids,
+        "createdAt": view.created_at,
+        "updatedAt": view.updated_at,
+    })
+}
+
+/// One environment view's wire document (the dsh `EnvironmentView` keys).
+fn environment_view_value(view: &crate::registry::EnvironmentView) -> Value {
+    json!({
+        "environmentId": view.environment_id,
+        "resources": view.resources.iter().map(crate::domain::EnvironmentResource::to_value).collect::<Vec<_>>(),
         "createdAt": view.created_at,
         "updatedAt": view.updated_at,
     })

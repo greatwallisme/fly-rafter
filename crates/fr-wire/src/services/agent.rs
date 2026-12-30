@@ -1053,6 +1053,14 @@ pub mod working_directory {
     /// (dsh `ensure`; an optional tool token probes cancellation before
     /// commit).
     pub const METHOD_ENSURE: u32 = 3;
+    /// `{agent}` → `{host: {id, cwd} | null}` — the execution host the
+    /// Session's last `workspace-root/change` selected (dsh `host`; null
+    /// while the local host is selected).
+    pub const METHOD_HOST: u32 = 4;
+    /// `{agent, host: {id, cwd} | null, token?}` → `{}` — select the
+    /// execution host for the Session's following tool calls (dsh
+    /// `setHost`; records `workspace-root/change` with the current cwd).
+    pub const METHOD_SET_HOST: u32 = 5;
     /// The relay's fold selector for the `workingDirectory` projection
     /// (the fr carrier numbering carries over from the 16f registration
     /// face).

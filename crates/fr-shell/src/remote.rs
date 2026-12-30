@@ -1117,6 +1117,7 @@ mod remote_terminal_tests {
                 mode: SandboxMode::DangerFullAccess,
                 workspace_root: "/".to_owned(),
                 session_id: None,
+                additional_writable_roots: None,
             })
         }
 

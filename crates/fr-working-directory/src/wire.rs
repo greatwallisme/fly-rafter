@@ -27,6 +27,9 @@ pub const ROOT_CHANGE_EVENT: &str = "workspace-root/change";
 /// model chose with `cd` never becomes the write boundary.
 pub const CHANGE_EVENT: &str = "working-directory/change";
 
+/// The access waterfall event type (dsh `working-directory/access`).
+pub const ACCESS_EVENT: &str = "working-directory/access";
+
 /// The `workspace-root/change` payload.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

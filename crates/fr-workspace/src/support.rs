@@ -21,6 +21,7 @@ use crate::seams::{
 #[derive(Debug, Default)]
 pub(crate) struct ScriptStorage {
     pub(crate) rows: Mutex<Vec<(String, Value)>>,
+    pub(crate) environments: Mutex<Vec<(String, Value)>>,
     pub(crate) global: Mutex<Value>,
 }
 
@@ -85,6 +86,38 @@ impl WorkspaceStorage for ScriptStorage {
         Ok(rows.len() != before)
     }
 
+    fn environment_entries(&self) -> Result<Vec<(String, Value)>, String> {
+        Ok(self
+            .environments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone())
+    }
+
+    fn put_environment(&self, id: &str, record: &Value) -> Result<(), String> {
+        let mut rows = self
+            .environments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(slot) = rows.iter_mut().find(|(key, _)| key == id) {
+            slot.1 = record.clone();
+        } else {
+            rows.push((id.to_owned(), record.clone()));
+        }
+        drop(rows);
+        Ok(())
+    }
+
+    fn delete_environment(&self, id: &str) -> Result<bool, String> {
+        let mut rows = self
+            .environments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = rows.len();
+        rows.retain(|(key, _)| key != id);
+        Ok(rows.len() != before)
+    }
+
     fn global_get(&self) -> Result<Value, String> {
         Ok(self
             .global
@@ -134,6 +167,41 @@ impl WorkspaceStorage for StorageBridge {
         let mut rows = self
             .0
             .rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = rows.len();
+        rows.retain(|(key, _)| key != id);
+        Ok(rows.len() != before)
+    }
+
+    fn environment_entries(&self) -> Result<Vec<(String, Value)>, String> {
+        Ok(self
+            .0
+            .environments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone())
+    }
+
+    fn put_environment(&self, id: &str, record: &Value) -> Result<(), String> {
+        let mut rows = self
+            .0
+            .environments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(slot) = rows.iter_mut().find(|(key, _)| key == id) {
+            slot.1 = record.clone();
+        } else {
+            rows.push((id.to_owned(), record.clone()));
+        }
+        drop(rows);
+        Ok(())
+    }
+
+    fn delete_environment(&self, id: &str) -> Result<bool, String> {
+        let mut rows = self
+            .0
+            .environments
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = rows.len();

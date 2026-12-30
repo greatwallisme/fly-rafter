@@ -117,7 +117,37 @@ impl SandboxPolicyService {
         if let Some(session_id) = policy.session_id {
             reply["session_id"] = json!(session_id);
         }
+        if let Some(additional) = policy.additional_writable_roots {
+            reply["additional_writable_roots"] = json!(additional);
+        }
         Ok(reply)
+    }
+
+    fn serve_register_writable_root(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let request: Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("register-writable-root payload must be JSON: {error}"))?;
+        let session = request
+            .get("session")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "register-writable-root payload requires session".to_owned())?;
+        let directory = request
+            .get("directory")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "register-writable-root payload requires directory".to_owned())?;
+        let token = self.home.register_writable_root(session, directory)?;
+        Ok(json!({ "token": token }).to_string().into_bytes())
+    }
+
+    fn serve_unregister_writable_root(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let request: Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("unregister-writable-root payload must be JSON: {error}"))?;
+        let token = request
+            .get("token")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "unregister-writable-root payload requires token".to_owned())?;
+        let removed = self.home.unregister_writable_root(token);
+        Ok(json!({ "removed": removed }).to_string().into_bytes())
     }
 
     /// Serves one `'sandbox-policy'` method invocation.
@@ -132,6 +162,7 @@ impl SandboxPolicyService {
                 "service": SERVICE_NAME,
                 "methods": [
                     "describe", "sandbox-mode", "resolve", "context-text", "fold",
+                    "register-writable-root", "unregister-writable-root",
                 ],
             })
             .to_string()
@@ -212,6 +243,12 @@ impl SandboxPolicyService {
                         .to_string()
                         .into_bytes(),
                 )
+            }
+            fr_wire::services::sandbox_policy::METHOD_REGISTER_WRITABLE_ROOT => {
+                self.serve_register_writable_root(payload)
+            }
+            fr_wire::services::sandbox_policy::METHOD_UNREGISTER_WRITABLE_ROOT => {
+                self.serve_unregister_writable_root(payload)
             }
             other => Err(format!("unknown {SERVICE_NAME} method {other}")),
         }
@@ -322,6 +359,7 @@ mod tests {
         let home = PolicyHome::new(&PolicyConfig {
             mode,
             workspace_root: Some(root.to_owned()),
+            additional_writable_roots: None,
         })
         .expect("home");
         let logs = logs

@@ -18,21 +18,33 @@ use serde_json::Value;
 pub const DOMAIN_NAME: &str = "workspace";
 
 /// The fr-storage domain version (the dsh `workspaceDomainSpec.version`).
-pub const DOMAIN_VERSION: u32 = 2;
+pub const DOMAIN_VERSION: u32 = 3;
+
+/// Predecessor versions the storage domain accepts (dsh `compatibleVersions: [2]`).
+pub const COMPATIBLE_VERSIONS: &[u32] = &[2];
 
 /// The durable workspaces table name.
 pub const DOMAIN_TABLE: &str = "workspaces";
 
-/// The canonical directory of one workspace, its display title, its
-/// ordered session account, and the two ISO-8601 timestamps (the dsh
-/// `WorkspaceRecord`; field order is the durable boundary).
+/// The durable environments table name (dsh `environments`).
+pub const ENVIRONMENTS_TABLE: &str = "environments";
+
+/// One stored workspace record (the dsh version 3 `WorkspaceRecord`).
+///
+/// It holds the title, default environment identity, ordered session
+/// account, and ISO-8601 timestamps; the main directory is read from the
+/// default environment, not stored on the row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceRecord {
-    /// The canonical directory path (the create-time canon, never
-    /// rewritten).
+    /// The in-memory main directory (derived from the default environment;
+    /// never serialized on the version 3 row).
+    #[serde(skip)]
     pub path: String,
     /// The display title.
     pub title: String,
+    /// The default environment identity.
+    #[serde(rename = "defaultEnvironmentId")]
+    pub default_environment_id: String,
     /// The ordered session account (array order is display order).
     pub session_ids: Vec<String>,
     /// ISO-8601 creation instant.
@@ -44,20 +56,87 @@ pub struct WorkspaceRecord {
 }
 
 impl WorkspaceRecord {
-    /// The wire document (the dsh record shape; camelCase keys).
+    /// The wire document (the dsh version 3 record shape; camelCase keys).
     #[must_use]
     pub fn to_value(&self) -> Value {
         serde_json::json!({
-            "path": self.path,
             "title": self.title,
+            "defaultEnvironmentId": self.default_environment_id,
             "sessionIds": self.session_ids,
             "createdAt": self.created_at,
             "updatedAt": self.updated_at,
         })
     }
 
-    /// Decodes one stored row (the strict key set the open gate walks;
-    /// a malformed row refuses the open fail-closed).
+    /// Decodes one stored version 3 row. The in-memory `path` stays empty;
+    /// the registry fills it from the environment table.
+    ///
+    /// # Errors
+    ///
+    /// Any missing or mistyped field.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "workspace record is not an object".to_owned())?;
+        let title = object
+            .get("title")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "workspace record carries no title".to_owned())?;
+        let default_environment_id = object
+            .get("defaultEnvironmentId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "workspace record carries no defaultEnvironmentId".to_owned())?;
+        let session_ids = object
+            .get("sessionIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "workspace record carries no sessionIds array".to_owned())?;
+        let mut sessions = Vec::with_capacity(session_ids.len());
+        for session in session_ids {
+            sessions.push(
+                session
+                    .as_str()
+                    .ok_or_else(|| "workspace sessionIds entry is not a string".to_owned())?
+                    .to_owned(),
+            );
+        }
+        let created_at = object
+            .get("createdAt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "workspace record carries no createdAt".to_owned())?;
+        let updated_at = object
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "workspace record carries no updatedAt".to_owned())?;
+        Ok(Self {
+            path: String::new(),
+            title: title.to_owned(),
+            default_environment_id: default_environment_id.to_owned(),
+            session_ids: sessions,
+            created_at: created_at.to_owned(),
+            updated_at: updated_at.to_owned(),
+        })
+    }
+}
+
+/// One stored version 2 workspace record (the directory-owned form the
+/// startup rewrite converts to a version 3 row plus a default environment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryWorkspaceRecord {
+    /// The canonical directory path.
+    pub path: String,
+    /// The display title.
+    pub title: String,
+    /// The ordered session account.
+    pub session_ids: Vec<String>,
+    /// ISO-8601 creation instant.
+    pub created_at: String,
+    /// ISO-8601 last-mutation instant.
+    pub updated_at: String,
+}
+
+impl DirectoryWorkspaceRecord {
+    /// Decodes one stored version 2 row.
     ///
     /// # Errors
     ///
@@ -102,6 +181,153 @@ impl WorkspaceRecord {
             created_at: created_at.to_owned(),
             updated_at: updated_at.to_owned(),
         })
+    }
+}
+
+/// One stored workspace row: the current version 3 form or a version 2
+/// row awaiting the startup rewrite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredWorkspaceRecord {
+    /// Current version 3 row.
+    Current(WorkspaceRecord),
+    /// Version 2 directory-owned row.
+    Directory(DirectoryWorkspaceRecord),
+}
+
+impl StoredWorkspaceRecord {
+    /// Decodes one stored row, trying the current form first.
+    ///
+    /// # Errors
+    ///
+    /// Neither form matches.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        if value
+            .as_object()
+            .is_some_and(|object| object.contains_key("defaultEnvironmentId"))
+        {
+            return WorkspaceRecord::from_value(value).map(Self::Current);
+        }
+        DirectoryWorkspaceRecord::from_value(value).map(Self::Directory)
+    }
+}
+
+/// One resource of an environment (the dsh `DirectoryResource`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentResource {
+    /// Resource kind (`dir` is the only kind).
+    pub kind: String,
+    /// Absolute directory path.
+    pub path: String,
+}
+
+impl EnvironmentResource {
+    /// Builds one directory resource.
+    #[must_use]
+    pub fn directory(path: impl Into<String>) -> Self {
+        Self {
+            kind: "dir".to_owned(),
+            path: path.into(),
+        }
+    }
+
+    /// The wire document.
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        serde_json::json!({ "kind": self.kind, "path": self.path })
+    }
+
+    /// Decodes one stored resource; only `dir` is valid.
+    ///
+    /// # Errors
+    ///
+    /// A missing or mistyped field, or another kind.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "environment resource is not an object".to_owned())?;
+        let kind = object
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "environment resource carries no kind".to_owned())?;
+        if kind != "dir" {
+            return Err(format!("environment resource kind '{kind}' is not dir"));
+        }
+        let path = object
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "environment resource carries no path".to_owned())?;
+        Ok(Self {
+            kind: kind.to_owned(),
+            path: path.to_owned(),
+        })
+    }
+}
+
+/// One stored environment record (the dsh `EnvironmentRecord`): an ordered
+/// resource tuple whose first entry is the main directory, plus timestamps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentRecord {
+    /// The resource list; never empty.
+    pub resources: Vec<EnvironmentResource>,
+    /// ISO-8601 creation instant.
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    /// ISO-8601 last-mutation instant.
+    #[serde(rename = "updatedAt")]
+    pub updated_at: String,
+}
+
+impl EnvironmentRecord {
+    /// The wire document.
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        serde_json::json!({
+            "resources": self.resources.iter().map(EnvironmentResource::to_value).collect::<Vec<_>>(),
+            "createdAt": self.created_at,
+            "updatedAt": self.updated_at,
+        })
+    }
+
+    /// Decodes one stored environment row; the resource tuple must hold at
+    /// least one directory.
+    ///
+    /// # Errors
+    ///
+    /// A missing or mistyped field, an empty list, or a bad resource.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "environment record is not an object".to_owned())?;
+        let resources = object
+            .get("resources")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "environment record carries no resources array".to_owned())?;
+        if resources.is_empty() {
+            return Err("environment record needs at least one resource".to_owned());
+        }
+        let mut parsed = Vec::with_capacity(resources.len());
+        for resource in resources {
+            parsed.push(EnvironmentResource::from_value(resource)?);
+        }
+        let created_at = object
+            .get("createdAt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "environment record carries no createdAt".to_owned())?;
+        let updated_at = object
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "environment record carries no updatedAt".to_owned())?;
+        Ok(Self {
+            resources: parsed,
+            created_at: created_at.to_owned(),
+            updated_at: updated_at.to_owned(),
+        })
+    }
+
+    /// The main directory (the first resource's path).
+    #[must_use]
+    pub fn main_directory(&self) -> &str {
+        &self.resources[0].path
     }
 }
 
@@ -331,7 +557,10 @@ fn string_list(value: Option<&Value>, name: &str) -> Result<Vec<String>, String>
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingMutation, WorkspaceDomainState, WorkspaceRecord};
+    use super::{
+        EnvironmentRecord, EnvironmentResource, PendingMutation, StoredWorkspaceRecord,
+        WorkspaceDomainState, WorkspaceRecord,
+    };
     use serde_json::json;
 
     #[test]
@@ -339,15 +568,44 @@ mod tests {
         let record = WorkspaceRecord {
             path: "/tmp/ws-a".to_owned(),
             title: "ws-a".to_owned(),
+            default_environment_id: "env-1".to_owned(),
             session_ids: vec!["s1".to_owned()],
             created_at: "2026-11-26T00:00:00.000Z".to_owned(),
             updated_at: "2026-11-26T00:00:00.000Z".to_owned(),
         };
         let value = record.to_value();
-        assert_eq!(value["path"], "/tmp/ws-a");
+        assert_eq!(value["defaultEnvironmentId"], "env-1");
+        assert!(value.get("path").is_none());
         assert_eq!(value["sessionIds"], json!(["s1"]));
         let decoded = WorkspaceRecord::from_value(&value).expect("decodes");
-        assert_eq!(decoded, record);
+        let mut expected = record;
+        expected.path = String::new();
+        assert_eq!(decoded, expected);
+        let stored = StoredWorkspaceRecord::from_value(&value).expect("stored");
+        assert!(matches!(stored, StoredWorkspaceRecord::Current(_)));
+        let old = StoredWorkspaceRecord::from_value(&json!({
+            "path": "/tmp/ws-a",
+            "title": "ws-a",
+            "sessionIds": ["s1"],
+            "createdAt": "2026-11-26T00:00:00.000Z",
+            "updatedAt": "2026-11-26T00:00:00.000Z",
+        }))
+        .expect("version 2");
+        assert!(matches!(old, StoredWorkspaceRecord::Directory(_)));
+        let environment = EnvironmentRecord {
+            resources: vec![EnvironmentResource::directory("/tmp/ws-a")],
+            created_at: "2026-11-26T00:00:00.000Z".to_owned(),
+            updated_at: "2026-11-26T00:00:00.000Z".to_owned(),
+        };
+        let decoded_env =
+            EnvironmentRecord::from_value(&environment.to_value()).expect("environment");
+        assert_eq!(decoded_env, environment);
+        EnvironmentRecord::from_value(&json!({
+            "resources": [],
+            "createdAt": "t",
+            "updatedAt": "t",
+        }))
+        .unwrap_err();
     }
 
     #[test]

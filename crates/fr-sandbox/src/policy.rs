@@ -15,6 +15,10 @@
 //! enforcement dialect and each tool owns its operation-specific denial
 //! and escalation guidance.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde_json::Value;
 
 use crate::seam::SandboxExecutionPolicy;
@@ -56,6 +60,9 @@ pub struct PolicyConfig {
     /// no schema default — the fallback is real branching, resolved
     /// absolute either way).
     pub workspace_root: Option<String>,
+    /// Extra physical absolute directories `workspace-write` may also
+    /// write under (dsh `additionalWritableRoots`, execution-world spelling).
+    pub additional_writable_roots: Option<Vec<String>>,
 }
 
 impl Default for PolicyConfig {
@@ -63,6 +70,7 @@ impl Default for PolicyConfig {
         Self {
             mode: SandboxMode::ReadOnly,
             workspace_root: None,
+            additional_writable_roots: None,
         }
     }
 }
@@ -89,10 +97,33 @@ pub struct ResolveRequest {
     pub mode: Option<SandboxMode>,
 }
 
+/// Validates and detaches the configured/registered extra writable
+/// directories (the dsh `resolveAdditionalWritableRoots`): absolute
+/// execution-world paths without NUL bytes, deduplicated in order.
+fn resolve_additional_writable_roots(roots: &[String]) -> Result<Option<Vec<String>>, String> {
+    if roots.is_empty() {
+        return Ok(None);
+    }
+    let mut resolved: Vec<String> = Vec::with_capacity(roots.len());
+    for root in roots {
+        if !std::path::Path::new(root).is_absolute() || root.contains('\0') {
+            return Err(
+                "sandbox-policy: writable directories must be absolute execution-world paths without NUL bytes"
+                    .to_owned(),
+            );
+        }
+        if !resolved.contains(root) {
+            resolved.push(root.clone());
+        }
+    }
+    Ok(Some(resolved))
+}
+
 /// The sandbox-policy service's domain state (dsh
-/// `SandboxPolicyService`): the deployment default mode and the absolute
-/// `workspace-write` fallback root, both fixed at construction.
-#[derive(Debug, Clone)]
+/// `SandboxPolicyService`): the deployment default mode, the absolute
+/// `workspace-write` fallback root, and the runtime writable-root
+/// registrations.
+#[derive(Debug)]
 pub struct PolicyHome {
     /// The deployment default mode — the fallback beneath a session
     /// override.
@@ -100,6 +131,13 @@ pub struct PolicyHome {
     /// The absolute `workspace-write` fallback root for calls without a
     /// session cwd.
     pub workspace_root: String,
+    /// The frozen extra writable directories shared by every resolved
+    /// policy, or `None` for none.
+    pub additional_writable_roots: Option<Vec<String>>,
+    /// Runtime-only per-Session writable-root registrations.
+    registrations: Mutex<HashMap<String, Vec<(u64, String)>>>,
+    /// The next registration token.
+    next_token: AtomicU64,
 }
 
 impl PolicyHome {
@@ -121,9 +159,15 @@ impl PolicyHome {
                 .to_string_lossy()
                 .into_owned(),
         };
+        let additional = resolve_additional_writable_roots(
+            config.additional_writable_roots.as_deref().unwrap_or(&[]),
+        )?;
         Ok(Self {
             default_mode: config.mode,
             workspace_root: root,
+            additional_writable_roots: additional,
+            registrations: Mutex::new(HashMap::new()),
+            next_token: AtomicU64::new(1),
         })
     }
 
@@ -150,11 +194,74 @@ impl PolicyHome {
             Some(cwd) => resolve_workspace_root(cwd)?,
             None => self.workspace_root.clone(),
         };
+        let mut extra: Vec<String> = self.additional_writable_roots.clone().unwrap_or_default();
+        if let Some(session_id) = session_id {
+            let registrations = self
+                .registrations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entries) = registrations.get(session_id) {
+                for (_, directory) in entries {
+                    if !extra.contains(directory) {
+                        extra.push(directory.clone());
+                    }
+                }
+            }
+        }
+        let additional_writable_roots = resolve_additional_writable_roots(&extra)?;
+        if mode == SandboxMode::WorkspaceWrite {
+            let _ = crate::roots::workspace_writable_roots(
+                mode,
+                &workspace_root,
+                additional_writable_roots.as_deref().unwrap_or(&[]),
+            )?;
+        }
         Ok(SandboxExecutionPolicy {
             mode,
             workspace_root,
             session_id: session_id.map(str::to_owned),
+            additional_writable_roots,
         })
+    }
+
+    /// Permits writes under one directory for this Session's future
+    /// workspace-write operations (the dsh
+    /// `sandboxPolicy.registerWritableRoot`). The grant is runtime-only.
+    ///
+    /// # Errors
+    ///
+    /// The dsh validation text when the directory is not an absolute
+    /// execution-world path.
+    pub fn register_writable_root(&self, session: &str, directory: &str) -> Result<u64, String> {
+        resolve_additional_writable_roots(&[directory.to_owned()])?;
+        let token = self.next_token.fetch_add(1, Ordering::SeqCst);
+        let mut registrations = self
+            .registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registrations
+            .entry(session.to_owned())
+            .or_default()
+            .push((token, directory.to_owned()));
+        drop(registrations);
+        Ok(token)
+    }
+
+    /// Releases one writable-root registration (the dsh registration
+    /// disposer); answers whether a registration was removed.
+    pub fn unregister_writable_root(&self, token: u64) -> bool {
+        let mut registrations = self
+            .registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut removed = false;
+        registrations.retain(|_, entries| {
+            let before = entries.len();
+            entries.retain(|(candidate, _)| *candidate != token);
+            removed |= entries.len() != before;
+            !entries.is_empty()
+        });
+        removed
     }
 }
 
@@ -171,9 +278,18 @@ denial and escalation guidance it returns."
         SandboxMode::WorkspaceWrite => {
             let root = serde_json::to_string(&policy.workspace_root)
                 .unwrap_or_else(|_| policy.workspace_root.clone());
+            let extra = policy.additional_writable_roots.as_ref().map_or_else(
+                String::new,
+                |additional| {
+                    let listed = serde_json::to_string(additional).unwrap_or_default();
+                    format!(
+                        " Additional writable directories: {listed}. On Windows, these additional grants apply to file tools only, not sandboxed processes."
+                    )
+                },
+            );
             format!(
                 "Current FR file policy: workspace-write. Any available operation enforced by \
-the FR file sandbox may modify files under the session workspace: {root}. Some platform \
+the FR file sandbox may modify files under the session workspace: {root}.{extra} Some platform \
 temporary areas may also be writable."
             )
         }
@@ -301,6 +417,7 @@ mod tests {
         let home = PolicyHome::new(&PolicyConfig {
             mode: SandboxMode::ReadOnly,
             workspace_root: Some("/fallback".to_owned()),
+            additional_writable_roots: None,
         })
         .expect("home");
         // Agentless: the deployment default and fallback root, no session id.
@@ -310,6 +427,7 @@ mod tests {
                 mode: SandboxMode::ReadOnly,
                 workspace_root: "/fallback".to_owned(),
                 session_id: None,
+                additional_writable_roots: None,
             }
         );
         // Session override outranks the default; the session cwd wins the
@@ -324,6 +442,7 @@ mod tests {
                 mode: SandboxMode::WorkspaceWrite,
                 workspace_root: "/ws".to_owned(),
                 session_id: Some("s1".to_owned()),
+                additional_writable_roots: None,
             }
         );
         // An approved explicit mode outranks the session override.
@@ -337,6 +456,7 @@ mod tests {
                 mode: SandboxMode::DangerFullAccess,
                 workspace_root: "/ws".to_owned(),
                 session_id: Some("s1".to_owned()),
+                additional_writable_roots: None,
             }
         );
         // A session without a cwd falls back to the configured root.
@@ -350,6 +470,7 @@ mod tests {
                 mode: SandboxMode::ReadOnly,
                 workspace_root: "/fallback".to_owned(),
                 session_id: Some("s1".to_owned()),
+                additional_writable_roots: None,
             }
         );
         // A relative session cwd refuses (the verbatim guard).
@@ -369,6 +490,7 @@ mod tests {
             mode: SandboxMode::ReadOnly,
             workspace_root: "/ws".to_owned(),
             session_id: None,
+            additional_writable_roots: None,
         };
         assert_eq!(
             render_policy_context(&policy),
@@ -381,6 +503,7 @@ guidance it returns."
             mode: SandboxMode::WorkspaceWrite,
             workspace_root: "/ws \"quoted\"".to_owned(),
             session_id: None,
+            additional_writable_roots: None,
         };
         assert_eq!(
             render_policy_context(&policy),
@@ -392,6 +515,7 @@ platform temporary areas may also be writable."
             mode: SandboxMode::DangerFullAccess,
             workspace_root: "/ws".to_owned(),
             session_id: None,
+            additional_writable_roots: None,
         };
         assert_eq!(
             render_policy_context(&policy),
@@ -430,6 +554,119 @@ file modifications by available operations."
         assert_eq!(
             sandbox_mode_event_data(SandboxMode::WorkspaceWrite),
             json!({ "mode": "workspace-write" })
+        );
+    }
+    #[test]
+    fn writable_root_registrations_layer_over_configured_roots() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let shared_dir = std::env::temp_dir().join(format!("fr-sandbox-shared-{stamp}"));
+        let extra_dir = std::env::temp_dir().join(format!("fr-sandbox-registered-{stamp}"));
+        std::fs::create_dir_all(&shared_dir).expect("shared");
+        std::fs::create_dir_all(&extra_dir).expect("extra");
+        let shared = std::fs::canonicalize(&shared_dir)
+            .expect("shared canonical")
+            .to_string_lossy()
+            .into_owned();
+        let extra = std::fs::canonicalize(&extra_dir)
+            .expect("extra canonical")
+            .to_string_lossy()
+            .into_owned();
+        let home = PolicyHome::new(&PolicyConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            workspace_root: Some("/ws".to_owned()),
+            additional_writable_roots: Some(vec![shared.clone()]),
+        })
+        .expect("home");
+        let request = ResolveRequest {
+            session: Some((
+                "s1".to_owned(),
+                SessionFacts {
+                    cwd: Some("/ws".to_owned()),
+                    override_mode: None,
+                },
+            )),
+            mode: None,
+        };
+        let before = home.resolve(&request).expect("before");
+        assert_eq!(before.additional_writable_roots, Some(vec![shared.clone()]));
+        let token = home
+            .register_writable_root("s1", &extra)
+            .expect("registers");
+        let granted = home.resolve(&request).expect("granted");
+        assert_eq!(
+            granted.additional_writable_roots,
+            Some(vec![shared.clone(), extra])
+        );
+        let other = home
+            .resolve(&ResolveRequest {
+                session: Some((
+                    "s2".to_owned(),
+                    SessionFacts {
+                        cwd: Some("/ws".to_owned()),
+                        override_mode: None,
+                    },
+                )),
+                mode: None,
+            })
+            .expect("other session");
+        assert_eq!(other.additional_writable_roots, Some(vec![shared.clone()]));
+        assert!(home.unregister_writable_root(token));
+        assert!(!home.unregister_writable_root(token));
+        assert_eq!(
+            home.resolve(&request)
+                .expect("after")
+                .additional_writable_roots,
+            Some(vec![shared])
+        );
+        assert!(
+            home.register_writable_root("s1", "relative").is_err(),
+            "relative grants refuse"
+        );
+        let _ = std::fs::remove_dir_all(&shared_dir);
+        let _ = std::fs::remove_dir_all(&extra_dir);
+    }
+
+    #[test]
+    fn workspace_writable_roots_validate_additional_directories() {
+        let dir = std::env::temp_dir().join(format!(
+            "fr-sandbox-extra-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let canonical = std::fs::canonicalize(&dir).expect("canonical");
+        let roots = crate::roots::workspace_writable_roots(
+            SandboxMode::WorkspaceWrite,
+            "/ws",
+            &[canonical.to_string_lossy().into_owned()],
+        )
+        .expect("roots");
+        assert!(roots.contains(&canonical.to_string_lossy().into_owned()));
+        crate::roots::workspace_writable_roots(
+            SandboxMode::WorkspaceWrite,
+            "/ws",
+            &["/definitely/missing/fr-extra".to_owned()],
+        )
+        .unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn resolve_refuses_an_invalid_additional_writable_root() {
+        let home = PolicyHome::new(&PolicyConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            workspace_root: Some("/ws".to_owned()),
+            additional_writable_roots: Some(vec!["/definitely/missing/fr-extra".to_owned()]),
+        })
+        .expect("home");
+        let error = home
+            .resolve(&ResolveRequest::default())
+            .expect_err("missing extra root");
+        assert!(
+            error.contains("Invalid additional writable directory"),
+            "{error}"
         );
     }
 }

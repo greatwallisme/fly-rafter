@@ -28,7 +28,7 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
-use crate::wire::ROOT_CHANGE_EVENT;
+use crate::wire::{ExecutionHost, ROOT_CHANGE_EVENT};
 
 /// The projection key (dsh `workingDirectory`).
 pub const PROJECTION_KEY: &str = "workingDirectory";
@@ -61,6 +61,16 @@ pub trait SessionLog: Send + Sync {
     ///
     /// The persistence refusal.
     fn append(&self, id: &str, cwd: &str) -> Result<(), String>;
+
+    /// Appends a durable change record carrying an optional execution host.
+    ///
+    /// # Errors
+    ///
+    /// The persistence refusal.
+    fn append_host(&self, id: &str, cwd: &str, host: Option<&ExecutionHost>) -> Result<(), String> {
+        let _ = host;
+        self.append(id, cwd)
+    }
 }
 
 /// The agent-inject seam (the dsh `agent.inject(notice)`): queues one
@@ -92,6 +102,36 @@ struct NoAbortProbe;
 impl AbortProbe for NoAbortProbe {
     fn is_aborted(&self, _token: u64) -> Result<bool, String> {
         Ok(false)
+    }
+}
+
+/// The `working-directory/access` waterfall seam (dsh
+/// `ctx.waterfall('working-directory/access', ...)`).
+pub trait AccessSeam: Send + Sync {
+    /// Runs the access waterfall with one request; a listener refusal
+    /// fails the access.
+    ///
+    /// # Errors
+    ///
+    /// The listener refusal or transport failure.
+    fn check(&self, request: &Value) -> Result<(), String>;
+}
+
+/// The host field of one access request (omitted, local, or a host).
+#[derive(Debug, Clone, Copy)]
+enum AccessHost<'a> {
+    Omitted,
+    Local,
+    Exec(&'a ExecutionHost),
+}
+
+/// The no-listener access seam (always allows; tests drive the fake).
+#[derive(Debug)]
+struct NoAccess;
+
+impl AccessSeam for NoAccess {
+    fn check(&self, _request: &Value) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -431,6 +471,9 @@ struct SessionSlot {
     /// watermark would fold its unrelated tail onto the previous
     /// incarnation's state.
     incarnation: Option<(String, i64)>,
+    /// The execution host selected by the last `workspace-root/change`
+    /// (`None` while the local host is selected).
+    host: Option<ExecutionHost>,
 }
 
 /// The working-directory domain (dsh `working-directory` full arm):
@@ -443,6 +486,7 @@ pub struct WorkingDirectories {
     leg: Arc<dyn DirectoryLeg>,
     inject: Arc<dyn AgentInject>,
     abort: Arc<dyn AbortProbe>,
+    access: Arc<dyn AccessSeam>,
     default_dir: String,
 }
 
@@ -470,8 +514,40 @@ impl WorkingDirectories {
             leg,
             inject,
             abort: Arc::new(NoAbortProbe),
+            access: Arc::new(NoAccess),
             default_dir,
         }
+    }
+
+    /// Installs the `working-directory/access` waterfall seam.
+    #[must_use]
+    pub fn with_access(mut self, access: Arc<dyn AccessSeam>) -> Self {
+        self.access = access;
+        self
+    }
+
+    fn access_request(
+        &self,
+        agent: &str,
+        path: Option<&str>,
+        host: AccessHost<'_>,
+        token: Option<u64>,
+    ) -> Result<(), String> {
+        let mut request = serde_json::json!({
+            "agent": agent,
+            "path": path,
+        });
+        match host {
+            AccessHost::Omitted => {}
+            AccessHost::Local => request["host"] = Value::Null,
+            AccessHost::Exec(host) => {
+                request["host"] = serde_json::to_value(host).unwrap_or(Value::Null);
+            }
+        }
+        if let Some(token) = token {
+            request["token"] = Value::from(token);
+        }
+        self.access.check(&request)
     }
 
     /// Installs the cancellation probe used by token-bearing callers.
@@ -582,6 +658,7 @@ impl WorkingDirectories {
     /// Panics when the session table or session-entry lock is poisoned.
     pub fn ensure_with_token(&self, agent: &str, token: Option<u64>) -> Result<String, String> {
         self.check_abort(token)?;
+        self.access_request(agent, None, AccessHost::Omitted, token)?;
         let slot = self.slot(agent);
         let mut entry = slot
             .lock()
@@ -599,8 +676,9 @@ impl WorkingDirectories {
             // The dsh commit arm: a null projection is backfilled with
             // a change record so third-party relays converge.
             if state == ProjectionState::Null {
-                self.log.append(agent, &current)?;
+                self.log.append_host(agent, &current, None)?;
                 entry.state = Some(ProjectionState::At(current.clone()));
+                entry.host = None;
             }
             return Ok(current);
         }
@@ -609,7 +687,8 @@ impl WorkingDirectories {
         // same directory leg.
         let restored = self.directory(&original, &original)?;
         self.check_abort(token)?;
-        self.commit_locked(agent, &mut entry, &restored, true)?;
+        let host = entry.host.clone();
+        self.commit_locked(agent, &mut entry, &restored, true, host, true)?;
         drop(entry);
         Ok(restored)
     }
@@ -649,6 +728,7 @@ impl WorkingDirectories {
         token: Option<u64>,
     ) -> Result<String, String> {
         self.check_abort(token)?;
+        self.access_request(agent, Some(path), AccessHost::Omitted, token)?;
         let slot = self.slot(agent);
         let mut entry = slot
             .lock()
@@ -660,10 +740,71 @@ impl WorkingDirectories {
         let state = entry.state.clone().unwrap_or(ProjectionState::Null);
         let current = committed_from(&state, &self.default_dir);
         let directory = self.directory(path, &current)?;
+        let move_dir = if current == directory {
+            false
+        } else {
+            self.directory(&current, &current)
+                .map_or(true, |canonical| canonical != directory)
+        };
         self.check_abort(token)?;
-        self.commit_locked(agent, &mut entry, &directory, false)?;
+        self.commit_locked(agent, &mut entry, &directory, false, None, move_dir)?;
         drop(entry);
         Ok(directory)
+    }
+
+    /// Reads the execution host the Session's last `workspace-root/change`
+    /// selected (`None` while the local host is selected; the dsh `host`).
+    ///
+    /// # Errors
+    ///
+    /// The log read failure.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the session table or session-entry lock is poisoned.
+    pub fn host(&self, agent: &str) -> Result<Option<ExecutionHost>, String> {
+        let slot = self.slot(agent);
+        let mut entry = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh(agent, &mut entry)?;
+        Ok(entry.host.clone())
+    }
+
+    /// Selects the execution host for the Session's following tool calls
+    /// without moving its local directory (the dsh `setHost`).
+    ///
+    /// # Errors
+    ///
+    /// The access waterfall refusal, the abort probe refusal, or the log
+    /// read/append failure.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the session table or session-entry lock is poisoned.
+    pub fn set_host(
+        &self,
+        agent: &str,
+        host: Option<ExecutionHost>,
+        token: Option<u64>,
+    ) -> Result<(), String> {
+        self.check_abort(token)?;
+        let access_host = host.as_ref().map_or(AccessHost::Local, AccessHost::Exec);
+        self.access_request(agent, None, access_host, token)?;
+        let slot = self.slot(agent);
+        let mut entry = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh(agent, &mut entry)?;
+        if entry.host == host {
+            return Ok(());
+        }
+        let state = entry.state.clone().unwrap_or(ProjectionState::Null);
+        let current = committed_from(&state, &self.default_dir);
+        self.log.append_host(agent, &current, host.as_ref())?;
+        entry.host = host;
+        drop(entry);
+        Ok(())
     }
 
     /// The runtime-context text for one agent (the dsh
@@ -721,14 +862,33 @@ impl WorkingDirectories {
         slot: &mut SessionSlot,
         directory: &str,
         recovered: bool,
+        host: Option<ExecutionHost>,
+        move_dir: bool,
     ) -> Result<(), String> {
         let state = slot.state.clone().unwrap_or(ProjectionState::Null);
         let previous = committed_from(&state, &self.default_dir);
-        if previous == directory {
+        if !move_dir && host.is_none() {
             return Ok(());
         }
-        self.log.append(agent, directory)?;
-        slot.state = Some(ProjectionState::At(directory.to_owned()));
+        if !move_dir && slot.host == host {
+            return Ok(());
+        }
+        if move_dir && previous == directory && slot.host == host {
+            return Ok(());
+        }
+        let cwd = if move_dir {
+            directory
+        } else {
+            previous.as_str()
+        };
+        self.log.append_host(agent, cwd, host.as_ref())?;
+        if move_dir {
+            slot.state = Some(ProjectionState::At(directory.to_owned()));
+        }
+        slot.host = host;
+        if !move_dir || slot.host.is_some() {
+            return Ok(());
+        }
         let notice = notice_message(&previous, directory, recovered);
         // The dsh warn-not-rollback arm: the notice refusal is
         // contained and the committed state stands.
@@ -791,6 +951,7 @@ impl WorkingDirectories {
         // watermark to a value that no longer covers the folded prefix).
         let state = fold_tail(slot.state.clone(), &log);
         slot.state = Some(state);
+        slot.host = fold_host_tail(slot.host.take(), &log);
         slot.folded = log.total.unwrap_or_else(|| {
             let window = log
                 .events
@@ -818,6 +979,7 @@ impl WorkingDirectories {
         slot.folded = 0;
         slot.origin = None;
         slot.incarnation = None;
+        slot.host = None;
     }
 }
 
@@ -860,6 +1022,32 @@ fn fold_tail(base: Option<ProjectionState>, log: &ColdLog) -> ProjectionState {
     state
 }
 
+/// Folds the execution host selection from `log`'s events onto an
+/// optional already-folded selection (the dsh `workingDirectoryHost`
+/// projection apply).
+fn fold_host_tail(base: Option<ExecutionHost>, log: &ColdLog) -> Option<ExecutionHost> {
+    let mut host = base;
+    if let Value::Array(items) = &log.events {
+        for event in items {
+            if event.get("type") != Some(&Value::String(ROOT_CHANGE_EVENT.to_owned())) {
+                continue;
+            }
+            host = match event.pointer("/data/host") {
+                Some(Value::Object(object)) => {
+                    let id = object.get("id").and_then(Value::as_str);
+                    let cwd = object.get("cwd").and_then(Value::as_str);
+                    id.zip(cwd).map(|(id, cwd)| ExecutionHost {
+                        id: id.to_owned(),
+                        cwd: cwd.to_owned(),
+                    })
+                }
+                _ => None,
+            };
+        }
+    }
+    host
+}
+
 /// Builds the model notice (the dsh `createUserMessage` pair).
 ///
 /// The recovered/changed variants carry one text block, a fresh UUID
@@ -898,561 +1086,4 @@ fn quote(text: &str) -> String {
 pub(crate) mod test_support;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use test_support::{FakeInject, FakeLog, Scratch, StdLeg};
-
-    /// Assembles the domain over a fake log/inject pair and the std-fs
-    /// leg rooted at the scratch.
-    fn domain(
-        log: FakeLog,
-        inject: FakeInject,
-        existing: &[&str],
-    ) -> (WorkingDirectories, Arc<FakeLog>, Arc<FakeInject>, Scratch) {
-        let scratch = Scratch::new("domain");
-        for name in existing {
-            let _ = scratch.make(name);
-        }
-        let log: Arc<FakeLog> = Arc::new(log);
-        let inject: Arc<FakeInject> = Arc::new(inject);
-        let wd = WorkingDirectories::new(
-            Arc::clone(&log) as Arc<dyn SessionLog>,
-            Arc::new(StdLeg),
-            Arc::clone(&inject) as Arc<dyn AgentInject>,
-            scratch.path("launch"),
-        );
-        (wd, log, inject, scratch)
-    }
-
-    /// The fold kernel: header init, then change events in log order.
-    #[test]
-    fn fold_inits_from_header_and_applies_changes() {
-        let log = ColdLog {
-            header: serde_json::json!({ "cwd": "/repo" }),
-            inherited_event_count: 0,
-            events: Value::Array(vec![
-                serde_json::json!({ "type": "other/event", "data": { "cwd": "/x" } }),
-                serde_json::json!({ "type": ROOT_CHANGE_EVENT, "data": { "cwd": "/b" } }),
-                serde_json::json!({ "type": ROOT_CHANGE_EVENT, "data": { "cwd": "/c" } }),
-            ]),
-            total: Some(3),
-        };
-        assert_eq!(fold(&log), ProjectionState::At("/c".to_owned()));
-        let bare = ColdLog {
-            header: serde_json::json!({}),
-            inherited_event_count: 0,
-            events: Value::Array(Vec::new()),
-            total: Some(0),
-        };
-        assert_eq!(fold(&bare), ProjectionState::Null);
-    }
-
-    #[test]
-    fn fold_from_seeds_and_skips_the_checkpoint_prefix() {
-        let log = ColdLog {
-            header: serde_json::json!({ "cwd": "/repo" }),
-            inherited_event_count: 0,
-            events: Value::Array(vec![
-                serde_json::json!({ "type": ROOT_CHANGE_EVENT, "seq": 1, "data": { "cwd": "/a" } }),
-                serde_json::json!({ "type": ROOT_CHANGE_EVENT, "seq": 2, "data": { "cwd": "/b" } }),
-            ]),
-            total: Some(2),
-        };
-        assert_eq!(
-            fold_from(Some(&serde_json::json!("/seeded")), Some(1), &log),
-            ProjectionState::At("/b".to_owned())
-        );
-        assert_eq!(
-            fold_from(Some(&serde_json::json!("/seeded")), Some(2), &log),
-            ProjectionState::At("/seeded".to_owned()),
-            "the tail is empty, so the seed survives"
-        );
-        assert_eq!(
-            fold_from(None, Some(2), &log),
-            ProjectionState::At("/repo".to_owned()),
-            "without a seed the header is the start"
-        );
-    }
-
-    /// An existing directory returns as-is; a null projection is
-    /// backfilled with one change record.
-    #[test]
-    fn ensure_returns_existing_and_backfills_null_projection() {
-        let (wd, log, _inject, scratch) =
-            domain(FakeLog::default(), FakeInject::default(), &["launch"]);
-        let got = wd.ensure("s1").expect("ensure");
-        assert_eq!(got, scratch.path("launch"));
-        // The null projection was backfilled exactly once.
-        assert_eq!(log.change_count(), 1);
-        let second = wd.ensure("s1").expect("second ensure");
-        assert_eq!(second, scratch.path("launch"));
-        assert_eq!(log.change_count(), 1);
-    }
-
-    /// A vanished committed directory restores the original with the
-    /// recovered commit; an also-vanished original refuses with the
-    /// dsh text.
-    #[test]
-    fn ensure_restores_the_original_and_refuses_when_it_is_gone_too() {
-        // A committed /gone (the change log), no header cwd, default
-        // launch exists: restore + recovered commit + recovered notice.
-        let (wd, log, inject, scratch) = domain(
-            FakeLog::with_changes(&["/gone"]),
-            FakeInject::default(),
-            &["launch"],
-        );
-        assert_eq!(wd.ensure("s1").expect("ensure"), scratch.path("launch"));
-        assert_eq!(log.change_count(), 1);
-        assert_eq!(inject.notices().len(), 1);
-        assert!(inject.notices()[0].contains(&format!(
-            "is unavailable. The working directory is now {}.",
-            quote(&scratch.path("launch"))
-        )));
-        // A vanished header cwd is also-unavailable: the dsh recovery
-        // refusal (the header's own project is the restore target; the
-        // default launch dir exists but the committed state is the
-        // vanished header project).
-        let (wd, _log, _inject, _scratch) = domain(
-            FakeLog::with_header("/nonexistent-repo"),
-            FakeInject::default(),
-            &["launch"],
-        );
-        assert_eq!(
-            wd.ensure("s1").unwrap_err(),
-            "working-directory: directory does not exist: \"/nonexistent-repo\""
-        );
-        // Neither exists: the dsh recovery refusal.
-        let (wd, _log, _inject, _scratch) = domain(
-            FakeLog::with_header("/nonexistent-repo-2"),
-            FakeInject::default(),
-            &[],
-        );
-        assert_eq!(
-            wd.ensure("s1").unwrap_err(),
-            "working-directory: directory does not exist: \"/nonexistent-repo-2\""
-        );
-    }
-
-    /// `set` resolves against the current directory, commits once, and
-    /// queues the changed-variant notice.
-    #[test]
-    fn set_commits_and_notifies_the_changed_variant() {
-        let (wd, log, inject, scratch) = domain(
-            FakeLog::default(),
-            FakeInject::default(),
-            &["launch", "target"],
-        );
-        let got = wd.set("s1", &scratch.path("target")).expect("set");
-        assert_eq!(got, scratch.path("target"));
-        assert_eq!(log.change_count(), 1);
-        let notices = inject.notices();
-        assert_eq!(notices.len(), 1);
-        assert_eq!(
-            notices[0],
-            format!(
-                "The working directory changed from {} to {}.",
-                quote(&scratch.path("launch")),
-                quote(&scratch.path("target"))
-            )
-        );
-    }
-
-    struct FixedAbort(bool);
-
-    impl AbortProbe for FixedAbort {
-        fn is_aborted(&self, _token: u64) -> Result<bool, String> {
-            Ok(self.0)
-        }
-    }
-
-    /// A cancelled token refuses both legs before any durable commit.
-    #[test]
-    fn token_abort_refuses_set_and_ensure_before_commit() {
-        let scratch = Scratch::new("abort");
-        let _ = scratch.make("target");
-        let log: Arc<FakeLog> = Arc::new(FakeLog::default());
-        let inject: Arc<FakeInject> = Arc::new(FakeInject::default());
-        let wd = WorkingDirectories::new(
-            Arc::clone(&log) as Arc<dyn SessionLog>,
-            Arc::new(StdLeg),
-            Arc::clone(&inject) as Arc<dyn AgentInject>,
-            scratch.path("launch"),
-        )
-        .with_abort_probe(Arc::new(FixedAbort(true)));
-        assert_eq!(
-            wd.set_with_token("s1", &scratch.path("target"), Some(7))
-                .unwrap_err(),
-            "working-directory: operation aborted"
-        );
-        assert_eq!(
-            wd.ensure_with_token("s1", Some(7)).unwrap_err(),
-            "working-directory: operation aborted"
-        );
-        assert_eq!(log.change_count(), 0);
-        assert_eq!(inject.notices().len(), 0);
-    }
-
-    /// The empty and not-a-directory refusals carry the dsh texts and
-    /// commit nothing.
-    #[test]
-    fn set_refuses_empty_and_nonexistent_without_committing() {
-        let (wd, log, inject, _scratch) =
-            domain(FakeLog::default(), FakeInject::default(), &["launch"]);
-        assert_eq!(
-            wd.set("s1", "").unwrap_err(),
-            "working-directory: cd must not be empty"
-        );
-        assert_eq!(
-            wd.set("s1", "/nonexistent-target-dir").unwrap_err(),
-            "working-directory: directory does not exist: \"/nonexistent-target-dir\""
-        );
-        assert_eq!(log.change_count(), 0);
-        assert_eq!(inject.notices().len(), 0);
-    }
-
-    /// Setting the directory that is already current short-circuits:
-    /// no append and no notice, still resolving the canonical form.
-    #[test]
-    fn set_same_directory_short_circuits() {
-        let (wd, log, inject, scratch) = domain(
-            FakeLog::default(),
-            FakeInject::default(),
-            &["launch", "target"],
-        );
-        wd.set("s1", &scratch.path("target")).expect("first set");
-        wd.set("s1", &scratch.path("target")).expect("second set");
-        assert_eq!(log.change_count(), 1);
-        assert_eq!(inject.notices().len(), 1);
-    }
-
-    /// dsh `WorkingDirectoryService.commit`: a real move appends one
-    /// user/message notice attributed to the `working-directory` source;
-    /// an unchanged directory appends nothing.
-    #[test]
-    fn a_real_move_appends_the_working_directory_user_notice() {
-        let (wd, log, inject, scratch) = domain(
-            FakeLog::default(),
-            FakeInject::default(),
-            &["launch", "target"],
-        );
-        wd.set("s1", &scratch.path("target")).expect("move");
-        let messages = inject.messages();
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0]["role"], serde_json::json!("user"));
-        assert_eq!(
-            messages[0]["source"]["kind"],
-            serde_json::json!("working-directory")
-        );
-        assert_eq!(log.change_count(), 1);
-        drop(messages);
-        wd.set("s1", &scratch.path("target"))
-            .expect("same directory");
-        assert_eq!(
-            inject.messages().len(),
-            1,
-            "no notice for an unchanged directory"
-        );
-        assert_eq!(log.change_count(), 1);
-    }
-
-    /// A notice refusal is contained: the commit stands (the dsh
-    /// warn-not-rollback judgment).
-    #[test]
-    fn set_commits_when_the_notice_refuses() {
-        let (wd, log, _inject, scratch) = domain(
-            FakeLog::default(),
-            FakeInject::refusing(),
-            &["launch", "target"],
-        );
-        let got = wd.set("s1", &scratch.path("target")).expect("set");
-        assert_eq!(got, scratch.path("target"));
-        assert_eq!(log.change_count(), 1);
-    }
-
-    /// The context text is empty without an agent and reflects the
-    /// ensured directory with one (the PROMPT contract's
-    /// working-directory context clause).
-    #[test]
-    fn context_tracks_the_working_directory() {
-        let (wd, _log, _inject, scratch) = domain(
-            FakeLog::default(),
-            FakeInject::default(),
-            &["launch", "target"],
-        );
-        assert_eq!(wd.context_text(None).expect("empty context"), "");
-        let first = wd.context_text(Some("s1")).expect("context");
-        assert_eq!(
-            first,
-            format!(
-                "Current working directory: {}.",
-                quote(&scratch.path("launch"))
-            )
-        );
-        wd.set("s1", &scratch.path("target")).expect("set");
-        let second = wd.context_text(Some("s1")).expect("context");
-        assert_eq!(
-            second,
-            format!(
-                "Current working directory: {}.",
-                quote(&scratch.path("target"))
-            )
-        );
-    }
-
-    /// The set leg never moves the process directory or the session
-    /// origin (the dsh shell/process isolation and origin-permanence
-    /// clauses): the launch world and the header stay untouched.
-    #[test]
-    fn set_leaves_the_process_and_origin_untouched() {
-        let before_process = std::env::current_dir().expect("process cwd");
-        let (wd, log, _inject, scratch) = domain(
-            FakeLog::with_header("/origin-repo"),
-            FakeInject::default(),
-            &["launch", "target"],
-        );
-        wd.set("s1", &scratch.path("target")).expect("set");
-        assert_eq!(
-            std::env::current_dir().expect("process cwd"),
-            before_process
-        );
-        // The origin metadata rides the immutable header: no header
-        // write face exists, and the log holds only the one change
-        // record.
-        assert_eq!(log.change_count(), 1);
-    }
-
-    /// The committed read folds once and then asks only for the tail:
-    /// the second and third reads start at the watermark, so a long log
-    /// is not re-serialized on every filesystem tool call (session.md
-    /// item 5). The relay fallback would be a fold-unit `stateOf`, which
-    /// re-enters this activation on the same thread.
-    #[test]
-    fn committed_read_walks_the_tail_only() {
-        let (wd, log, _inject, _scratch) = domain(
-            FakeLog::with_changes(&["/a", "/b"]),
-            FakeInject::default(),
-            &[],
-        );
-        assert_eq!(wd.get("s1").expect("first get"), "/b");
-        assert_eq!(log.reads(), vec![0], "the first read folds from the start");
-        assert_eq!(wd.get("s1").expect("second get"), "/b");
-        assert_eq!(
-            log.reads(),
-            vec![0, 2],
-            "the second read starts past the two folded events"
-        );
-        // A forward change is folded from its own single-event tail.
-        wd.log.append("s1", "/c").expect("append");
-        assert_eq!(wd.get("s1").expect("third get"), "/c");
-        assert_eq!(log.reads(), vec![0, 2, 2]);
-    }
-
-    /// The session-disposed edge drops the entry (gate and watermark):
-    /// a detached session starts from a fresh fold, and the table does
-    /// not keep one entry per session ever seen (session.md items 5/7).
-    #[test]
-    fn forget_session_drops_the_entry() {
-        let (wd, log, _inject, _scratch) = domain(
-            FakeLog::with_changes(&["/a", "/b"]),
-            FakeInject::default(),
-            &[],
-        );
-        assert_eq!(wd.get("s1").expect("get"), "/b");
-        assert_eq!(log.reads(), vec![0]);
-        wd.forget_session("s1");
-        assert_eq!(wd.get("s1").expect("after forget"), "/b");
-        assert_eq!(
-            log.reads(),
-            vec![0, 0],
-            "a forgotten session folds from the start again"
-        );
-    }
-
-    /// A separator is platform-specific: on POSIX a backslash is an
-    /// ordinary name byte, so the production leg resolves a directory
-    /// named `a\\b` to itself instead of a two-level path (session.md
-    /// item 6; the probe-verified divergence from Node `path`). The
-    /// test drives the production leg, not the std-fs stand-in — the
-    /// stand-in never ran the lexical algebra the defect lived in.
-    #[cfg(unix)]
-    #[test]
-    fn a_backslash_is_an_ordinary_name_byte_on_unix() {
-        let scratch = Scratch::new("backslash");
-        let real = scratch.make("a\\b");
-        let leg = LocalDirectoryLeg;
-        let resolved = leg
-            .resolve(&real, Some("/"))
-            .expect("the production leg resolves");
-        assert_eq!(
-            resolved, real,
-            "a backslash name byte must not be split into path segments"
-        );
-        assert_eq!(leg.stat_is_directory(&resolved).expect("stat"), Some(true));
-    }
-
-    /// A header cwd that vanished restores through the captured origin:
-    /// the origin rides the first read, so the recovery never needs a
-    /// second whole-log read.
-    #[test]
-    fn recovery_target_survives_the_tail_only_reads() {
-        let (wd, log, _inject, _scratch) = domain(
-            FakeLog::with_header("/nonexistent-origin-dir"),
-            FakeInject::default(),
-            &["launch"],
-        );
-        assert_eq!(
-            wd.ensure("s1").unwrap_err(),
-            "working-directory: directory does not exist: \"/nonexistent-origin-dir\"",
-            "the refusal names the header origin, not the launch directory"
-        );
-        assert_eq!(log.reads(), vec![0], "the origin came from the first read");
-        assert_eq!(log.change_count(), 0);
-        // The projection state stays the header cwd (the dsh
-        // `init: header.cwd ?? null` fold); the launch directory is the
-        // fallback only where no header cwd exists.
-        assert_eq!(
-            wd.get("s1").expect("get"),
-            "/nonexistent-origin-dir",
-            "the failed recovery does not silently commit the launch fallback"
-        );
-    }
-
-    /// A source that reports only the requested window (no stored count)
-    /// advances the watermark by that window: assuming a total there would
-    /// rewind it and re-fold the prefix forever.
-    #[test]
-    fn a_window_only_source_advances_by_the_window() {
-        /// A log that answers with at most a two-event window and reports
-        /// no stored count (the shape whose watermark must come from the
-        /// window length).
-        struct WindowedLog {
-            events: Vec<&'static str>,
-        }
-
-        impl SessionLog for WindowedLog {
-            fn read_from(&self, _id: &str, from: u64) -> Result<ColdLog, String> {
-                let skip = usize::try_from(from).unwrap_or(usize::MAX);
-                Ok(ColdLog {
-                    header: serde_json::json!({}),
-                    inherited_event_count: 0,
-                    events: Value::Array(
-                        self.events
-                            .iter()
-                            .skip(skip)
-                            .take(2)
-                            .map(|cwd| {
-                                serde_json::json!({ "type": ROOT_CHANGE_EVENT, "data": { "cwd": cwd } })
-                            })
-                            .collect(),
-                    ),
-                    total: None,
-                })
-            }
-
-            fn append(&self, _id: &str, _cwd: &str) -> Result<(), String> {
-                Ok(())
-            }
-        }
-
-        let wd = WorkingDirectories::new(
-            Arc::new(WindowedLog {
-                events: vec!["/a", "/b", "/c"],
-            }),
-            Arc::new(LocalDirectoryLeg),
-            Arc::new(FakeInject::default()),
-            "/launch".to_owned(),
-        );
-        assert_eq!(wd.get("s1").expect("first"), "/b", "the first window");
-        assert_eq!(
-            wd.get("s1").expect("second"),
-            "/c",
-            "the watermark advanced by the window, so the third event arrives"
-        );
-        assert_eq!(wd.get("s1").expect("third"), "/c");
-    }
-
-    /// A session re-created under the same id starts a different log even
-    /// when it is exactly as long as the one folded here: the previous
-    /// incarnation's watermark must not be continued, or the new log's
-    /// prefix would never be folded (the length-only check could not see
-    /// this case).
-    #[test]
-    fn a_reincarnated_log_resets_the_fold_at_equal_length() {
-        let (wd, log, _inject, _scratch) = domain(
-            FakeLog::with_changes(&["/a", "/b"]),
-            FakeInject::default(),
-            &[],
-        );
-        assert_eq!(wd.get("s1").expect("first get"), "/b");
-        // A different incarnation, same id, same length, different
-        // content: the tail read past the old watermark would come back
-        // empty and quietly keep "/b".
-        log.reset_to(&["/x", "/y"]);
-        assert_eq!(
-            wd.get("s1").expect("after re-creation"),
-            "/y",
-            "the new incarnation's own events win over the old fold"
-        );
-    }
-
-    /// A re-created session stores a different header `cwd` (the immutable
-    /// header carries the original project). The recovery target must follow
-    /// the NEW incarnation's header: a stale origin from the log that went
-    /// away would refuse a recovery the new incarnation could complete.
-    #[test]
-    fn a_reincarnation_recovers_from_its_own_header_origin() {
-        let (wd, log, _inject, scratch) =
-            domain(FakeLog::default(), FakeInject::default(), &["here"]);
-        // The first incarnation: header cwd is missing, and its log moved to
-        // another missing directory, so the recovery target (the header
-        // origin) is the only candidate and it is missing too -> refuse.
-        log.set_header_cwd("/gone-one");
-        log.reset_to(&["/gone-two"]);
-        assert_eq!(
-            wd.ensure("s1").unwrap_err(),
-            "working-directory: directory does not exist: \"/gone-one\"",
-            "the first incarnation refuses through its own origin"
-        );
-        // A re-created session under the same id: a NEW header cwd that
-        // exists, and a fresh log whose latest value does not.
-        log.set_header_cwd(&scratch.path("here"));
-        log.reset_to(&["/gone-three"]);
-        let ensured = wd
-            .ensure("s1")
-            .expect("the new incarnation's origin exists");
-        assert_eq!(
-            ensured,
-            std::fs::canonicalize(scratch.path("here")).map_or_else(
-                |_| scratch.path("here"),
-                |path| path.to_string_lossy().into_owned()
-            ),
-            "the recovery follows the new incarnation's header origin, not the stale one"
-        );
-    }
-
-    /// A resumed session over a fresh, shorter log restarts the fold
-    /// instead of trusting the stale watermark: without the restart the
-    /// owner would fold a tail that no longer lines up with its prefix.
-    #[test]
-    fn a_shorter_log_restarts_the_fold() {
-        let (wd, log, _inject, _scratch) = domain(
-            FakeLog::with_changes(&["/a", "/b"]),
-            FakeInject::default(),
-            &[],
-        );
-        assert_eq!(wd.get("s1").expect("first get"), "/b");
-        assert_eq!(log.reads(), vec![0]);
-        // The resume publishes a fresh one-event log under the same id.
-        log.reset_to(&["/fresh"]);
-        assert_eq!(
-            wd.get("s1").expect("after resume"),
-            "/fresh",
-            "the fresh log's own state wins over the stale watermark"
-        );
-        assert_eq!(
-            log.reads(),
-            vec![0, 2, 0],
-            "the reader detects the short log and re-reads from the start"
-        );
-    }
-}
+mod tests;

@@ -64,10 +64,19 @@ impl HelperSandbox {
         let mode = ConfinedMode::parse(&policy.mode)
             .ok_or_else(|| RpcError::new("sandbox mode is not confinable"))?;
         let workspace_root = fs.resolve_path(&policy.workspace_root, None)?;
+        let mut additional = Vec::new();
+        for root in policy.additional_writable_roots.unwrap_or_default() {
+            additional.push(fs.resolve_path(&root, None)?);
+        }
         let policy = SandboxPolicy {
             mode,
             workspace_root,
             session_id: policy.session_id,
+            additional_writable_roots: if additional.is_empty() {
+                None
+            } else {
+                Some(additional)
+            },
         };
         let confined = self
             .provider

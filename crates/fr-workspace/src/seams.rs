@@ -57,6 +57,27 @@ pub trait WorkspaceStorage: Send + Sync {
     /// The storage refusal text.
     fn delete_record(&self, id: &str) -> Result<bool, String>;
 
+    /// Snapshots the environments table's rows in insertion order.
+    ///
+    /// # Errors
+    ///
+    /// The storage refusal text.
+    fn environment_entries(&self) -> Result<Vec<(String, Value)>, String>;
+
+    /// Upserts one environment row durably.
+    ///
+    /// # Errors
+    ///
+    /// The storage refusal text.
+    fn put_environment(&self, id: &str, record: &Value) -> Result<(), String>;
+
+    /// Deletes one environment row durably (answers whether it existed).
+    ///
+    /// # Errors
+    ///
+    /// The storage refusal text.
+    fn delete_environment(&self, id: &str) -> Result<bool, String>;
+
     /// Reads the global singleton (the prepared-open value when the
     /// open has not committed yet).
     ///

@@ -529,3 +529,20 @@ pub(super) fn ssh_row() -> Schema {
         ),
     ])
 }
+
+/// The `fr-exec-host-policy` declaration (dsh `dsh-exec-host-policy`
+/// Config subset implemented by the fr switch-style carrier).
+pub(super) fn exec_host_policy_row() -> Schema {
+    object(vec![
+        string_property(
+            "style",
+            &["switch"],
+            "switch",
+            "Host-selection style (the fr carrier implements switch only).",
+        ),
+        optional_string_property(
+            "local-alias",
+            "Model-facing alias of the local machine; defaults to local.",
+        ),
+    ])
+}

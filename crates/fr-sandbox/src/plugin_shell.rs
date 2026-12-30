@@ -134,6 +134,9 @@ pub struct RowConfig {
     /// The confinement backend selection (`local` default, or `ssh` for
     /// the remote provider face; PRD 19.2 entry 141).
     pub backend: SandboxBackend,
+    /// Extra physical absolute directories `workspace-write` may also
+    /// write under (dsh `additionalWritableRoots`).
+    pub additional_writable_roots: Option<Vec<String>>,
 }
 
 /// The confinement backend selected by the fr-sandbox row.
@@ -176,6 +179,7 @@ impl RowConfig {
                 mode,
                 workspace_root: None,
                 backend: SandboxBackend::Local,
+                additional_writable_roots: None,
             });
         }
         let mode = match value.get("mode") {
@@ -202,10 +206,32 @@ impl RowConfig {
                 .ok_or_else(|| format!("fr-sandbox config: unknown backend {word:?}"))?,
             Some(_) => return Err("fr-sandbox config: backend must be a string".to_owned()),
         };
+        let additional_writable_roots = match value.get("additional-writable-roots") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::Array(rows)) => {
+                let mut roots = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let Some(root) = row.as_str() else {
+                        return Err(
+                            "fr-sandbox config: additional-writable-roots entries must be strings"
+                                .to_owned(),
+                        );
+                    };
+                    roots.push(root.to_owned());
+                }
+                if roots.is_empty() { None } else { Some(roots) }
+            }
+            Some(_) => {
+                return Err(
+                    "fr-sandbox config: additional-writable-roots must be an array".to_owned(),
+                );
+            }
+        };
         Ok(Self {
             mode,
             workspace_root,
             backend,
+            additional_writable_roots,
         })
     }
 }
@@ -302,6 +328,7 @@ impl ShellState {
         let home = PolicyHome::new(&PolicyConfig {
             mode: config.mode,
             workspace_root: config.workspace_root,
+            additional_writable_roots: config.additional_writable_roots,
         })
         .ok()?;
         let provider = LocalSandboxProvider::new(&ProviderConfig::default(), internals).ok()?;

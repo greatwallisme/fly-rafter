@@ -298,6 +298,13 @@ pub mod sandbox_policy {
     /// The `sandboxMode` projection's pure folding endpoint — the full log
     /// (`{header, inheritedEventCount, events}`) to `{state}` (Q110′A′).
     pub const METHOD_FOLD: u32 = 4;
+    /// Register one runtime-only writable directory for a Session
+    /// (`{session, directory}` → `{token}`; the dsh
+    /// `sandboxPolicy.registerWritableRoot`).
+    pub const METHOD_REGISTER_WRITABLE_ROOT: u32 = 5;
+    /// Release one writable-root registration (`{token}` → `{removed}`);
+    /// the dsh registration disposer.
+    pub const METHOD_UNREGISTER_WRITABLE_ROOT: u32 = 6;
 }
 
 /// The `'sandbox'` process-confinement seam face (owner crate `fr-sandbox`).

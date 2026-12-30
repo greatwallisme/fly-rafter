@@ -2,7 +2,7 @@
 //! log/inject pair (the in-process fakes the fr-tools-builtin arm
 //! carried; the leg stands in for the wire carrier).
 
-use super::{AgentInject, ColdLog, DirectoryLeg, ROOT_CHANGE_EVENT, SessionLog};
+use super::{AgentInject, ColdLog, DirectoryLeg, ExecutionHost, ROOT_CHANGE_EVENT, SessionLog};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Mutex;
@@ -44,6 +44,7 @@ pub struct FakeLog {
     header: Mutex<Option<Value>>,
     seed: Mutex<Vec<String>>,
     changes: Mutex<Vec<String>>,
+    hosts: Mutex<Vec<Option<ExecutionHost>>>,
     /// The `from` index of every read, so a test can prove the
     /// committed read asks for the tail instead of the whole log.
     reads: Mutex<Vec<u64>>,
@@ -93,6 +94,7 @@ impl FakeLog {
     pub fn reset_to(&self, paths: &[&str]) {
         *self.seed.lock().expect("seed") = paths.iter().map(|path| (*path).to_owned()).collect();
         self.changes.lock().expect("changes").clear();
+        self.hosts.lock().expect("hosts").clear();
         // A re-created session is a different incarnation, so its
         // header differs even when its id and shape do not.
         *self.created_at.lock().expect("created_at") += 1;
@@ -128,7 +130,9 @@ impl SessionLog for FakeLog {
         }
         // Chronology: the seeded history precedes every append.
         let mut changes = self.seed.lock().expect("seed").clone();
+        let seed_len = changes.len();
         changes.extend(self.changes.lock().expect("changes").iter().cloned());
+        let hosts = self.hosts.lock().expect("hosts").clone();
         let total = u64::try_from(changes.len()).unwrap_or(u64::MAX);
         if from > total {
             // The session face refuses an out-of-range window; the
@@ -142,8 +146,29 @@ impl SessionLog for FakeLog {
         let events = Value::Array(
             changes
                 .into_iter()
+                .enumerate()
                 .skip(skip)
-                .map(|cwd| serde_json::json!({ "type": ROOT_CHANGE_EVENT, "data": { "cwd": cwd } }))
+                .map(|(index, cwd)| {
+                    let host = if index >= seed_len {
+                        hosts.get(index - seed_len).cloned().flatten()
+                    } else {
+                        None
+                    };
+                    host.map_or_else(
+                        || {
+                            serde_json::json!({
+                                "type": ROOT_CHANGE_EVENT,
+                                "data": { "cwd": cwd },
+                            })
+                        },
+                        |host| {
+                            serde_json::json!({
+                                "type": ROOT_CHANGE_EVENT,
+                                "data": { "cwd": cwd, "host": host },
+                            })
+                        },
+                    )
+                })
                 .collect(),
         );
         Ok(ColdLog {
@@ -156,6 +181,18 @@ impl SessionLog for FakeLog {
 
     fn append(&self, _id: &str, cwd: &str) -> Result<(), String> {
         self.changes.lock().expect("changes").push(cwd.to_owned());
+        self.hosts.lock().expect("hosts").push(None);
+        Ok(())
+    }
+
+    fn append_host(
+        &self,
+        _id: &str,
+        cwd: &str,
+        host: Option<&ExecutionHost>,
+    ) -> Result<(), String> {
+        self.changes.lock().expect("changes").push(cwd.to_owned());
+        self.hosts.lock().expect("hosts").push(host.cloned());
         Ok(())
     }
 }

@@ -254,7 +254,7 @@
     "crates/fr-workspace/src/registry.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1541,
+      "lines": 1537,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr/tests/web_components_contract.rs": {
@@ -999,7 +999,6 @@
     "crates/fr-workflow-ptc/src/config.rs": 1,
     "crates/fr-workflow-ptc/src/plugin_shell.rs": 1,
     "crates/fr-workflow/src/lib.rs": 1,
-    "crates/fr-working-directory/src/core.rs": 1,
     "crates/fr-working-directory/src/outbound.rs": 1,
     "crates/fr-working-directory/src/plugin_shell.rs": 1,
     "crates/fr-workspace/src/domain.rs": 1,
@@ -1021,7 +1020,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 503,
+    "inline_test_modules": 502,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

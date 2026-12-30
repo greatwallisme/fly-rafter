@@ -61,6 +61,7 @@ fn policy(root: &str) -> SandboxPolicy {
         mode: ConfinedMode::WorkspaceWrite,
         workspace_root: root.to_owned(),
         session_id: None,
+        additional_writable_roots: None,
     }
 }
 
@@ -131,6 +132,7 @@ fn a_write_outside_the_workspace_is_denied_and_inside_passes() {
                 mode: ConfinedMode::ReadOnly,
                 workspace_root: workspace_str.clone(),
                 session_id: None,
+                additional_writable_roots: None,
             },
         )
         .expect("wrapped");

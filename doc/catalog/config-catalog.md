@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 69.
+Plugins: 70.
 
 ## `fr-acp`
 
@@ -466,6 +466,14 @@ Plugins: 69.
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `max-tokens-as-success` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Report max-token turn/subagent termination as a successful SDK result. |
+
+## `fr-session-environment`
+
+- 配置行 id：`session-environment`
+- 出现于 profile：`tui`, `web`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
 ## `fr-session-folds`
 

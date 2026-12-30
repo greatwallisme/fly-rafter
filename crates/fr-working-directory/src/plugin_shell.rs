@@ -31,8 +31,8 @@ use crate::outbound::{
     register_context, register_projection,
 };
 use crate::wire::{
-    METHOD_CONTEXT_TEXT, METHOD_DESCRIBE, METHOD_ENSURE, METHOD_FOLD, METHOD_GET, METHOD_SET,
-    PLUGIN_NAME, SERVICE_NAME,
+    METHOD_CONTEXT_TEXT, METHOD_DESCRIBE, METHOD_ENSURE, METHOD_FOLD, METHOD_GET, METHOD_HOST,
+    METHOD_SET, METHOD_SET_HOST, PLUGIN_NAME, SERVICE_NAME,
 };
 
 /// The descriptor the loader consumes: provides `working-directory`,
@@ -115,6 +115,44 @@ impl ShellState {
                 let agent = word(&request, "agent")?;
                 let token = optional_token(&request)?;
                 json!({ "cwd": self.domain.ensure_with_token(agent, token)? })
+            }
+            METHOD_HOST => {
+                let agent = word(&request, "agent")?;
+                let host = self.domain.host(agent)?;
+                json!({
+                    "host": host.as_ref().map(|host| serde_json::json!({
+                        "id": host.id,
+                        "cwd": host.cwd,
+                    })),
+                })
+            }
+            METHOD_SET_HOST => {
+                let agent = word(&request, "agent")?;
+                let host = match request.get("host") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(object)) => {
+                        let id = object
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| {
+                                "working-directory host.id must be a non-empty string".to_owned()
+                            })?;
+                        let cwd = object.get("cwd").and_then(Value::as_str).ok_or_else(|| {
+                            "working-directory host.cwd must be a string".to_owned()
+                        })?;
+                        Some(crate::wire::ExecutionHost {
+                            id: id.to_owned(),
+                            cwd: cwd.to_owned(),
+                        })
+                    }
+                    Some(_) => {
+                        return Err("working-directory host must be an object or null".to_owned());
+                    }
+                };
+                let token = optional_token(&request)?;
+                self.domain.set_host(agent, host, token)?;
+                json!({})
             }
             METHOD_FOLD => json!({ "state": fold_log(&request) }),
             crate::core::METHOD_VIEW => json!({
@@ -314,7 +352,8 @@ pub(crate) unsafe extern "C" fn setup(
         Arc::new(WireAgentInject::new(outbound)),
         default_dir,
     )
-    .with_abort_probe(Arc::new(WireAbortProbe::new(outbound)));
+    .with_abort_probe(Arc::new(WireAbortProbe::new(outbound)))
+    .with_access(Arc::new(crate::outbound::WireAccess::new(outbound)));
     Box::into_raw(Box::new(ShellState::new(domain))).cast::<std::ffi::c_void>()
 }
 

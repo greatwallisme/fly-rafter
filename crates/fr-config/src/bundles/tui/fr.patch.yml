@@ -211,6 +211,11 @@
     # projection-cache manifest.
     - id: workspace
       name: fr-workspace
+    # The followed saved environment: records environment/change at a
+    # turn's first step, grants its usable other directories as runtime
+    # writable roots, and names them in the model context.
+    - id: session-environment
+      name: fr-session-environment
     - id: office-kit
       name: fr-office-kit
     - id: skill-office

@@ -1151,3 +1151,70 @@ pub mod auxiliary_model {
     /// (`auxiliary-model/changed`).
     pub const EVENT_CHANGED: &str = "auxiliary-model/changed";
 }
+
+/// The `'session-environment'` host plugin face (owner crate
+/// `fr-session-environment`): the runtime-context text provider endpoint
+/// the system-prompt registry calls.
+pub mod session_environment {
+    /// The provided service name the system-prompt registry calls.
+    pub const SERVICE_NAME: &str = "session-environment";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// The `session-environment:other-directories` runtime-context text
+    /// endpoint (`{sessionId?}` → bare JSON string; empty when no other
+    /// directories are registered).
+    pub const METHOD_CONTEXT_TEXT: u32 = 1;
+}
+
+/// The `'execHosts'` service face (owner crate `fr-exec-host`): the
+/// execution-host metadata registry (dsh `ExecHostRegistry.list/get`).
+pub mod exec_host {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "execHosts";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// List registered execution hosts (`{}` → `{hosts: [{handle, displayName}]}`).
+    pub const METHOD_LIST: u32 = 1;
+    /// Register one execution host metadata entry (`{handle, displayName}`
+    /// → `{token}`).
+    pub const METHOD_REGISTER: u32 = 2;
+    /// Remove one execution host registration (`{token}` → `{removed}`).
+    pub const METHOD_UNREGISTER: u32 = 3;
+    /// Read one registered execution host (`{handle}` → `{host}` or null).
+    pub const METHOD_GET: u32 = 4;
+}
+
+/// The `'execHostPolicy'` service face (owner crate `fr-exec-host-policy`):
+/// per-Session allowed hosts, host selection, and the `change_host`/
+/// `list_host` tool endpoints (dsh `ExecHostPolicyService`).
+pub mod exec_host_policy {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "execHostPolicy";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// Read one Session's allowed hosts (`{session}` → `{hosts}`).
+    pub const METHOD_ALLOWED_HOSTS: u32 = 1;
+    /// Replace one Session's allowed hosts (`{session, hosts}` → `{}`).
+    pub const METHOD_SET_ALLOWED_HOSTS: u32 = 2;
+    /// Read the current host selection (`{agent}` → `{host}`).
+    pub const METHOD_CURRENT_HOST: u32 = 3;
+    /// Select the current host (`{agent, host, token?}` → `{}`).
+    pub const METHOD_SET_CURRENT_HOST: u32 = 4;
+    /// Whether one Session may use more than one machine (`{session}` →
+    /// `{canSwitch}`).
+    pub const METHOD_CAN_SWITCH_HOSTS: u32 = 5;
+    /// The local-host alias (`{}` → `{localAlias}`).
+    pub const METHOD_LOCAL_ALIAS: u32 = 6;
+    /// The selected-host runtime-context text (`{sessionId?}` → string).
+    pub const METHOD_CONTEXT_TEXT: u32 = 7;
+    /// The `list_host` tool body (execute frame → `{value}`/`{error}`).
+    pub const METHOD_LIST_HOST_EXECUTE: u32 = 100;
+    /// The `list_host` result render (`{args, value}` → content blocks).
+    pub const METHOD_LIST_HOST_RENDER: u32 = 101;
+    /// The `change_host` tool body (execute frame → `{value}`/`{error}`).
+    pub const METHOD_CHANGE_HOST_EXECUTE: u32 = 102;
+    /// The `change_host` result render (`{args, value}` → content blocks).
+    pub const METHOD_CHANGE_HOST_RENDER: u32 = 103;
+    /// The `change_host` pending-state card (`{args}` → card).
+    pub const METHOD_CHANGE_HOST_PRESENT_CALL: u32 = 104;
+}

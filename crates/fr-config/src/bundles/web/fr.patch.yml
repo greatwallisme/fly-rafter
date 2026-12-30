@@ -252,6 +252,11 @@
       name: fr-settings
     - id: workspace
       name: fr-workspace
+    # The followed saved environment: records environment/change at a
+    # turn's first step, grants its usable other directories as runtime
+    # writable roots, and names them in the model context.
+    - id: session-environment
+      name: fr-session-environment
     - id: schedule
       name: fr-schedule
     # The preset registry row (W3-b 条 52): `default` names the preset a

@@ -414,6 +414,7 @@ fn default_probe_bwrap(timeout_ms: u64) -> bool {
         mode: ConfinedMode::ReadOnly,
         workspace_root: "/".to_owned(),
         session_id: None,
+        additional_writable_roots: None,
     };
     let mut args = vec!["bwrap".to_owned()];
     args.extend(bwrap_profile_args(&policy));
@@ -433,6 +434,7 @@ fn default_probe_seatbelt(seatbelt_exec: &str, timeout_ms: u64) -> bool {
         mode: ConfinedMode::ReadOnly,
         workspace_root: "/".to_owned(),
         session_id: None,
+        additional_writable_roots: None,
     };
     let mut args = vec![seatbelt_exec.to_owned()];
     args.extend(seatbelt_profile_args(&policy));
@@ -925,6 +927,7 @@ mod tests {
             mode,
             workspace_root: "/ws".to_owned(),
             session_id: None,
+            additional_writable_roots: None,
         }
     }
 

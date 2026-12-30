@@ -92,7 +92,21 @@ pub fn checked_target(target: &FsTarget, policy: Option<&Value>) -> Result<FsTar
             "the standing policy mode is not a sandbox mode",
         )
     })?;
-    for root in fr_sandbox::roots::writable_roots(parsed_mode, policy_root) {
+    let additional: Vec<String> = policy
+        .get("additional_writable_roots")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let roots =
+        fr_sandbox::roots::writable_roots_with_additional(parsed_mode, policy_root, &additional)
+            .map_err(|message| FsError::new(FsErrorCode::SandboxDenied, message))?;
+    for root in roots {
         if is_path_under(&fresh.target_key, &root) {
             return Ok(FsTarget {
                 target_key: fresh.target_key,

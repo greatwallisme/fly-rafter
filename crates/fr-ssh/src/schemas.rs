@@ -101,6 +101,9 @@ pub struct Policy {
     /// Opaque calling-session identity, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Extra writable directories in the remote world, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_writable_roots: Option<Vec<RemotePath>>,
 }
 
 impl Policy {

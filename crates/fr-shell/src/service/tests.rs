@@ -38,6 +38,7 @@ impl PolicyResolve for DangerPolicy {
             mode: fr_sandbox::seam::SandboxMode::DangerFullAccess,
             workspace_root: "/ws".to_owned(),
             session_id: None,
+            additional_writable_roots: None,
         })
     }
 
@@ -59,6 +60,7 @@ impl PolicyResolve for ConfinedPolicy {
             mode: fr_sandbox::seam::SandboxMode::ReadOnly,
             workspace_root: "/ws".to_owned(),
             session_id: None,
+            additional_writable_roots: None,
         })
     }
 

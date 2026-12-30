@@ -26,9 +26,12 @@ use std::sync::MutexGuard;
 
 use serde_json::{Value, json};
 
-use crate::domain::{PendingMutation, WorkspaceDomainState, WorkspaceRecord};
+use crate::domain::{EnvironmentRecord, PendingMutation, WorkspaceDomainState, WorkspaceRecord};
 use crate::instant::canonical_instant;
 use crate::seams::{ChangePublisher, Clock, PathResolver, SessionHeaders, WorkspaceStorage};
+
+mod environments;
+pub use environments::EnvironmentView;
 
 /// The standard error the registry answers with (the dsh plain
 /// `Error` messages; the adapter maps them onto the Remote error
@@ -82,8 +85,10 @@ impl std::fmt::Debug for WorkspaceRegistry {
 pub struct WorkspaceView {
     /// The stable workspace id.
     pub workspace_id: String,
-    /// The canonical host directory path.
+    /// The canonical host directory path (the default environment's main directory).
     pub path: String,
+    /// The default environment identity.
+    pub default_environment_id: String,
     /// The user-visible title.
     pub title: String,
     /// The filtered session account (display order).
@@ -141,6 +146,8 @@ impl WorkspaceRegistry {
     pub fn start(&self) -> Result<(), RegistryError> {
         let mut state = self.state()?;
         self.recover_pending_mutation(&mut state)?;
+        self.rewrite_directory_records()?;
+        self.remove_unowned_environments()?;
         self.validate_stored_state(&state)?;
         if !state.initialized {
             self.bootstrap()?;
@@ -221,10 +228,13 @@ impl WorkspaceRegistry {
             return Ok((view, false));
         }
         let id = uuid::Uuid::new_v4().to_string();
+        let environment_id = uuid::Uuid::new_v4().to_string();
         let now = canonical_instant(self.clock.now_ms());
+        self.create_environment(&environment_id, &canonical, &now, &now)?;
         let record = WorkspaceRecord {
             path: canonical.clone(),
             title: self.paths.default_title(&canonical),
+            default_environment_id: environment_id,
             session_ids: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
@@ -245,7 +255,7 @@ impl WorkspaceRegistry {
         // put publishes the order delta).
         self.publish_row_upsert(&id, &record);
         self.publish_order_frame(&state.workspace_ids);
-        Ok((self.record_view(&id, record), true))
+        Ok((self.record_view(&id, record)?, true))
     }
 
     /// Initializes or reuses the default Workspace (the dsh
@@ -272,9 +282,10 @@ impl WorkspaceRegistry {
             // permanently disables automatic creation (the dsh judgment:
             // "deleting that registration permanently disables automatic
             // creation") — eligibility ends here either way.
-            return Ok(self
+            return self
                 .record_of(default)?
-                .map(|record| self.record_view(default, record)));
+                .map(|record| self.record_view(default, record))
+                .transpose();
         }
         if !state.workspace_ids.is_empty()
             || !state.archived_session_ids.is_empty()
@@ -299,10 +310,13 @@ impl WorkspaceRegistry {
             return Ok(None);
         }
         let id = uuid::Uuid::new_v4().to_string();
+        let environment_id = uuid::Uuid::new_v4().to_string();
         let now = canonical_instant(self.clock.now_ms());
+        self.create_environment(&environment_id, &canonical, &now, &now)?;
         let record = WorkspaceRecord {
             path: canonical,
             title,
+            default_environment_id: environment_id,
             session_ids: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
@@ -321,7 +335,7 @@ impl WorkspaceRegistry {
         self.storage.global_set(&state)?;
         self.publish_row_upsert(&id, &record);
         self.publish_order_frame(&state.workspace_ids);
-        Ok(Some(self.record_view(&id, record)))
+        Ok(Some(self.record_view(&id, record)?))
     }
 
     /// Renames one workspace after serializing the title ownership
@@ -339,7 +353,9 @@ impl WorkspaceRegistry {
         if trimmed != record.title {
             for (other_id, other) in self.storage.table_entries()? {
                 if other_id != workspace_id
-                    && WorkspaceRecord::from_value(&other).is_ok_and(|row| row.title == trimmed)
+                    && self
+                        .decode_record(&other)
+                        .is_ok_and(|row| row.title == trimmed)
                 {
                     return Err(format!("Workspace name '{trimmed}' is already in use"));
                 }
@@ -347,9 +363,9 @@ impl WorkspaceRegistry {
             let updated = self.mutate_record(workspace_id, record, |record| {
                 record.title = trimmed;
             })?;
-            return Ok(self.record_view(workspace_id, updated));
+            return self.record_view(workspace_id, updated);
         }
-        Ok(self.record_view(workspace_id, record))
+        self.record_view(workspace_id, record)
     }
 
     /// Deletes one registration (the dsh `deleteKnown`): order first,
@@ -360,9 +376,9 @@ impl WorkspaceRegistry {
     /// A storage refusal.
     pub fn delete(&self, workspace_id: &str) -> Result<bool, RegistryError> {
         let _chain = self.lock_chain();
-        if self.record_of(workspace_id)?.is_none() {
+        let Some(record) = self.record_of(workspace_id)? else {
             return Ok(false);
-        }
+        };
         let state = self.state()?;
         let next_state = WorkspaceDomainState {
             pending_mutation: None,
@@ -382,6 +398,8 @@ impl WorkspaceRegistry {
         });
         self.storage.global_set(&marked)?;
         self.storage.delete_record(workspace_id)?;
+        self.storage
+            .delete_environment(&record.default_environment_id)?;
         self.storage.global_set(&next_state)?;
         self.publish_remove_frame(workspace_id);
         if next_state.workspace_ids != state.workspace_ids {
@@ -502,7 +520,7 @@ impl WorkspaceRegistry {
                 record.session_ids.insert(0, session_id.to_owned());
             }
         })?;
-        Ok(self.record_view(workspace_id, updated))
+        self.record_view(workspace_id, updated)
     }
 
     /// Attaches one newly created session to the workspace whose path
@@ -542,11 +560,7 @@ impl WorkspaceRegistry {
             .storage
             .table_entries()?
             .into_iter()
-            .filter_map(|(id, value)| {
-                WorkspaceRecord::from_value(&value)
-                    .ok()
-                    .map(|row| (id, row))
-            })
+            .filter_map(|(id, value)| self.decode_record(&value).ok().map(|row| (id, row)))
             .collect();
         if let Some((workspace_id, record)) = records
             .iter()
@@ -562,11 +576,14 @@ impl WorkspaceRegistry {
             return Ok(());
         }
         let id = uuid::Uuid::new_v4().to_string();
+        let environment_id = uuid::Uuid::new_v4().to_string();
         let created_at = canonical_instant(header.created_at);
         let now = canonical_instant(self.clock.now_ms());
+        self.create_environment(&environment_id, &canonical, &created_at, &now)?;
         let record = WorkspaceRecord {
             path: canonical.clone(),
             title: self.paths.default_title(&canonical),
+            default_environment_id: environment_id,
             session_ids: vec![session_id.to_owned()],
             created_at,
             updated_at: now,
@@ -597,7 +614,7 @@ impl WorkspaceRegistry {
         let updated = self.mutate_record(workspace_id, record, |record| {
             record.session_ids.retain(|id| id != session_id);
         })?;
-        Ok(self.record_view(workspace_id, updated))
+        self.record_view(workspace_id, updated)
     }
 
     /// Moves one accounted session within a workspace's manual order
@@ -649,7 +666,7 @@ impl WorkspaceRegistry {
             without.insert(at, session_id.to_owned());
             record.session_ids = without;
         })?;
-        Ok(self.record_view(workspace_id, updated))
+        self.record_view(workspace_id, updated)
     }
 
     /// Archives one known session (the dsh `archiveSession`): the
@@ -762,7 +779,7 @@ impl WorkspaceRegistry {
                     "workspace registry order references missing workspace '{id}'"
                 ));
             };
-            items.push(self.record_view(id, record));
+            items.push(self.record_view(id, record)?);
         }
         Ok(WorkspaceBaseline {
             items,
@@ -839,7 +856,8 @@ impl WorkspaceRegistry {
         let entries = self.storage.table_entries()?;
         for (key, value) in entries {
             if key == id {
-                return WorkspaceRecord::from_value(&value)
+                return self
+                    .decode_record(&value)
                     .map(Some)
                     .map_err(|error| format!("workspace '{id}' record is malformed: {error}"));
             }
@@ -926,11 +944,7 @@ impl WorkspaceRegistry {
             .storage
             .table_entries()?
             .into_iter()
-            .filter_map(|(id, value)| {
-                WorkspaceRecord::from_value(&value)
-                    .ok()
-                    .map(|row| (id, row))
-            })
+            .filter_map(|(id, value)| self.decode_record(&value).ok().map(|row| (id, row)))
             .collect();
         let mut accounted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for (_, record) in &records {
@@ -1015,11 +1029,7 @@ impl WorkspaceRegistry {
             .storage
             .table_entries()?
             .into_iter()
-            .filter_map(|(id, value)| {
-                WorkspaceRecord::from_value(&value)
-                    .ok()
-                    .map(|row| (id, row))
-            })
+            .filter_map(|(id, value)| self.decode_record(&value).ok().map(|row| (id, row)))
             .collect();
         let mut by_path: std::collections::BTreeMap<String, String> = records
             .iter()
@@ -1068,9 +1078,12 @@ impl WorkspaceRegistry {
                 .unwrap_or(0);
             let created_at = canonical_instant(newest);
             let id = uuid::Uuid::new_v4().to_string();
+            let environment_id = uuid::Uuid::new_v4().to_string();
+            self.create_environment(&environment_id, &path, &created_at, &created_at)?;
             let record = WorkspaceRecord {
                 path: path.clone(),
                 title: self.paths.default_title(&path),
+                default_environment_id: environment_id,
                 session_ids,
                 created_at: created_at.clone(),
                 updated_at: created_at,
@@ -1097,11 +1110,7 @@ impl WorkspaceRegistry {
             .storage
             .table_entries()?
             .into_iter()
-            .filter_map(|(id, value)| {
-                WorkspaceRecord::from_value(&value)
-                    .ok()
-                    .map(|row| (id, row))
-            })
+            .filter_map(|(id, value)| self.decode_record(&value).ok().map(|row| (id, row)))
             .collect();
         let mut order: Vec<(String, i64, usize)> = records
             .into_iter()
@@ -1170,20 +1179,6 @@ impl WorkspaceRegistry {
             .collect()
     }
 
-    /// Projects one record into its view (the filtered `sessionIds`
-    /// getter).
-    fn record_view(&self, id: &str, record: WorkspaceRecord) -> WorkspaceView {
-        let session_ids = self.filter_candidates(&record.session_ids, &record.path);
-        WorkspaceView {
-            workspace_id: id.to_owned(),
-            path: record.path,
-            title: record.title,
-            session_ids,
-            created_at: record.created_at,
-            updated_at: record.updated_at,
-        }
-    }
-
     /// Resolves by canonical path without creating (the dsh
     /// `resolveByPath`).
     fn resolve_by_canonical(
@@ -1192,10 +1187,10 @@ impl WorkspaceRegistry {
     ) -> Result<Option<WorkspaceView>, RegistryError> {
         let entries = self.storage.table_entries()?;
         for (id, value) in entries {
-            if let Ok(record) = WorkspaceRecord::from_value(&value)
+            if let Ok(record) = self.decode_record(&value)
                 && record.path == canonical
             {
-                return Ok(Some(self.record_view(&id, record)));
+                return Ok(Some(self.record_view(&id, record)?));
             }
         }
         Ok(None)
@@ -1255,14 +1250,37 @@ impl WorkspaceRegistry {
                 "workspace domain is inconsistent: workspace '{orphan}' is absent from registry order"
             ));
         }
+        let mut environments = std::collections::BTreeSet::new();
+        for (id, value) in self.storage.environment_entries()? {
+            EnvironmentRecord::from_value(&value).map_err(|error| {
+                format!(
+                    "workspace domain is inconsistent: environment '{id}' record is malformed: {error}"
+                )
+            })?;
+            environments.insert(id);
+        }
+        let mut owners = std::collections::BTreeMap::new();
         let mut paths = std::collections::BTreeMap::new();
         let mut accounted = std::collections::BTreeMap::new();
         for (id, value) in &rows {
-            let record = WorkspaceRecord::from_value(value).map_err(|error| {
+            let record = self.decode_record(value).map_err(|error| {
                 format!(
                     "workspace domain is inconsistent: workspace '{id}' record is malformed: {error}"
                 )
             })?;
+            if !environments.contains(&record.default_environment_id) {
+                return Err(format!(
+                    "workspace domain is inconsistent: workspace '{id}' names the missing environment '{}'",
+                    record.default_environment_id
+                ));
+            }
+            if let Some(holder) = owners.get(&record.default_environment_id) {
+                return Err(format!(
+                    "workspace domain is inconsistent: environment '{}' is named by both workspace '{holder}' and workspace '{id}'",
+                    record.default_environment_id
+                ));
+            }
+            owners.insert(record.default_environment_id.clone(), id.clone());
             if let Some(holder) = paths.get(&record.path) {
                 return Err(format!(
                     "workspace domain is inconsistent: path '{}' is claimed by both workspace '{holder}' and workspace '{id}'",
@@ -1353,11 +1371,7 @@ impl WorkspaceRegistry {
             .storage
             .table_entries()?
             .into_iter()
-            .filter_map(|(id, value)| {
-                WorkspaceRecord::from_value(&value)
-                    .ok()
-                    .map(|row| (id, row))
-            })
+            .filter_map(|(id, value)| self.decode_record(&value).ok().map(|row| (id, row)))
             .collect();
         let mut accounted: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
@@ -1405,10 +1419,13 @@ impl WorkspaceRegistry {
                 continue;
             }
             let id = uuid::Uuid::new_v4().to_string();
+            let environment_id = uuid::Uuid::new_v4().to_string();
             let created_at = canonical_instant(group.newest_at);
+            self.create_environment(&environment_id, &group.path, &created_at, &created_at)?;
             let record = WorkspaceRecord {
                 path: group.path.clone(),
                 title: self.paths.default_title(&group.path),
+                default_environment_id: environment_id,
                 session_ids: session_ids.clone(),
                 created_at: created_at.clone(),
                 updated_at: created_at,
@@ -1463,27 +1480,6 @@ impl WorkspaceRegistry {
         // The bus emit stays advisory (the dsh emit-and-continue); the
         // frames are the delivery channel.
         self.changes.changed(frame);
-    }
-
-    /// Publishes one record upsert frame (the dsh changedWorkspaceView
-    /// shape): the session account rides the filtered view projection
-    /// (the dsh entity's `sessionIds` getter verbatim), so the frame
-    /// never disagrees with the baseline a follower reads next — the
-    /// stored row may carry members whose headers stopped resolving,
-    /// the wire view never shows them.
-    fn publish_row_upsert(&self, id: &str, record: &WorkspaceRecord) {
-        let session_ids = self.filter_candidates(&record.session_ids, &record.path);
-        self.publish_frame(&json!({
-            "type": "upsert",
-            "workspace": {
-                "workspaceId": id,
-                "path": record.path,
-                "title": record.title,
-                "sessionIds": session_ids,
-                "createdAt": record.created_at,
-                "updatedAt": record.updated_at,
-            },
-        }));
     }
 
     /// Publishes one remove frame.
