@@ -41,6 +41,8 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-session-folds",
     "fr-session-title",
     "fr-session-title-first-prompt-llm",
+    "fr-auxiliary-model",
+    "fr-auxiliary-model-slot",
     "fr-system-prompt",
     "fr-tools",
     "fr-shell",

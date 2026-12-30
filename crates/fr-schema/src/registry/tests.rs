@@ -2026,9 +2026,9 @@ fn session_title_rail_pins_the_three_required_limits() {
 }
 
 // The first-prompt rail pins the two title-length targets plus the
-// five shared execution controls, all required with the timeout
-// ceiling at the shared timer bound; provider/model are optional
-// strings whose pairing is the activation-time check.
+// three shared execution controls, all required with the timeout ceiling
+// at the shared timer bound; the route moved into the auxiliary-model
+// slot rows.
 #[test]
 fn first_prompt_llm_rail_pins_targets_and_execution_controls() {
     let schema = lookup("fr-session-title-first-prompt-llm").expect("the first-prompt declaration");
@@ -2053,8 +2053,6 @@ fn first_prompt_llm_rail_pins_targets_and_execution_controls() {
             "max-input-bytes",
             "max-output-tokens",
             "timeout-ms",
-            "provider",
-            "model",
         ]
     );
     let timeout = properties
@@ -2066,11 +2064,6 @@ fn first_prompt_llm_rail_pins_targets_and_execution_controls() {
     };
     assert_eq!(*min, Some(1));
     assert_eq!(*max, Some(2_147_483_647));
-    let provider = properties
-        .iter()
-        .find(|property| property.name == "provider")
-        .expect("the provider key");
-    assert!(!provider.required, "the route override stays optional");
     let full = serde_json::json!({
         "target-words": 5,
         "target-cjk-characters": 10,
@@ -2079,18 +2072,6 @@ fn first_prompt_llm_rail_pins_targets_and_execution_controls() {
         "timeout-ms": 60000,
     });
     assert!(violations_empty(schema, &full));
-    assert!(violations_empty(
-        schema,
-        &serde_json::json!({
-            "target-words": 5,
-            "target-cjk-characters": 10,
-            "max-input-bytes": 4096,
-            "max-output-tokens": 4096,
-            "timeout-ms": 60000,
-            "provider": "x",
-            "model": "y",
-        })
-    ));
     assert_eq!(validate(schema, &serde_json::json!({})).len(), 5);
     assert!(
         !validate(

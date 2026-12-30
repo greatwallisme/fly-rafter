@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 62.
+Plugins: 65.
 
 ## `fr-acp`
 
@@ -74,6 +74,34 @@ Plugins: 62.
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `policy` | string 或 null 或 表达式（!!js） | 否 | ask | — | Approval policy for sessions without an `approval/policy` override; `never` auto-rejects every ask. |
+
+## `fr-auxiliary-model`
+
+- 配置行 id：`auxiliary-model`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `model` | null 或 object 或 string 或 表达式（!!js） | 否 | — | — | Shared default: automatic selects the first listed candidate, then the caller's primary model; or pin {provider, model}. |
+| `model.provider` | string | 是 | — | — | Provider route key. |
+| `model.model` | string | 是 | — | — | Model id. |
+| `reasoning-effort` | string 或 null 或 表达式（!!js） | 否 | — | — | Preferred level for tasks that inherit the shared model's effort. |
+| `candidates` | array 或 null 或 表达式（!!js） | 否 | [{"provider": "deepseek-account", "model": "deepseek-flash"}, {"provider": "deepseek-official", "model": "deepseek-flash"}] | — | Deployment order for Automatic. Missing entries allow the next candidate. |
+
+## `fr-auxiliary-model-slot`
+
+- 配置行 id：`auxiliary-model-session-title`, `auxiliary-model-timeline-report`, `auxiliary-model-translation`, `auxiliary-model-auto-review`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `task` | string 或 表达式（!!js） | 是 | — | — | The task id (the dsh row id's auxiliary-model-<task> suffix). |
+| `model` | null 或 object 或 string 或 表达式（!!js） | 否 | — | — | Follow the shared or primary model, or pin a provider and model. |
+| `model.provider` | string | 是 | — | — | Provider route key. |
+| `model.model` | string | 是 | — | — | Model id. |
+| `reasoning-effort` | string 或 null 或 表达式（!!js） | 否 | — | — | Override the effort for this task only. |
 
 ## `fr-changes`
 
@@ -512,8 +540,6 @@ Plugins: 62.
 | `max-input-bytes` | integer 或 表达式（!!js） | 是 | — | — | Maximum UTF-8 bytes in the provider-prepared user input. |
 | `max-output-tokens` | integer 或 表达式（!!js） | 是 | — | — | Output-token cap for the title request, independent of conversation requests. |
 | `timeout-ms` | integer 或 表达式（!!js） | 是 | — | — | End-to-end auxiliary request deadline in milliseconds. |
-| `provider` | string 或 null 或 表达式（!!js） | 否 | — | — | Explicit provider route half; must be paired with `model`. |
-| `model` | string 或 null 或 表达式（!!js） | 否 | — | — | Explicit model id half; must be paired with `provider`. |
 
 ## `fr-settings`
 
@@ -656,6 +682,14 @@ Plugins: 62.
 | `max-locations` | number 或 null 或 表达式（!!js） | 否 | 100.0 | — | Largest number of rendered locations before an omission marker. |
 | `max-result-chars` | number 或 null 或 表达式（!!js） | 否 | 16000.0 | — | Largest complete rendered result in characters. |
 | `timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 60000.0 | — | Tool-call timeout budget in ms. |
+
+## `fr-tool-session-control`
+
+- 配置行 id：`tool-session-control`
+- 出现于 profile：`web`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
 ## `fr-tool-workflow`
 

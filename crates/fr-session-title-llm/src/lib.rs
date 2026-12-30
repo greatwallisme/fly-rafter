@@ -1,8 +1,9 @@
-//! Shared execution policy for model-backed session-title providers: route
-//! resolution, input/token/time bounds, exact auxiliary request logging,
-//! and stream assembly (the dsh `session-title-llm` package 1:1). Title
-//! wording, length targets, reasoning selection, and output interpretation
-//! belong to each provider.
+//! Shared execution policy for model-backed session-title providers: slot
+//! route resolution, input/token/time bounds, exact auxiliary request
+//! logging, and stream assembly (the dsh `session-title-llm` package 1:1).
+//! Title wording, length targets, and output interpretation belong to each
+//! provider; route and reasoning-effort selection belong to the
+//! `auxiliaryModel` slot.
 //!
 //! The dsh module runs on the cordis context directly; the fr carrier is
 //! two caller-implemented seams — the LLM generation pull trio (the
@@ -15,7 +16,7 @@ use serde_json::Value;
 
 use fr_llm::adapter::CallPurpose;
 use fr_llm::assembler::BlockAssembler;
-use fr_llm::generation::{DrainReply, WireGenerateOptions, WireModelInfo, WireRequestMessage};
+use fr_llm::generation::{DrainReply, WireGenerateOptions, WireRequestMessage};
 use fr_wire::ContentBlock;
 use fr_wire::call_config::{FinishReason, FinishReasonKind};
 
@@ -34,23 +35,37 @@ pub struct SessionTitleLlmConfig {
     pub max_output_tokens: u64,
     /// End-to-end auxiliary request deadline in milliseconds.
     pub timeout_ms: u64,
-    /// Optional explicit provider route; must be paired with `model`.
-    pub provider: Option<String>,
-    /// Optional explicit model id; must be paired with `provider`.
-    pub model: Option<String>,
+}
+
+/// One resolved auxiliary-model route and its selected reasoning effort
+/// (the dsh slot `resolve` result plus the `prepareCall` configure
+/// outcome).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitleRoute {
+    /// The resolved provider route.
+    pub provider: String,
+    /// The resolved model id.
+    pub model: String,
+    /// The selected reasoning effort, when one applies.
+    pub reasoning_effort: Option<fr_wire::ReasoningEffortId>,
 }
 
 /// The LLM generation seam one title request consumes (the dsh
 /// `ctx.llm.prepareCall` + `call.stream` face collapsed to the resolve and
 /// pull trio the llm service serves; the fr-compaction judgment).
 pub trait TitleLlmStream {
-    /// Resolves one route's model metadata (the dsh model info the
-    /// provider-owned reasoning selector reads).
+    /// Resolves the task's auxiliary-model slot against the conversation's
+    /// primary route (the dsh `prepared.slot.resolve(request.route,
+    /// signal)` + `prepareCall` configure outcome).
     ///
     /// # Errors
     ///
-    /// Returns the service diagnostic verbatim.
-    fn resolve_model_info(&mut self, provider: &str, model: &str) -> Result<WireModelInfo, String>;
+    /// The slot's coded refusal (auxiliary model unavailable, unsupported
+    /// reasoning effort, or a model-catalog failure).
+    fn resolve_route(
+        &mut self,
+        primary: Option<&SessionTitleModelIdentity>,
+    ) -> Result<TitleRoute, TitleLlmError>;
 
     /// Begins one generation (the dsh stream start).
     ///
@@ -98,10 +113,6 @@ pub struct PreparedRequest {
     /// Exact human `user/message` seqs represented by `input`, in log
     /// order.
     pub message_seqs: Vec<u64>,
-    /// Provider-owned reasoning selection for the resolved route: the
-    /// dsh `selectReasoningEffort` closure — `None` keeps the route's
-    /// normal default.
-    pub select_reasoning_effort: fn(&WireModelInfo) -> Option<fr_wire::ReasoningEffortId>,
 }
 
 /// Terminal finish kinds forwarded to a provider for its own
@@ -164,17 +175,17 @@ fn assert_positive_integer(name: &str, value: i64) -> Result<u64, String> {
 pub fn resolve_session_title_llm_config(
     value: &serde_json::Value,
 ) -> Result<SessionTitleLlmConfig, String> {
-    const CONFIG_KEYS: [&str; 5] = [
-        "max-input-bytes",
-        "max-output-tokens",
-        "timeout-ms",
-        "provider",
-        "model",
-    ];
+    const CONFIG_KEYS: [&str; 3] = ["max-input-bytes", "max-output-tokens", "timeout-ms"];
     let Some(map) = value.as_object() else {
         return Err("session-title-llm: configuration is required".to_owned());
     };
     for key in map.keys() {
+        if key == "provider" || key == "model" {
+            return Err(
+                "Move provider and model into config.model in the auxiliary-model-session-title entry."
+                    .to_owned(),
+            );
+        }
         if !CONFIG_KEYS.contains(&key.as_str()) {
             return Err(format!("session-title-llm: unknown config key \"{key}\""));
         }
@@ -195,48 +206,10 @@ pub fn resolve_session_title_llm_config(
             "session-title-llm: timeoutMs must not exceed {ceiling}"
         ));
     }
-    let provider = map.get("provider").and_then(serde_json::Value::as_str);
-    let model = map.get("model").and_then(serde_json::Value::as_str);
-    let has_provider = provider.is_some();
-    let has_model = model.is_some();
-    if has_provider != has_model {
-        return Err("session-title-llm: provider and model must be supplied together".to_owned());
-    }
-    if has_provider && (provider.is_some_and(str::is_empty) || model.is_some_and(str::is_empty)) {
-        return Err(
-            "session-title-llm: provider and model overrides must be non-empty strings".to_owned(),
-        );
-    }
     Ok(SessionTitleLlmConfig {
         max_input_bytes,
         max_output_tokens,
         timeout_ms,
-        provider: provider.map(str::to_owned),
-        model: model.map(str::to_owned),
-    })
-}
-
-/// Resolve the explicit pair or the exact route captured from
-/// `request/header` (the dsh `resolveRoute`; the fallback diagnostic
-/// verbatim).
-///
-/// # Errors
-///
-/// Returns the dsh refusal when neither an explicit pair nor a logged
-/// route exists.
-pub fn resolve_route(
-    config: &SessionTitleLlmConfig,
-    logged_route: Option<&SessionTitleModelIdentity>,
-) -> Result<SessionTitleModelIdentity, String> {
-    if let (Some(provider), Some(model)) = (&config.provider, &config.model) {
-        return Ok(SessionTitleModelIdentity {
-            provider: provider.clone(),
-            model: model.clone(),
-        });
-    }
-    logged_route.cloned().ok_or_else(|| {
-        "session-title-llm: no logged request route is available; configure provider and model together"
-            .to_owned()
     })
 }
 
@@ -373,20 +346,15 @@ pub fn execute_session_title_llm(
             code: None,
         });
     }
-    let route = resolve_route(config, logged_route).map_err(|message| TitleLlmError {
-        message,
-        code: None,
-    })?;
-    let model_info = stream
-        .resolve_model_info(&route.provider, &route.model)
-        .map_err(|message| TitleLlmError {
-            message,
-            code: None,
-        })?;
-    let mut options = WireGenerateOptions {
+    let route = stream.resolve_route(logged_route)?;
+    let identity = SessionTitleModelIdentity {
         provider: route.provider.clone(),
         model: route.model.clone(),
-        reasoning_effort: None,
+    };
+    let options = WireGenerateOptions {
+        provider: route.provider,
+        model: route.model,
+        reasoning_effort: route.reasoning_effort,
         messages: vec![WireRequestMessage::UserInput {
             content: vec![ContentBlock::Known(fr_wire::KnownContentBlock::Text {
                 text: prepared.input.clone(),
@@ -401,13 +369,10 @@ pub fn execute_session_title_llm(
         session_id: Some(fr_wire::SessionId::new(session_id.to_owned())),
         purpose: Some(CallPurpose::SessionTitle.as_str().to_owned()),
     };
-    if let Some(effort) = (prepared.select_reasoning_effort)(&model_info) {
-        options.reasoning_effort = Some(effort);
-    }
     let record = title_llm_request_record(
         title_provider,
         &prepared.message_seqs,
-        &route,
+        &identity,
         &prepared.system,
         &prepared.input,
         config.max_output_tokens,
@@ -449,7 +414,7 @@ pub fn execute_session_title_llm(
     Ok(SessionTitleLlmResponse {
         blocks,
         finish,
-        model: route,
+        model: identity,
     })
 }
 
@@ -468,8 +433,14 @@ mod tests {
             max_input_bytes: 4096,
             max_output_tokens: 256,
             timeout_ms: 60_000,
-            provider: None,
-            model: None,
+        }
+    }
+
+    fn title_route() -> TitleRoute {
+        TitleRoute {
+            provider: "p".to_owned(),
+            model: "m".to_owned(),
+            reasoning_effort: None,
         }
     }
 
@@ -485,22 +456,7 @@ mod tests {
             system: "SYS".to_owned(),
             input: input.to_owned(),
             message_seqs: vec![1],
-            select_reasoning_effort: |_model| None,
         }
-    }
-
-    fn model_info(efforts: &[(&str, &str)]) -> WireModelInfo {
-        let efforts: Vec<serde_json::Value> = efforts
-            .iter()
-            .map(|(id, name)| serde_json::json!({ "id": id, "name": name }))
-            .collect();
-        serde_json::from_value(serde_json::json!({
-            "provider": "p",
-            "id": "m",
-            "name": "Model M",
-            "reasoning": { "efforts": efforts },
-        }))
-        .expect("model info fixture")
     }
 
     /// Shared call-order log for the log-before-stream ordering pin.
@@ -559,30 +515,37 @@ mod tests {
         trace: Trace,
         begins: Vec<Value>,
         aborts: u32,
-        model_info: WireModelInfo,
+        route: TitleRoute,
+        resolve_error: Option<TitleLlmError>,
+        resolved_primary: Vec<Option<SessionTitleModelIdentity>>,
         begin_error: Option<String>,
     }
 
     impl FakeStream {
-        fn new(trace: Trace, model_info: WireModelInfo) -> Self {
+        fn new(trace: Trace, route: TitleRoute) -> Self {
             Self {
                 script: VecDeque::new(),
                 trace,
                 begins: Vec::new(),
                 aborts: 0,
-                model_info,
+                route,
+                resolve_error: None,
+                resolved_primary: Vec::new(),
                 begin_error: None,
             }
         }
     }
 
     impl TitleLlmStream for FakeStream {
-        fn resolve_model_info(
+        fn resolve_route(
             &mut self,
-            _provider: &str,
-            _model: &str,
-        ) -> Result<WireModelInfo, String> {
-            Ok(self.model_info.clone())
+            primary: Option<&SessionTitleModelIdentity>,
+        ) -> Result<TitleRoute, TitleLlmError> {
+            self.resolved_primary.push(primary.cloned());
+            if let Some(error) = self.resolve_error.clone() {
+                return Err(error);
+            }
+            Ok(self.route.clone())
         }
 
         fn begin(&mut self, request: WireGenerateOptions) -> Result<String, String> {
@@ -697,10 +660,10 @@ mod tests {
         );
     }
 
-    // The optional route override is supplied together or not at all, and
+    // The route keys moved into the auxiliary-model-session-title row, and
     // the timeout ceiling is the shared timer bound (2^31-1).
     #[test]
-    fn resolve_config_enforces_pairing_and_timeout_ceiling() {
+    fn resolve_config_moves_route_keys_and_checks_the_timeout_ceiling() {
         let shared = |pair: Value, timeout: Value| {
             let mut map = serde_json::json!({
                 "max-input-bytes": 1,
@@ -712,67 +675,74 @@ mod tests {
                 .extend(pair.as_object().expect("pair fixture").clone());
             resolve_session_title_llm_config(&map)
         };
-        assert_eq!(
-            shared(serde_json::json!({ "provider": "x" }), serde_json::json!(1)),
-            Err("session-title-llm: provider and model must be supplied together".to_owned())
-        );
-        assert_eq!(
-            shared(serde_json::json!({ "model": "m" }), serde_json::json!(1)),
-            Err("session-title-llm: provider and model must be supplied together".to_owned())
-        );
-        assert_eq!(
-            shared(
-                serde_json::json!({ "provider": "", "model": "m" }),
-                serde_json::json!(1),
-            ),
-            Err(
-                "session-title-llm: provider and model overrides must be non-empty strings"
-                    .to_owned()
-            )
-        );
+        for pair in [
+            serde_json::json!({ "provider": "x" }),
+            serde_json::json!({ "model": "m" }),
+            serde_json::json!({ "provider": "x", "model": "m" }),
+        ] {
+            assert_eq!(
+                shared(pair, serde_json::json!(1)),
+                Err(
+                    "Move provider and model into config.model in the auxiliary-model-session-title entry."
+                        .to_owned()
+                )
+            );
+        }
         assert_eq!(
             shared(serde_json::json!({}), serde_json::json!(2_147_483_648_u64)),
             Err("session-title-llm: timeoutMs must not exceed 2147483647".to_owned())
         );
         assert_eq!(
-            shared(
-                serde_json::json!({ "provider": "x", "model": "m" }),
-                serde_json::json!(2_147_483_647_u64),
-            ),
+            shared(serde_json::json!({}), serde_json::json!(2_147_483_647_u64)),
             Ok(SessionTitleLlmConfig {
                 max_input_bytes: 1,
                 max_output_tokens: 1,
                 timeout_ms: 2_147_483_647,
-                provider: Some("x".to_owned()),
-                model: Some("m".to_owned()),
             })
         );
     }
 
-    // Route resolution: the explicit pair wins, the logged route carries
-    // the request otherwise, and neither is a refusal.
+    // The slot receives the conversation's logged route as the primary
+    // fallback, and its coded refusal propagates before the log record.
     #[test]
-    fn resolve_route_prefers_explicit_pair_then_logged_route() {
-        let explicit = SessionTitleLlmConfig {
-            provider: Some("x".to_owned()),
-            model: Some("y".to_owned()),
-            ..config()
+    fn execute_resolves_the_slot_with_the_logged_primary_route() {
+        let first_trace = trace();
+        let mut stream = FakeStream::new(Arc::clone(&first_trace), title_route());
+        stream
+            .script
+            .push_back(step(text_then_finish("T", stop_finish()), true));
+        let log = VecLog {
+            records: Mutex::new(Vec::new()),
+            trace: Arc::clone(&first_trace),
         };
-        let route = resolve_route(&explicit, Some(&logged_route())).expect("explicit");
+        run(&mut stream, &log, &config(), &prepared("IN")).expect("runs");
         assert_eq!(
-            route,
-            SessionTitleModelIdentity {
-                provider: "x".to_owned(),
-                model: "y".to_owned(),
+            stream.resolved_primary,
+            vec![Some(logged_route())],
+            "the logged route rides the slot as the primary fallback"
+        );
+
+        let failing_trace = trace();
+        let mut failing = FakeStream::new(Arc::clone(&failing_trace), title_route());
+        failing.resolve_error = Some(TitleLlmError {
+            message: "Select a primary model or set an auxiliary model.".to_owned(),
+            code: Some("AUXILIARY_MODEL_UNAVAILABLE".to_owned()),
+        });
+        let log = VecLog {
+            records: Mutex::new(Vec::new()),
+            trace: Arc::clone(&failing_trace),
+        };
+        let error = run(&mut failing, &log, &config(), &prepared("IN")).expect_err("refused");
+        assert_eq!(
+            error,
+            TitleLlmError {
+                message: "Select a primary model or set an auxiliary model.".to_owned(),
+                code: Some("AUXILIARY_MODEL_UNAVAILABLE".to_owned()),
             }
         );
-        let route = resolve_route(&config(), Some(&logged_route())).expect("logged");
-        assert_eq!(route.provider, "p");
-        assert_eq!(route.model, "m");
-        assert_eq!(
-            resolve_route(&config(), None),
-            Err("session-title-llm: no logged request route is available; configure provider and model together"
-                .to_owned())
+        assert!(
+            log.records().is_empty(),
+            "no record before a resolved route"
         );
     }
 
@@ -781,7 +751,7 @@ mod tests {
     #[test]
     fn execute_refuses_oversized_input_before_logging() {
         let trace = trace();
-        let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+        let mut stream = FakeStream::new(Arc::clone(&trace), title_route());
         let log = VecLog {
             records: Mutex::new(Vec::new()),
             trace: Arc::clone(&trace),
@@ -812,7 +782,7 @@ mod tests {
     #[test]
     fn execute_logs_the_record_before_dispatch() {
         let trace = trace();
-        let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+        let mut stream = FakeStream::new(Arc::clone(&trace), title_route());
         stream
             .script
             .push_back(step(text_then_finish("T", stop_finish()), true));
@@ -880,7 +850,7 @@ mod tests {
     #[test]
     fn execute_keeps_the_record_when_dispatch_fails() {
         let trace = trace();
-        let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+        let mut stream = FakeStream::new(Arc::clone(&trace), title_route());
         stream.begin_error = Some("boom".to_owned());
         let log = VecLog {
             records: Mutex::new(Vec::new()),
@@ -899,7 +869,7 @@ mod tests {
     #[test]
     fn execute_enforces_the_deadline() {
         let trace = trace();
-        let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+        let mut stream = FakeStream::new(Arc::clone(&trace), title_route());
         stream
             .script
             .push_back(step(text_then_finish("T", stop_finish()), true));
@@ -924,7 +894,7 @@ mod tests {
     #[test]
     fn execute_refuses_a_late_success() {
         let trace = trace();
-        let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+        let mut stream = FakeStream::new(Arc::clone(&trace), title_route());
         stream.script.push_back(Step {
             delay: Some(Duration::from_millis(30)),
             outcome: Ok((text_then_finish("Late", stop_finish()), true)),
@@ -982,7 +952,7 @@ mod tests {
         ];
         for (reason, expected) in cases {
             let trace = trace();
-            let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+            let mut stream = FakeStream::new(Arc::clone(&trace), title_route());
             stream
                 .script
                 .push_back(step(text_then_finish("T", reason), true));
@@ -996,24 +966,13 @@ mod tests {
         }
     }
 
-    // The provider-owned reasoning selector rides the request options and
-    // the durable record; an absent selection leaves both untouched.
+    // The slot-selected reasoning effort rides the request options and the
+    // durable record; an absent selection leaves both untouched.
     #[test]
-    fn execute_carries_the_reasoning_selection() {
-        let select_first = |model: &WireModelInfo| {
-            model
-                .reasoning
-                .as_ref()
-                .and_then(|reasoning| reasoning.efforts.first())
-                .map(|effort| effort.id.clone())
-        };
-        let mut prepared = prepared("IN");
-        prepared.select_reasoning_effort = select_first;
+    fn execute_carries_the_slot_reasoning_selection() {
         let trace = trace();
-        let mut stream = FakeStream::new(
-            Arc::clone(&trace),
-            model_info(&[("low", "Low"), ("high", "High")]),
-        );
+        let mut stream = FakeStream::new(Arc::clone(&trace), title_route());
+        stream.route.reasoning_effort = Some(fr_wire::ReasoningEffortId::new("low".to_owned()));
         stream
             .script
             .push_back(step(text_then_finish("T", stop_finish()), true));
@@ -1021,7 +980,7 @@ mod tests {
             records: Mutex::new(Vec::new()),
             trace: Arc::clone(&trace),
         };
-        let response = run(&mut stream, &log, &config(), &prepared).expect("runs");
+        let response = run(&mut stream, &log, &config(), &prepared("IN")).expect("runs");
         assert_eq!(response.finish, TitleFinish::Stop);
         assert_eq!(
             log.records()[0].1.get("reasoningEffort"),

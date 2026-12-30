@@ -102,6 +102,27 @@
         # counts as output. Stays within common model output limits.
         max-output-tokens: 4096
         timeout-ms: 60000
+    # Auxiliary model selection (the dsh base bundle `auxiliary-model` plus
+    # the four `auxiliary-model-<task>` preference rows, 1:1): the shared
+    # default model and each task's independent preference row.
+    - id: auxiliary-model
+      name: fr-auxiliary-model
+    - id: auxiliary-model-session-title
+      name: fr-auxiliary-model-slot
+      config:
+        task: session-title
+    - id: auxiliary-model-timeline-report
+      name: fr-auxiliary-model-slot
+      config:
+        task: timeline-report
+    - id: auxiliary-model-translation
+      name: fr-auxiliary-model-slot
+      config:
+        task: translation
+    - id: auxiliary-model-auto-review
+      name: fr-auxiliary-model-slot
+      config:
+        task: auto-review
     - id: agent-loop
       name: fr-agent-loop
     # The preset registry row (the 2026-11-29 preset-mode slice): the

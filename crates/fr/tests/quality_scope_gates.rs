@@ -67,6 +67,8 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "agent-default-model",
     "approval",
     "attachments",
+    // The auxiliary-model slot resolution seam (dsh 0.4 `auxiliaryModel`).
+    "auxiliaryModel",
     "commands",
     "compaction",
     "credentials",

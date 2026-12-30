@@ -32,13 +32,13 @@ use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
 use fr_session_title_llm::TitleLlmStream;
+use fr_wire::services::auxiliary_model;
 use fr_wire::services::llm;
 use fr_wire::services::session_persistence;
 use fr_wire::services::session_title;
 
 use crate::provider::{
-    ProviderConfig, frame_messages, resolve_provider_config, select_reasoning_effort,
-    system_prompt_for, title_from_response,
+    ProviderConfig, frame_messages, resolve_provider_config, system_prompt_for, title_from_response,
 };
 
 /// The dsh provider id verbatim (the registration identity recorded with
@@ -63,7 +63,7 @@ const DESCRIPTOR: &str = concat!(
     "{\"name\":\"fr-session-title-first-prompt-llm\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"fr-session-title-provider\"],\"inject\":[\"session-title\",",
-    "\"llm\",\"session-persistence\"]}"
+    "\"llm\",\"session-persistence\",\"auxiliaryModel\"]}"
 );
 
 /// The LLM generation seam over the outbound vtable (the dsh
@@ -100,18 +100,89 @@ impl WorkFlags {
     }
 }
 
+/// Parses one auxiliary-model refusal body into the coded title error.
+fn title_error_from_body(body: &[u8]) -> fr_session_title_llm::TitleLlmError {
+    let raw = String::from_utf8_lossy(body);
+    let parsed: Option<Value> = serde_json::from_str(&raw).ok();
+    let message = parsed
+        .as_ref()
+        .and_then(|doc| doc.pointer("/error/message"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            parsed
+                .as_ref()
+                .and_then(|doc| doc.get("error"))
+                .and_then(Value::as_str)
+        })
+        .map_or_else(|| raw.into_owned(), str::to_owned);
+    let code = parsed
+        .as_ref()
+        .and_then(|doc| doc.pointer("/error/code"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    fr_session_title_llm::TitleLlmError { message, code }
+}
+
 impl TitleLlmStream for WireTitleStream {
-    fn resolve_model_info(
+    fn resolve_route(
         &mut self,
-        provider: &str,
-        model: &str,
-    ) -> Result<fr_llm::generation::WireModelInfo, String> {
-        let reply = self.link.require_json(
-            llm::SERVICE_NAME,
-            llm::METHOD_RESOLVE_MODEL_INFO,
-            &json!({ "provider": provider, "model": model }),
-        )?;
-        serde_json::from_value(reply).map_err(|error| format!("model info decode failed: {error}"))
+        primary: Option<&fr_session_title_llm::SessionTitleModelIdentity>,
+    ) -> Result<fr_session_title_llm::TitleRoute, fr_session_title_llm::TitleLlmError> {
+        let primary = primary.map(|route| {
+            json!({
+                "provider": route.provider,
+                "model": route.model,
+            })
+        });
+        let request = json!({
+            "task": "session-title",
+            "defaultModel": "auxiliary",
+            "defaultEffort": "lowest",
+            "primary": primary,
+        });
+        let bytes =
+            serde_json::to_vec(&request).map_err(|error| fr_session_title_llm::TitleLlmError {
+                message: format!("auxiliary model request encode failed: {error}"),
+                code: None,
+            })?;
+        match self.link.require_status(
+            auxiliary_model::SERVICE_NAME,
+            auxiliary_model::METHOD_SELECT,
+            &bytes,
+        ) {
+            Ok(reply) => {
+                let doc: Value = serde_json::from_slice(&reply).map_err(|error| {
+                    fr_session_title_llm::TitleLlmError {
+                        message: format!("auxiliary model reply decode failed: {error}"),
+                        code: None,
+                    }
+                })?;
+                let route = doc.get("route").cloned().unwrap_or(Value::Null);
+                let provider = route
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| fr_session_title_llm::TitleLlmError {
+                        message: "auxiliary model reply carries no provider".to_owned(),
+                        code: None,
+                    })?;
+                let model = route.get("model").and_then(Value::as_str).ok_or_else(|| {
+                    fr_session_title_llm::TitleLlmError {
+                        message: "auxiliary model reply carries no model".to_owned(),
+                        code: None,
+                    }
+                })?;
+                let reasoning_effort = doc
+                    .get("reasoningEffort")
+                    .and_then(Value::as_str)
+                    .map(|effort| fr_wire::ReasoningEffortId::new(effort.to_owned()));
+                Ok(fr_session_title_llm::TitleRoute {
+                    provider: provider.to_owned(),
+                    model: model.to_owned(),
+                    reasoning_effort,
+                })
+            }
+            Err((_status, body)) => Err(title_error_from_body(&body)),
+        }
     }
 
     fn begin(
@@ -227,7 +298,6 @@ impl ShellState {
             system: system_prompt_for(&self.config),
             input: frame_messages(std::slice::from_ref(first)),
             message_seqs: [first.seq].to_vec(),
-            select_reasoning_effort,
         };
         let response = fr_session_title_llm::execute_session_title_llm(
             &mut stream,
@@ -341,6 +411,40 @@ unsafe extern "C" fn setup(
         )
         .is_err()
     {
+        return std::ptr::null_mut();
+    }
+    // The auxiliary-model slot declaration: the release-by-owner watch is
+    // recorded before the registrations so a failed setup rolls the
+    // declaration back, then the task declares its policy (the dsh
+    // `bindSessionTitleModel` descriptor).
+    if link
+        .watch(
+            auxiliary_model::SERVICE_NAME,
+            auxiliary_model::METHOD_RELEASE_BY_OWNER,
+        )
+        .is_err()
+    {
+        return std::ptr::null_mut();
+    }
+    let task = json!({
+        "id": "session-title",
+        "defaultModel": "auxiliary",
+        "defaultEffort": "lowest",
+    });
+    let Ok(task_bytes) = serde_json::to_vec(&task) else {
+        return std::ptr::null_mut();
+    };
+    if let Err((_status, body)) = link.require_status(
+        auxiliary_model::SERVICE_NAME,
+        auxiliary_model::METHOD_REGISTER_TASK,
+        &task_bytes,
+    ) {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "fr: fr-session-title-first-prompt-llm: auxiliary task registration failed: {}",
+            String::from_utf8_lossy(&body)
+        );
         return std::ptr::null_mut();
     }
     // The activation-time registration (the dsh `ctx.sessionTitle.register`

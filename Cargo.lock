@@ -1366,6 +1366,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-auxiliary-model"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-schema",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-auxiliary-model-slot"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-schema",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-changes"
 version = "0.1.0"
 dependencies = [

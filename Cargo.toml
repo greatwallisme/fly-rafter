@@ -96,6 +96,8 @@ members = [
     "crates/fr-sandbox-ssh",
     "crates/fr-tool-session-list",
     "crates/fr-tool-session-control",
+    "crates/fr-auxiliary-model",
+    "crates/fr-auxiliary-model-slot",
 ]
 
 [workspace.package]
@@ -237,6 +239,8 @@ fr-workflow-ptc = { path = "crates/fr-workflow-ptc" }
 fr-tool-workflow = { path = "crates/fr-tool-workflow" }
 fr-tool-session-list = { path = "crates/fr-tool-session-list" }
 fr-tool-session-control = { path = "crates/fr-tool-session-control" }
+fr-auxiliary-model = { path = "crates/fr-auxiliary-model" }
+fr-auxiliary-model-slot = { path = "crates/fr-auxiliary-model-slot" }
 fr-ssh = { path = "crates/fr-ssh" }
 fr-ssh-helper-runtime = { path = "crates/fr-ssh-helper-runtime" }
 fr-fs-ssh = { path = "crates/fr-fs-ssh" }

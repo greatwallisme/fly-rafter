@@ -7,7 +7,6 @@
 //! wording, length targets, reasoning selection, and output
 //! interpretation belong here.
 
-use fr_llm::generation::WireModelInfo;
 use fr_session_title::normalize::normalize_session_title;
 use fr_session_title_llm::{SessionTitleLlmResponse, TitleFinish, TitleLlmError};
 
@@ -73,18 +72,6 @@ pub fn resolve_provider_config(value: &serde_json::Value) -> Result<ProviderConf
         target_cjk_characters,
         execution,
     })
-}
-
-/// Select the route's least supported reasoning effort for a title call
-/// (the dsh `selectReasoningEffort`: `model.reasoning?.efforts[0]?.id` —
-/// the efforts ride least-to-greatest, so the floor is the head).
-#[must_use]
-pub fn select_reasoning_effort(model: &WireModelInfo) -> Option<fr_wire::ReasoningEffortId> {
-    model
-        .reasoning
-        .as_ref()
-        .and_then(|reasoning| reasoning.efforts.first())
-        .map(|effort| effort.id.clone())
 }
 
 /// The verbatim system instruction with this provider's title-length
@@ -315,33 +302,6 @@ mod tests {
         );
     }
 
-    // The reasoning selection takes the route's floor effort (the efforts
-    // ride least-to-greatest); a model without efforts keeps the default.
-    #[test]
-    fn select_reasoning_effort_takes_the_floor() {
-        let model: WireModelInfo = serde_json::from_value(serde_json::json!({
-            "provider": "p",
-            "id": "m",
-            "name": "Model M",
-            "reasoning": { "efforts": [
-                { "id": "low", "name": "Low" },
-                { "id": "high", "name": "High" },
-            ]},
-        }))
-        .expect("model info");
-        assert_eq!(
-            select_reasoning_effort(&model),
-            Some(fr_wire::ReasoningEffortId::new("low"))
-        );
-        let plain: WireModelInfo = serde_json::from_value(serde_json::json!({
-            "provider": "p",
-            "id": "m",
-            "name": "Model M",
-        }))
-        .expect("model info");
-        assert_eq!(select_reasoning_effort(&plain), None);
-    }
-
     // The five system-prompt lines are the dsh source verbatim with the
     // length targets interpolated (the extracted constants are the only
     // source; this pin catches any drift in either).
@@ -354,8 +314,6 @@ mod tests {
                 max_input_bytes: 4096,
                 max_output_tokens: 4096,
                 timeout_ms: 60_000,
-                provider: None,
-                model: None,
             },
         };
         assert_eq!(

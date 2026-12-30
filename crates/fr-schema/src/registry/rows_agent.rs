@@ -842,13 +842,95 @@ pub(super) fn session_title_first_prompt_row() -> Schema {
                 ),
             },
         },
+    ])
+}
+
+/// One exact provider/model route object (the dsh `exact` schema).
+fn auxiliary_route_object() -> Schema {
+    object(vec![
+        required_string_property("provider", "Provider route key."),
+        required_string_property("model", "Model id."),
+    ])
+}
+
+/// The `fr-auxiliary-model` declaration (dsh `dsh-auxiliary-model` Config
+/// 1:1, kebab-case keys): the shared model selection, the shared reasoning
+/// effort, and the automatic candidate order.
+pub(super) fn auxiliary_model_row() -> Schema {
+    let route = auxiliary_route_object();
+    object(vec![
+        Property {
+            name: "model".to_owned(),
+            required: false,
+            schema: Schema::Union {
+                alternatives: vec![
+                    Schema::String {
+                        candidates: vec!["automatic".to_owned()],
+                        default: None,
+                        description: None,
+                    },
+                    route.clone(),
+                ],
+                default: Some(serde_json::json!("automatic")),
+                description: Some(
+                    "Shared default: automatic selects the first listed candidate, then the caller's primary model; or pin {provider, model}."
+                        .to_owned(),
+                ),
+            },
+        },
         optional_string_property(
-            "provider",
-            "Explicit provider route half; must be paired with `model`.",
+            "reasoning-effort",
+            "Preferred level for tasks that inherit the shared model's effort.",
         ),
+        Property {
+            name: "candidates".to_owned(),
+            required: false,
+            schema: Schema::Array {
+                items: Box::new(route),
+                default: Some(serde_json::json!([
+                    { "provider": "deepseek-account", "model": "deepseek-flash" },
+                    { "provider": "deepseek-official", "model": "deepseek-flash" },
+                ])),
+                description: Some(
+                    "Deployment order for Automatic. Missing entries allow the next candidate."
+                        .to_owned(),
+                ),
+            },
+        },
+    ])
+}
+
+/// The `fr-auxiliary-model-slot` declaration (dsh
+/// `dsh-auxiliary-model/slot` Config 1:1): one task's live model and
+/// reasoning-effort preference row.
+pub(super) fn auxiliary_model_slot_row() -> Schema {
+    let route = auxiliary_route_object();
+    object(vec![
+        required_string_property(
+            "task",
+            "The task id (the dsh row id's auxiliary-model-<task> suffix).",
+        ),
+        Property {
+            name: "model".to_owned(),
+            required: false,
+            schema: Schema::Union {
+                alternatives: vec![
+                    Schema::String {
+                        candidates: vec!["auxiliary".to_owned(), "primary".to_owned()],
+                        default: None,
+                        description: None,
+                    },
+                    route,
+                ],
+                default: None,
+                description: Some(
+                    "Follow the shared or primary model, or pin a provider and model.".to_owned(),
+                ),
+            },
+        },
         optional_string_property(
-            "model",
-            "Explicit model id half; must be paired with `provider`.",
+            "reasoning-effort",
+            "Override the effort for this task only.",
         ),
     ])
 }

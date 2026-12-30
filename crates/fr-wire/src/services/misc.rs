@@ -1041,3 +1041,40 @@ pub mod sandbox_ssh {
     /// its enforcement facts (`{argv, policy}` → the facts object).
     pub const METHOD_CONFINE: u32 = 1;
 }
+
+/// The `'auxiliaryModel'` service face (owner crate `fr-auxiliary-model`,
+/// dsh `@deepseek-ai/dsh-auxiliary-model` 1:1): the shared auxiliary model
+/// selection plus per-task preference rows and slot resolution.
+pub mod auxiliary_model {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "auxiliaryModel";
+    /// Shell metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// Declare one auxiliary task (`{id, defaultModel, defaultEffort}`).
+    pub const METHOD_REGISTER_TASK: u32 = 1;
+    /// Register one task's live preference row (`{task, model?,
+    /// reasoningEffort?}`).
+    pub const METHOD_REGISTER_PREFERENCE: u32 = 2;
+    /// Drop one task's preference row (`{task}`).
+    pub const METHOD_UNREGISTER_PREFERENCE: u32 = 3;
+    /// Resolve one task's route and reasoning effort (`{task, defaultModel,
+    /// defaultEffort, primary?}` → `{route, reasoningEffort?}`).
+    pub const METHOD_SELECT: u32 = 4;
+    /// Read the active task declarations (`{}` → `{tasks: [...]}`).
+    pub const METHOD_LIST: u32 = 5;
+    /// Drop every declaration and preference owned by one activation
+    /// (`{owner}`; the ABI v8 `watch` delivery target).
+    pub const METHOD_RELEASE_BY_OWNER: u32 = 6;
+    /// The `AuxiliaryModelError` code for a missing primary route.
+    pub const CODE_UNAVAILABLE: &str = "AUXILIARY_MODEL_UNAVAILABLE";
+    /// The `AuxiliaryModelError` code for conflicting declarations or
+    /// duplicate preference rows.
+    pub const CODE_TASK_CONFLICT: &str = "AUXILIARY_TASK_CONFLICT";
+    /// The `HarnessError` code for an invalid slot row identity.
+    pub const CODE_SLOT_ID_INVALID: &str = "AUXILIARY_SLOT_ID_INVALID";
+    /// The `LlmError` code for an unsupported explicit reasoning effort.
+    pub const CODE_UNSUPPORTED_EFFORT: &str = "UNSUPPORTED_REASONING_EFFORT";
+    /// The bus event one declaration or preference change emits
+    /// (`auxiliary-model/changed`).
+    pub const EVENT_CHANGED: &str = "auxiliary-model/changed";
+}
