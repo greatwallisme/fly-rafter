@@ -201,6 +201,12 @@ fn parse_allowed_agent_presets(
 /// The mount-time provider configuration checks (dsh
 /// `assertSubagentProviderConfiguration` + `SubagentPresetSelection`).
 pub(super) fn mount_configuration_error(manager: &Manager, row: &RowConfig) -> Option<String> {
+    // A provider that registers later (an external bridge) runs the same
+    // assertion at registration; only a currently registered provider is
+    // checked here.
+    if !manager.provider_registered(&row.provider) {
+        return None;
+    }
     let agent_options_configured =
         crate::model_selection::has_configured_llm_selection(&row.agent_options);
     if (row.model_selection || agent_options_configured)

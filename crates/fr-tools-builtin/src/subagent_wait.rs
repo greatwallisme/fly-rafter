@@ -139,14 +139,12 @@ fn probe_live(link: &HostLink, agent: &str) -> bool {
     let Ok(bytes) = serde_json::to_vec(&request) else {
         return false;
     };
-    match link.require(
+    link.require(
         session_persistence::SERVICE_NAME,
         session_persistence::METHOD_SESSION_READ,
         &bytes,
-    ) {
-        Ok(_) => true,
-        Err(text) => !text.contains("is not live in this store"),
-    }
+    )
+    .is_ok()
 }
 
 /// Whether the caller's inbox has pending input at the next step or the

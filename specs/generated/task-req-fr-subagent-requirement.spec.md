@@ -11,12 +11,12 @@ satisfies: [REQ-FR-SUBAGENT]
 ## Decisions
 
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
-- 进程内 spawn MUST：child id = randomUUID 会话 id（external = provider 铸造、跨父跨 provider 唯一）；重复 id → `subagent "X" already exists` 码 DUPLICATE_CHILD；subagent 工具即时返回 `{kind:'activation', subagentId}` 渲染 `started subagent <id>`；父 durable log 收 subagent/catalog 分块清单记录（childId/label/mode）；生命周期边为事件 subagent/start（{runId,provider,id,local}）与 subagent/end（+stopReason,lastAssistantMessage?）作用于委派父；spawn 不共享任何对话上下文（inheritsParentContext:false、agentPreset 能力 true）；子会话创建窗口事件（header/preset/descriptor/policy）MUST 在 `subagent/start` 生命周期边发射前同步 flush 落盘（跨 realm 冷读即时可见）；子代理 observe/read MUST 直接经 `session-persistence` 分页读，不经 `session-query` 服务，descriptor inject 不声明 `session-query`（切断 tools-builtin → session-projections → subagent → tools-builtin 锁环）。
-- 结果送达 MUST：manager 清理后以 user 消息投递（父空闲 queue、运行中 steer）；文案族逐字 `Background subagent <id> finished and will do no further work unless you send it more.` / `…finished. It cannot receive follow-up messages.` / `…was stopped before it finished.` / `…ran out of room…` / `…declined the task.` / `…failed before it finished.`，后接 `Its closing message:`（无则 `It left no closing message.`）与可选 `Structured result: <json>`；source {kind:'subagent-settled',form:'notice',summary,senderSessionId}；stop reasons completed/aborted/error/max-tokens/refusal；可续 provider 的子初始 prompt 追加返回指引（父 id 与 send_message 指令）。
-- fork MUST：种子 = 父日志最后一个 turn/end 为止的均衡完成 turn 前缀（in-flight turn 排除、无完成 turn 则空），创建时一次捕获为子自有持久 transcript；子继承 preset 组合与委托策略；cwd 默认父生效目录；fork agentPreset:false、inheritsParentContext:true。
-- interrupt_agent MUST：同步输出 `interrupt requested for agent <id>` 与 {accepted:true}，不等待；取消信号下目标可继续运行至观察点；未领取 inbox、Activation 与已发布后代保留；external 目标永久停止；local 目标 cancel({kind:'user'|'parent'},{keepInbox:true})；目标不存在为 accepted no-op；UNAUTHORIZED 判四情形：非活跃祖先、self-interrupt、他父子代、非活跃后代。
-- send_message MUST：运行中目标下 step 准入（steer）、空闲目标开新 turn（queue/followup）；渲染 `message delivered to agent <id>` 返回 {messageId}（送达确认非答案）；child→parent 投递包裹 `Agent <id> sent a message: …` source {kind:'agent-message',form:'relay',senderSessionId}；缺席 direct child 从持久层冷续；非驻留 child 向父发送拒绝 `…cannot send to parent…` UNAUTHORIZED；external child → NOT_CONTINUABLE。
-- list_agents MUST：scope children（默认，直接子代自持久 catalog、不加载 Agent）| descendants（递归前序、行含 parent 与 depth）；one-shot 与 external 子代不列出；诊断行 {kind:'diagnostic',reason:'corrupt'|'unsupported'|'unavailable'}；status running/inactive 自活跃注册表；空渲染 `(no subagents)`；行格式 `<id> [<status>] parent=<p> depth=<d> — <label>`。
+- 进程内 spawn MUST：child id = randomUUID 会话 id（external = provider 铸造、跨父跨 provider 唯一）；重复 id → `subagent "X" already exists` 码 DUPLICATE_CHILD；subagent 工具即时返回 `{kind:'activation', name}` 渲染 `started subagent <name>`；父 durable log 收 subagent/catalog v3 分块清单记录（childId/label/mode/name，名字同创建者子代间唯一，根为 `lead`）；生命周期边为事件 subagent/start（{runId,provider,id,local}）与 subagent/end（+stopReason,lastAssistantMessage?）作用于委派父；spawn 不共享任何对话上下文（inheritsParentContext:false、agentPreset 能力 true）；子会话创建窗口事件（header/preset/descriptor/policy）MUST 在 `subagent/start` 生命周期边发射前同步 flush 落盘（跨 realm 冷读即时可见）；子代理 observe/read MUST 直接经 `session-persistence` 分页读，不经 `session-query` 服务，descriptor inject 不声明 `session-query`（切断 tools-builtin → session-projections → subagent → tools-builtin 锁环）。
+- 结果送达 MUST：manager 清理后以 user 消息投递（父空闲 queue、运行中 steer）；文案族逐字 `Background subagent <name> finished and will do no further work unless you send it more.` / `…finished. It cannot receive follow-up messages.` / `…was stopped before it finished.` / `…ran out of room…` / `…declined the task.` / `…failed before it finished.`，后接 `Its closing message:`（无则 `It left no closing message.`）与可选 `Structured result: <json>`；source {kind:'subagent-settled',form:'notice',summary,senderSessionId}；stop reasons completed/aborted/error/max-tokens/refusal；子初始任务以 `agent-message`（form relay、senderSessionId 父 id）投递，父投递子追加 0.4 `Your final answer is delivered automatically…` 指引（caller delivery 不追加）。
+- fork MUST：种子 = 委派时父日志的全部事件，排除进行中的 step（open turn 且最后 step 边界为 step/start 时截断到该 step/start 之前；否则整段），创建时一次捕获为子自有持久 transcript，创建后经 `agent#METHOD_INBOX_CLEAR` 清空继承的待处理 inbox；子继承 preset 组合与委托策略；cwd 默认父生效目录；fork agentPreset:false、inheritsParentContext:true。
+- interrupt_agent MUST：按 name（或 Session id）寻址，同步输出 `interrupt requested for agent <name>` 与 {accepted:true}，不等待；取消信号下目标可继续运行至观察点；未领取 inbox、Activation 与已发布后代保留；external 目标永久停止；local 目标 cancel({kind:'user'|'parent'},{keepInbox:true})；目标不存在为 accepted no-op；受信任 user 权限（dsh `{kind:'user'}`）直接受理；UNAUTHORIZED 判三情形：非活跃祖先、self-interrupt、非后代。
+- send_message MUST：按 `agent` name（或 Session id）寻址（`lead` 为树根，斜杠路径经 catalog 解析，否则视为 Session id；找不到斜杠路径报 AGENT_NAME_NOT_FOUND）；运行中目标下 step 准入（steer）、空闲目标开新 turn（queue/followup）；渲染 `message delivered to agent <name>` 返回 {messageId}（送达确认非答案）；child→parent 投递包裹 `Agent <name> sent a message: …` source {kind:'agent-message',form:'relay',senderSessionId}；缺席 direct child 从持久层冷续；非驻留 child 向父发送拒绝 `…cannot send to parent…` UNAUTHORIZED；external child → NOT_CONTINUABLE。
+- list_agents MUST：无输入参数，返回 `{running, limit, agents}`（调用者整棵树 + 共享容量；根行 `lead` 描述 `root agent`，descendant 行 `{name,status,description?}`，name 为自根斜杠路径或 Session id）；one-shot 与 external 子代不列出；诊断行 status 为 corrupt/unsupported/unavailable；status running/inactive；渲染首行 `Subagent capacity: running=N, limit=M` 后每行 `<name> [<status>] — <description>`（无 description 时省略 ` — …`）。
 - 容量与深度 MUST：per-root ActivationPool 经不间断可续父链全后代共享；超限 → `subagent limit reached (active child limit: N); wait for an existing child to finish or complete this work with the current agents`；子深度 = 父 + 1、持久头为单调下界（resume 不归零）；超帽 → `subagent depth D exceeds maxDepth M`；数字 maxDepth 需 provider depthLimit 能力否则装载失败 `provider "X" cannot enforce maxDepth (no depthLimit capability) — set maxDepth: 'provider-managed'…`；到帽 agent 获模型上下文 `Delegation depth for \`subagent\`: current D, maximum M, remaining levels 0. Do not call…`。
 - preset 门控 MUST：请求 agentPreset 需能力且 !inheritsParentContext，否则 UNSUPPORTED_CAPABILITY "does not support independent agent preset selection"；缺 agent-presets 服务 → PRESET_UNAVAILABLE；新建 append agent-preset/selected 与 subagent/descriptor 事件；省略继承父 preset；独立选 preset 的子冷续需 preset 投影否则 NOT_RESUMABLE。
 - 委托策略 MUST：子审批钉 'never'；父沙箱 override 与 Auto/Full-access preset 以 source:'delegation' 事件捕获；子获固定上下文 "You are a delegated subagent: your permission scope was fixed…"。
@@ -88,39 +88,39 @@ Scenario: 送达时机
 
 Scenario: fork 前缀派生
   Test: fork_seeds_the_completed_turn_prefix_and_stamps_depth
-  假设 主会话含三个完成 turn 与一个进行中 turn 时调用 subagent_fork
+  假设 主会话含完成 turn 与排队输入时调用 subagent_fork
   当 子会话创建时
-  那么 种子为最后 turn/end 为止的均衡前缀、in-flight 排除、delegationDepth 递增，子以后续冷续重放该 transcript 而非重新 fork
+  那么 种子为委派时父日志全部事件（排除进行中 step，含排队输入）、delegationDepth 递增，子创建后继承 inbox 被清空，后续冷续重放该 transcript 而非重新 fork
 
 Scenario: fork 无完成 turn
   Test: fork_with_no_completed_turn_starts_empty
-  假设 父日志无任何完成 turn
+  假设 父日志仅含进行中 turn 的 turn/start（尚未进入 step）
   当 fork 时
-  那么 种子为空且子会话照常创建
+  那么 种子保留该 turn/start（锁定子 preset）且子会话照常创建；空日志无种子
 
 Scenario: 中止请求不等待
   Test: interrupt_requests_return_without_waiting
   假设 子代理运行中
   当 调用 interrupt_agent 时
-  那么 立即返回 interrupt requested for agent <id> 与 accepted:true；目标可运行至观察点，未领取 inbox 与已发布后代保留
+  那么 立即返回 interrupt requested for agent <name> 与 accepted:true；目标可运行至观察点，未领取 inbox 与已发布后代保留
 
-Scenario: 非法目标四情形
-  Test: interrupt_rejects_the_four_unauthorized_shapes
+Scenario: 非法目标三情形
+  Test: interrupt_rejects_the_three_unauthorized_shapes
   假设 分别对不存在目标、自身、他父子代、非活跃后代调用
   当 结算时
-  那么 不存在为 accepted no-op，其余三类报 UNAUTHORIZED
+  那么 不存在为 accepted no-op；自身、非活跃祖先与非后代报 UNAUTHORIZED；受信任 user 权限直接受理
 
 Scenario: 送达确认非答案
   Test: send_message_returns_delivery_confirmation
   假设 子代理运行中收到 send_message
   当 结算时
-  那么 渲染 message delivered to agent <id> 并返回 messageId，消息于该子下 step 准入
+  那么 渲染 message delivered to agent <name> 并返回 messageId，消息于该子下 step 准入
 
 Scenario: child 到 parent 中继
   Test: child_to_parent_messages_use_the_relay_wording
   假设 子代理向父发消息
   当 投递时
-  那么 以 Agent <id> sent a message: … 包裹且 source 为 agent-message relay
+  那么 以 Agent <name> sent a message: … 包裹且 source 为 agent-message relay（senderSessionId 为子 Session id）
 
 Scenario: external 与缺席目标
   Test: external_children_refuse_followups_and_absent_children_cold_resume
@@ -131,23 +131,39 @@ Scenario: external 与缺席目标
 Scenario: 清单行格式与空态
   Test: list_agents_renders_children_descendants_and_the_empty_state
   假设 存在直接子代与孙代、另有 one-shot 子代
-  当 分别以 children 与 descendants scope 列举时
-  那么 children 仅直接子代，descendants 前序含 parent 与 depth；one-shot 不列；空时渲染 (no subagents)
+  当 无参数列举整棵树时
+  那么 返回容量 {running,limit} 与根行 lead 及全部可续后代（路径名），one-shot 不列；渲染首行 Subagent capacity 后每行 `<name> [<status>] — <description>`
 
 Scenario: 诊断行与状态
   Test: list_agents_emits_diagnostic_rows_and_live_status
   假设 catalog 存在损坏记录且部分子代活跃
   当 列举时
-  那么 产出 diagnostic 行（corrupt/unsupported/unavailable）且活跃行 status 为 running
+  那么 诊断行以 corrupt/unsupported/unavailable 为 status 且活跃行 status 为 running
 
 Scenario: list_agents 工具 execute 帧过真实管线
   Test:
     Package: fr-subagent
     Filter: list_agents_tool_execute_unwraps_the_pipeline_frame
-  假设 工具管线以 `{call:{agent,arguments}}` execute 帧调用 list_agents（含 scope 参数与空参两形）
+  假设 工具管线以 `{call:{agent,arguments}}` execute 帧调用 list_agents（空参）
   当 壳臂分发时
-  那么 解 call 帧取调用者与参数后应答列表文本（空态 `(no subagents)`），不因顶层缺 agent 字段拒绝
+  那么 解 call 帧取调用者后应答容量 + agents 对象（含根行 lead），不因顶层缺 agent 字段拒绝
   并且 缺 call 包装帧按同族形状拒绝（requires call）
+
+Scenario: wait_agent inbox 等待
+  Test:
+    Package: fr-tools-builtin
+    Filter: subagent_wait_tests
+  假设 调用方有/无待处理 inbox 输入
+  当 调用 wait_agent 时
+  那么 有待处理输入立即返回 timedOut:false；超时返回 timedOut:true；非法 timeout 报 WAIT_INVALID_TIMEOUT；无存活调用方报 WAIT_UNAVAILABLE
+
+Scenario: 主子代理模型选择
+  Test:
+    Package: fr-subagent
+    Filter: model_selection_tests
+  假设 委派工具启用 modelSelection 且 Host 设置行提供 allowlist/default-model（或未启用）
+  当 以显式 provider/model/reasoning_effort 委派或 selectModel 时
+  那么 显式路由经 allowlist 授权（未启用时仅允许父路由），显式 pair 清除继承 effort，未授权报 MODEL_ROUTE_NOT_ALLOWED，设置畸形报 INVALID_MODEL_SELECTION_SETTINGS，子记录 model/selection
 
 Scenario: 激活池超限
   Test: the_activation_pool_enforces_the_active_child_limit

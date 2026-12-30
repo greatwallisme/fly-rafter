@@ -139,6 +139,16 @@ impl Manager {
             Err(_) => (false, false),
         }
     }
+    /// Whether a provider with this name is currently registered.
+    #[must_use]
+    pub fn provider_registered(&self, name: &str) -> bool {
+        self.provider(name).is_ok()
+    }
+    /// Whether the named agent is currently live.
+    #[must_use]
+    pub fn agent_is_live(&self, id: &str) -> bool {
+        self.seams.agent_live(id).unwrap_or(false)
+    }
     /// Whether the named provider supports child `agentOptions` overrides
     /// (dsh `capabilities.agentOptions`).
     #[must_use]

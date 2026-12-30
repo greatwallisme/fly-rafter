@@ -8,13 +8,13 @@ use crate::wire;
 use serde_json::{Value, json};
 
 /// The route resolution one delegation call carries to its start body.
-struct ResolvedRoute {
+pub(super) struct ResolvedRoute {
     /// The effective child route.
-    requested: crate::manager::ChildRoute,
+    pub(super) requested: crate::manager::ChildRoute,
     /// Whether an explicit provider/model pair clears inherited effort.
-    clear_effort: bool,
+    pub(super) clear_effort: bool,
     /// The parent's current selection (the disabled-setting fallback).
-    parent_selection: Option<crate::manager::ChildRoute>,
+    pub(super) parent_selection: Option<crate::manager::ChildRoute>,
     /// Whether the Host setting supplied a default route.
     settings_route: bool,
 }
@@ -43,7 +43,7 @@ impl ShellState {
             Err(error) => return Ok(tool_error(&error)),
         };
         let model_request = crate::model_selection::delegation_model_request(args);
-        let resolved = match self.resolve_delegation_route(caller, &model_request) {
+        let resolved = match self.resolve_delegation_route(caller, &model_request, fork) {
             Ok(resolved) => resolved,
             Err(error) => return Ok(tool_error(&error)),
         };
@@ -53,6 +53,7 @@ impl ShellState {
             &resolved.requested,
             resolved.parent_selection.as_ref(),
             resolved.settings_route,
+            fork,
         ) {
             return Ok(tool_error(&error));
         }
@@ -83,17 +84,21 @@ impl ShellState {
 
     /// Resolves the child route for one delegation call (dsh
     /// `requestedAgentOptions` + the Host setting defaults).
-    fn resolve_delegation_route(
+    pub(super) fn resolve_delegation_route(
         &self,
         caller: &str,
         model_request: &crate::model_selection::DelegationModelRequest,
+        fork: bool,
     ) -> Result<ResolvedRoute, crate::domain::SubagentError> {
-        let routes = if self.model_selection && model_request.is_present() {
+        // Fork inherits the parent's route and never selects one (route
+        // fields are absent from its schema; a forged field is refused).
+        let enabled = self.model_selection && !fork;
+        let routes = if enabled && model_request.is_present() {
             self.runtime.settings().allowed_routes()?
         } else {
             None
         };
-        let settings_route = if self.model_selection
+        let settings_route = if enabled
             && !model_request.is_present()
             && self.agent_options.provider.is_none()
             && self.agent_options.model.is_none()
@@ -102,26 +107,32 @@ impl ShellState {
         } else {
             None
         };
-        let configured = settings_route.as_ref().map_or_else(
-            || self.agent_options.clone(),
-            |route| crate::manager::ChildRoute {
-                provider: Some(route.provider.clone()),
-                model: Some(route.model.clone()),
-                reasoning_effort: None,
-                max_tokens: self.agent_options.max_tokens,
-            },
-        );
+        let configured = if fork {
+            crate::manager::ChildRoute::default()
+        } else {
+            settings_route.as_ref().map_or_else(
+                || self.agent_options.clone(),
+                |route| crate::manager::ChildRoute {
+                    provider: Some(route.provider.clone()),
+                    model: Some(route.model.clone()),
+                    reasoning_effort: None,
+                    max_tokens: self.agent_options.max_tokens,
+                },
+            )
+        };
         let parent_selection = self.runtime.manager.model_selection_of(caller);
         let (requested, clear_effort) = crate::model_selection::requested_agent_options(
             &configured,
             model_request,
-            self.model_selection,
+            enabled,
             routes.as_deref(),
             parent_selection.as_ref(),
         )?;
         Ok(ResolvedRoute {
             requested,
-            clear_effort,
+            // The settings default route carries an explicit
+            // `reasoningEffort: undefined` in dsh, clearing inherited effort.
+            clear_effort: clear_effort || settings_route.is_some(),
             parent_selection,
             settings_route: settings_route.is_some(),
         })
@@ -136,7 +147,11 @@ impl ShellState {
         requested: &crate::manager::ChildRoute,
         parent_selection: Option<&crate::manager::ChildRoute>,
         settings_route: bool,
+        fork: bool,
     ) -> Result<(), crate::domain::SubagentError> {
+        if fork {
+            return Ok(());
+        }
         let requires_preflight = model_request.is_present()
             || crate::model_selection::has_configured_llm_selection(&self.agent_options)
             || settings_route;
@@ -373,6 +388,9 @@ impl ShellState {
         let Some(session_id) = session_id else {
             return Ok(Value::String(String::new()));
         };
+        if !self.runtime.manager.agent_is_live(&session_id) {
+            return Ok(Value::String(String::new()));
+        }
         match self.runtime.manager.names_of(&session_id) {
             Ok(names) => Ok(Value::String(crate::tools::identity_text(
                 Some(&names),
@@ -505,4 +523,81 @@ pub(super) fn delegation_start_body(spec: &DelegationStart<'_>) -> Value {
         body["name"] = json!(name);
     }
     body
+}
+
+#[cfg(test)]
+#[test]
+fn the_fork_tool_never_selects_a_route_or_settings_default() {
+    let (seams, manager) = crate::manager_tests::harness(crate::manager::Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    crate::manager_tests::parent_fixture(&seams);
+    seams.script_model_selection(
+        "parent-1",
+        serde_json::json!({
+            "lastUsed": { "provider": "p1", "model": "m1", "reasoningEffort": "high" }
+        }),
+    );
+    let settings =
+        crate::model_selection::ModelSelectionSettings::from_config(&serde_json::json!({
+            "enabled": true,
+            "allowed-models": [{ "provider": "p2", "model": "m2" }],
+            "default-model": { "provider": "p2", "model": "m2" },
+        }));
+    let outbound = super::Outbound::new(fr_wire::vtable::inert_host_exports());
+    let runtime = crate::runtime::Runtime::new(
+        manager,
+        crate::manager::ConfiguredDepth::HostDefault,
+        true,
+        false,
+        settings,
+    );
+    let state = ShellState {
+        runtime,
+        default_provider: "spawn".to_owned(),
+        tool_depth: crate::manager::ConfiguredDepth::HostDefault,
+        outbound,
+        default_tool_name: "subagent".to_owned(),
+        max_active: 8,
+        model_discovery: false,
+        delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
+        agent_preset: None,
+        allowed_agent_presets: None,
+        model_selection: true,
+        agent_options: crate::manager::ChildRoute {
+            provider: Some("p2".to_owned()),
+            model: Some("m2".to_owned()),
+            ..crate::manager::ChildRoute::default()
+        },
+    };
+    // A forged route field on the fork tool is refused.
+    let reply = state
+        .serve(
+            wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE,
+            br#"{"call":{"agent":"parent-1","arguments":{"prompt":"p","description":"d","provider":"p1","model":"m1"}}}"#,
+        )
+        .expect("the fork tool answers");
+    let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(
+        parsed["error"]["code"],
+        serde_json::json!("MODEL_SELECTION_DISABLED")
+    );
+    // The spawn tool applies the settings default route and clears the
+    // inherited effort.
+    let reply = state
+        .serve(
+            wire::METHOD_SUBAGENT_TOOL_EXECUTE,
+            br#"{"call":{"agent":"parent-1","arguments":{"prompt":"p","description":"d"}}}"#,
+        )
+        .expect("the spawn tool answers");
+    let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(parsed["value"]["kind"], serde_json::json!("activation"));
+    let create = {
+        let creates = seams.creates.lock().expect("creates lock");
+        creates.last().cloned().expect("the child create")
+    };
+    assert_eq!(create.route.provider.as_deref(), Some("p2"));
+    assert_eq!(create.route.model.as_deref(), Some("m2"));
+    assert_eq!(create.route.reasoning_effort, None);
 }
