@@ -50,6 +50,9 @@ pub fn workspace_dispatch(
     if let Some(result) = environment_dispatch(services, method, args) {
         return Some(result);
     }
+    if let Some(result) = archive_dispatch(services, method, args) {
+        return Some(result);
+    }
     let forward = |wire_method: u32, payload: Value| -> Option<RpcResult> {
         Some(call_workspace(services, wire_method, &payload))
     };
@@ -128,14 +131,6 @@ pub fn workspace_dispatch(
                 "beforeSessionId": args.get("beforeSessionId").cloned().unwrap_or(Value::Null),
             }),
         ),
-        "archiveSession" => forward(
-            workspace_wire::METHOD_ARCHIVE_SESSION,
-            json!({ "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null) }),
-        ),
-        "unarchiveSession" => forward(
-            workspace_wire::METHOD_UNARCHIVE_SESSION,
-            json!({ "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null) }),
-        ),
         "pinSession" => forward(
             workspace_wire::METHOD_PIN_SESSION,
             json!({ "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null) }),
@@ -194,6 +189,57 @@ pub struct WorkspaceStreamOpen {
     /// The tail document (`{kind:'adapter', streamId, cursor}` — the
     /// gateway's poll face drives the increments from `cursor` on).
     pub tail: Value,
+}
+
+/// Dispatches the 0.4 archive admission RPCs (`archiveSession` with
+/// `stopActivity`, `archiveAllSessions`, `unarchiveSession`).
+fn archive_dispatch(services: &dyn Services, method: &str, args: &Value) -> Option<RpcResult> {
+    match method {
+        "archiveSession" => Some(call_workspace(
+            services,
+            workspace_wire::METHOD_ARCHIVE_SESSION,
+            &json!({
+                "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null),
+                "stopActivity": args.get("stopActivity").cloned().unwrap_or(Value::Null),
+            }),
+        )),
+        // The 0.4 `archiveAllSessions`: an unknown Workspace is the
+        // workspace/not-found Remote error (the registry answers
+        // `{workspace: null}` on its domain channel).
+        "archiveAllSessions" => {
+            let workspace_id = args.get("workspaceId").cloned().unwrap_or(Value::Null);
+            let result = call_workspace(
+                services,
+                workspace_wire::METHOD_ARCHIVE_ALL_SESSIONS,
+                &json!({ "workspaceId": workspace_id }),
+            );
+            match result {
+                RpcResult::Ok(success)
+                    if success
+                        .value
+                        .as_ref()
+                        .and_then(|value| value.get("workspace"))
+                        == Some(&Value::Null) =>
+                {
+                    Some(RpcResult::failure(RpcError::new(
+                        "workspace/not-found",
+                        format!(
+                            "Workspace \"{}\" not found",
+                            workspace_id.as_str().unwrap_or_default()
+                        ),
+                        json!({ "workspaceId": workspace_id }),
+                    )))
+                }
+                other => Some(other),
+            }
+        }
+        "unarchiveSession" => Some(call_workspace(
+            services,
+            workspace_wire::METHOD_UNARCHIVE_SESSION,
+            &json!({ "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null) }),
+        )),
+        _ => None,
+    }
 }
 
 /// Dispatches the 0.4 environment RPCs over the registry's environment
@@ -289,6 +335,9 @@ fn transport(error: String) -> RpcResult {
 /// The registry's error document (`{error: <text>}`) mapped onto the
 /// dsh Remote error codes (commands.ts mapping table).
 fn registry_error(error: &Value) -> RpcResult {
+    if let Some(result) = structured_registry_error(error) {
+        return result;
+    }
     let text = error.as_str().unwrap_or_default().to_owned();
     let (code, details) = if text.contains("is already in use") {
         // `workspace/name-conflict` — the details carry the title.
@@ -352,6 +401,24 @@ fn registry_error(error: &Value) -> RpcResult {
     RpcResult::failure(RpcError::new(code, text, details))
 }
 
+/// Decodes one structured registry refusal (`{code, message, details}`),
+/// carried either as an object or as a JSON string inside the error
+/// envelope (the archive admission errors).
+fn structured_registry_error(error: &Value) -> Option<RpcResult> {
+    let document = match error {
+        Value::Object(_) => error.clone(),
+        Value::String(text) => serde_json::from_str::<Value>(text).ok()?,
+        _ => return None,
+    };
+    let code = document.get("code").and_then(Value::as_str)?;
+    let message = document.get("message").and_then(Value::as_str)?;
+    let details = document
+        .get("details")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    Some(RpcResult::failure(RpcError::new(code, message, details)))
+}
+
 /// Maps one `updateEnvironment` refusal onto the dsh `workspace/environment-*`
 /// Remote errors: the registry's `environments.setResources` plain texts carry
 /// the identity / the requested resources into the details document.
@@ -392,38 +459,101 @@ fn map_environment_update(result: RpcResult, resources: &Value) -> RpcResult {
 )]
 fn resolve_scope(services: &dyn Services, args: &Value) -> Result<String, RpcResult> {
     let session_id = args
-        .get("workspaceFileScope")
-        .and_then(|scope| scope.get("sessionId"))
-        .or_else(|| args.get("sessionId"))
+        .get("workspaceFileScopeId")
         .and_then(Value::as_str)
+        // The fr office render adapter still carries the W4-a scope object;
+        // workspaceFiles itself uses the 0.4 `workspaceFileScopeId`.
+        .or_else(|| {
+            args.get("workspaceFileScope")
+                .and_then(|scope| scope.get("sessionId"))
+                .and_then(Value::as_str)
+        })
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| {
-            RpcResult::failure(RpcError::new(
-                fr_wire::web_rpc::CODE_BAD_REQUEST,
-                "sessionId must be a non-empty string",
-                json!({}),
-            ))
-        })?
+        .ok_or_else(|| bad_request("workspaceFileScopeId must be a non-empty string"))?
         .to_owned();
     super::aux_rpc::session_cwd(services, &session_id)
 }
 
-/// Reads one `fs` target doc from a scope-relative or absolute path.
+/// One `gateway/bad-request` failure with empty details.
+fn bad_request(message: impl Into<String>) -> RpcResult {
+    RpcResult::failure(RpcError::new(
+        fr_wire::web_rpc::CODE_BAD_REQUEST,
+        message,
+        json!({}),
+    ))
+}
+
+/// Whether a wire path is absolute in POSIX, Windows drive, or UNC
+/// syntax (the dsh `assertAbsolutePath`).
+fn is_absolute_wire_path(path: &str) -> bool {
+    if path.starts_with('/') || path.starts_with("\\\\") {
+        return true;
+    }
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\')
+}
+
+/// Validates one wire path field: absolute and NUL-free, else the dsh
+/// `gateway/bad-request` text (`<name> must be an absolute path`).
 #[expect(
     clippy::result_large_err,
     reason = "RpcResult is the wire error document and is intentionally rich"
 )]
-fn fs_target(
-    services: &dyn Services,
-    scope: &str,
-    path: &str,
-) -> Result<crate::services::FsTarget, RpcResult> {
-    let absolute = if path.starts_with('/') {
-        path.to_owned()
-    } else {
-        format!("{}/{}", scope.trim_end_matches('/'), path)
+fn validate_absolute_path(path: &str, name: &str) -> Result<(), RpcResult> {
+    if !is_absolute_wire_path(path) || path.contains('\u{0}') {
+        return Err(bad_request(format!("{name} must be an absolute path")));
+    }
+    Ok(())
+}
+
+/// Reads and authorizes one `WorkspaceLocation` (`{path, hostId?}`): an
+/// optional `hostId` is refused as not authorized (fr composes no remote
+/// filesystem provider), and the returned path is the validated absolute
+/// wire path (or `baseFile` when the `readBytes` options carry one).
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document and is intentionally rich"
+)]
+fn resolve_location_path(args: &Value, base_file: Option<&str>) -> Result<String, RpcResult> {
+    let location = args
+        .get("location")
+        .and_then(Value::as_object)
+        .ok_or_else(|| bad_request("location must be an object with a string path"))?;
+    if let Some(host) = location.get("hostId") {
+        let host = host
+            .as_str()
+            .filter(|id| !id.is_empty() && !id.contains('\u{0}'))
+            .ok_or_else(|| bad_request("hostId must be a non-empty string when provided"))?;
+        return Err(RpcResult::failure(RpcError::new(
+            "workspace-file/host-not-authorized",
+            format!("Execution host \"{host}\" is not authorized for this Session"),
+            json!({ "host": host }),
+        )));
+    }
+    let (raw, name) = match base_file {
+        Some(path) => (path, "baseFile"),
+        None => (
+            location
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad_request("location must carry a string path"))?,
+            "path",
+        ),
     };
-    match services.fs_resolve(&absolute) {
+    validate_absolute_path(raw, name)?;
+    Ok(raw.to_owned())
+}
+
+/// Reads one `fs` target doc from one validated absolute wire path.
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document and is intentionally rich"
+)]
+fn fs_target(services: &dyn Services, path: &str) -> Result<crate::services::FsTarget, RpcResult> {
+    match services.fs_resolve(path) {
         Ok(Ok(target)) => Ok(target),
         Ok(Err(code)) => Err(RpcResult::failure(RpcError::new(
             fr_wire::web_rpc::CODE_INTERNAL,
@@ -466,19 +596,14 @@ fn read(services: &dyn Services, args: &Value) -> RpcResult {
             json!({}),
         ));
     }
-    let scope = match resolve_scope(services, args) {
-        Ok(scope) => scope,
+    if let Err(result) = resolve_scope(services, args) {
+        return result;
+    }
+    let path = match resolve_location_path(args, None) {
+        Ok(path) => path,
         Err(result) => return result,
     };
-    let path = args.get("path").and_then(Value::as_str).unwrap_or("");
-    if path.is_empty() {
-        return RpcResult::failure(RpcError::new(
-            fr_wire::web_rpc::CODE_BAD_REQUEST,
-            "path is required",
-            json!({}),
-        ));
-    }
-    let target = match fs_target(services, &scope, path) {
+    let target = match fs_target(services, &path) {
         Ok(target) => target,
         Err(result) => return result,
     };
@@ -513,7 +638,7 @@ fn read(services: &dyn Services, args: &Value) -> RpcResult {
         Err(error) => return transport(error),
     };
     if let Some(error) = text.get("error") {
-        return fs_body_error(error, path);
+        return fs_body_error(error, &path);
     }
     let whole = text.get("text").and_then(Value::as_str).unwrap_or_default();
     if whole.contains('\u{0}') {
@@ -590,19 +715,20 @@ fn read(services: &dyn Services, args: &Value) -> RpcResult {
     reason = "the readBytes arm mirrors the dsh window/full-file pair one arm per shape; splitting it would hide the correspondence"
 )]
 fn read_bytes(services: &dyn Services, args: &Value) -> RpcResult {
-    let scope = match resolve_scope(services, args) {
-        Ok(scope) => scope,
+    if let Err(result) = resolve_scope(services, args) {
+        return result;
+    }
+    let options = args.get("options").cloned().unwrap_or(json!({}));
+    let base_file = match options.get("baseFile") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(base)) => Some(base.clone()),
+        Some(_) => return bad_request("baseFile must be an absolute path"),
+    };
+    let path = match resolve_location_path(args, base_file.as_deref()) {
+        Ok(path) => path,
         Err(result) => return result,
     };
-    let path = args.get("path").and_then(Value::as_str).unwrap_or("");
-    if path.is_empty() {
-        return RpcResult::failure(RpcError::new(
-            fr_wire::web_rpc::CODE_BAD_REQUEST,
-            "path is required",
-            json!({}),
-        ));
-    }
-    let target = match fs_target(services, &scope, path) {
+    let target = match fs_target(services, &path) {
         Ok(target) => target,
         Err(result) => return result,
     };
@@ -625,7 +751,6 @@ fn read_bytes(services: &dyn Services, args: &Value) -> RpcResult {
         ));
     }
 
-    let options = args.get("options").cloned().unwrap_or(json!({}));
     let mut document;
     let eof;
     let offset;
@@ -651,7 +776,7 @@ fn read_bytes(services: &dyn Services, args: &Value) -> RpcResult {
                 Err(error) => return transport(error),
             };
             if let Some(error) = reply.get("error") {
-                return fs_body_error_too_large(error, path, MAX_FILE_BYTES);
+                return fs_body_error_too_large(error, &path, MAX_FILE_BYTES);
             }
             offset = 0_u64;
             eof = true;
@@ -698,7 +823,7 @@ fn read_bytes(services: &dyn Services, args: &Value) -> RpcResult {
                 Err(error) => return transport(error),
             };
             if let Some(error) = reply.get("error") {
-                return fs_body_error_too_large(error, path, MAX_BYTES);
+                return fs_body_error_too_large(error, &path, MAX_BYTES);
             }
             offset = range_offset;
             // The dsh eof judgment: `offset + data.length >= info.size` —
@@ -721,19 +846,14 @@ fn read_bytes(services: &dyn Services, args: &Value) -> RpcResult {
 
 /// The `workspaceFiles.stat` arm.
 fn stat(services: &dyn Services, args: &Value) -> RpcResult {
-    let scope = match resolve_scope(services, args) {
-        Ok(scope) => scope,
+    if let Err(result) = resolve_scope(services, args) {
+        return result;
+    }
+    let path = match resolve_location_path(args, None) {
+        Ok(path) => path,
         Err(result) => return result,
     };
-    let path = args.get("path").and_then(Value::as_str).unwrap_or("");
-    if path.is_empty() {
-        return RpcResult::failure(RpcError::new(
-            fr_wire::web_rpc::CODE_BAD_REQUEST,
-            "path is required",
-            json!({}),
-        ));
-    }
-    let target = match fs_target(services, &scope, path) {
+    let target = match fs_target(services, &path) {
         Ok(target) => target,
         Err(result) => return result,
     };
@@ -767,15 +887,11 @@ fn list(services: &dyn Services, args: &Value) -> RpcResult {
         Ok(scope) => scope,
         Err(result) => return result,
     };
-    let path = args.get("path").and_then(Value::as_str).unwrap_or("");
-    let joined = if path.is_empty() || path == "." {
-        scope.clone()
-    } else if path.starts_with('/') {
-        path.to_owned()
-    } else {
-        format!("{}/{}", scope.trim_end_matches('/'), path)
+    let path = match resolve_location_path(args, None) {
+        Ok(path) => path,
+        Err(result) => return result,
     };
-    let target = match fs_target(services, &scope, &joined) {
+    let target = match fs_target(services, &path) {
         Ok(target) => target,
         Err(result) => return result,
     };
@@ -834,7 +950,7 @@ fn list(services: &dyn Services, args: &Value) -> RpcResult {
         .collect();
     // The workspace path of the listed directory relative to the root
     // (empty for the root itself).
-    let relative = joined
+    let relative = path
         .strip_prefix(scope.trim_end_matches('/'))
         .unwrap_or("")
         .trim_start_matches('/')
@@ -917,24 +1033,14 @@ fn changes_open(services: &dyn Services, args: &Value) -> Result<WorkspaceStream
             "workspace changes answered an unary result on the stream path",
         ),
     })?;
-    let path = args
-        .get("path")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    if path.is_empty() {
-        return Err(RpcError::new(
-            fr_wire::web_rpc::CODE_BAD_REQUEST,
-            "path is required",
-            json!({}),
-        ));
-    }
-    let joined = if path.starts_with('/') {
-        path.clone()
-    } else {
-        format!("{}/{}", scope.trim_end_matches('/'), path)
-    };
-    let target = fs_target(services, &scope, &joined).map_err(|result| match result {
+    let path = resolve_location_path(args, None).map_err(|result| match result {
+        RpcResult::Err(failure) => failure.error,
+        RpcResult::Ok(_) => RpcError::plain(
+            fr_wire::web_rpc::CODE_INTERNAL,
+            "workspace changes answered an unary result on the stream path",
+        ),
+    })?;
+    let target = fs_target(services, &path).map_err(|result| match result {
         RpcResult::Err(failure) => failure.error,
         RpcResult::Ok(_) => RpcError::plain(
             fr_wire::web_rpc::CODE_INTERNAL,

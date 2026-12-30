@@ -136,3 +136,42 @@ pub trait Clock: Send + Sync {
     /// The current epoch milliseconds.
     fn now_ms(&self) -> i64;
 }
+
+/// The archive admission/stop provider face (the dsh
+/// `workspace/session-activity` waterfall, `workspace/session-stop`,
+/// `workspace/session-archived`, and `workspace/session-unarchiving`
+/// dispatches).
+pub trait ArchiveAdmission: Send + Sync {
+    /// Asks the composed providers what still runs for one session (the
+    /// `workspace/session-activity` waterfall; the base answer is empty).
+    ///
+    /// # Errors
+    ///
+    /// The dispatch refusal text.
+    fn activity(&self, session_id: &str) -> Result<Vec<Value>, String>;
+
+    /// Requests every provider to stop the sessions' work (the
+    /// `workspace/session-stop` parallel dispatch).
+    ///
+    /// # Errors
+    ///
+    /// The dispatch refusal text.
+    fn stop(&self, session_ids: &[String]) -> Result<(), String>;
+
+    /// Admits optional follow-up work after durable archival (the
+    /// `workspace/session-archived` parallel dispatch).
+    ///
+    /// # Errors
+    ///
+    /// The dispatch refusal text.
+    fn archived(&self, session_id: &str) -> Result<(), String>;
+
+    /// Cancels or settles archive follow-up work before a session leaves
+    /// the archive set (the `workspace/session-unarchiving` parallel
+    /// dispatch).
+    ///
+    /// # Errors
+    ///
+    /// The dispatch refusal text.
+    fn unarchiving(&self, session_id: &str) -> Result<(), String>;
+}

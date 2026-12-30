@@ -89,6 +89,7 @@ export {
 } from './settings.ts'
 
 export {
+  workspaceArchiveAllSessions,
   workspaceArchiveSession,
   workspaceBaseline,
   workspaceCheckResources,
@@ -107,6 +108,7 @@ export {
   type WorkspaceDirectoryListing,
   type WorkspaceFileBytes,
   type WorkspaceFileText,
+  type WorkspaceLocation,
   type WorkspaceView,
 } from './workspace.ts'
 

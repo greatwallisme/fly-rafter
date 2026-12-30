@@ -61,7 +61,12 @@ fn render(services: &dyn Services, args: &Value) -> RpcResult {
         Ok(cwd) => cwd,
         Err(result) => return result,
     };
-    let target = match super::fs_target(services, &cwd, path) {
+    let absolute = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("{}/{}", cwd.trim_end_matches('/'), path)
+    };
+    let target = match super::fs_target(services, &absolute) {
         Ok(target) => target,
         Err(result) => return result,
     };

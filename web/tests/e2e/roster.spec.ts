@@ -141,7 +141,7 @@ test('item 7: every roster namespace answers over /api (not invocation-unavailab
     // probes. Every entry here is a real descriptor with its required args.
     const calls: readonly (readonly [string, Record<string, unknown>])[] = [
       ['workspace/baseline', {}],
-      ['workspaceFiles/list', { workspaceFileScope: { sessionId: 'probe-session' }, path: '.' }],
+      ['workspaceFiles/list', { workspaceFileScopeId: 'probe-session', location: { path: '/' } }],
       ['schedule/list', { sessionId: 'probe-session' }],
       ['schedule/catalog', {}],
       ['terminal/environment', { agentId: 'probe' }],

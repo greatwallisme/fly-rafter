@@ -28,8 +28,11 @@ use serde_json::{Value, json};
 
 use crate::domain::{EnvironmentRecord, PendingMutation, WorkspaceDomainState, WorkspaceRecord};
 use crate::instant::canonical_instant;
-use crate::seams::{ChangePublisher, Clock, PathResolver, SessionHeaders, WorkspaceStorage};
+use crate::seams::{
+    ArchiveAdmission, ChangePublisher, Clock, PathResolver, SessionHeaders, WorkspaceStorage,
+};
 
+mod archive;
 mod environments;
 pub use environments::EnvironmentView;
 
@@ -60,6 +63,7 @@ pub struct WorkspaceRegistry {
     headers: Box<dyn SessionHeaders>,
     changes: Box<dyn ChangePublisher>,
     clock: Box<dyn Clock>,
+    admission: Box<dyn ArchiveAdmission>,
     /// The serializing write chain (the dsh `operationTail`; the
     /// dougong instance lock already serializes wire calls, so this
     /// guard only has to cover the scripted in-crate callers).
@@ -121,6 +125,7 @@ impl WorkspaceRegistry {
         headers: Box<dyn SessionHeaders>,
         changes: Box<dyn ChangePublisher>,
         clock: Box<dyn Clock>,
+        admission: Box<dyn ArchiveAdmission>,
     ) -> Self {
         Self {
             storage,
@@ -128,6 +133,7 @@ impl WorkspaceRegistry {
             headers,
             changes,
             clock,
+            admission,
             chain: Mutex::new(()),
             session_paths: Mutex::new(std::collections::BTreeMap::new()),
             feed: Mutex::new(VecDeque::new()),
@@ -670,57 +676,6 @@ impl WorkspaceRegistry {
             record.session_ids = without;
         })?;
         self.record_view(workspace_id, updated)
-    }
-
-    /// Archives one known session (the dsh `archiveSession`): the
-    /// activity/stop arms stay provider-composition facts — a
-    /// composition without providers archives freely, so fr's absent
-    /// provider set never refuses and stopActivity has no providers to
-    /// ask. Archiving drops the pin in the same write. An
-    /// already-archived id resolves without writing.
-    ///
-    /// # Errors
-    ///
-    /// An unknown session (live and persistence both miss), or a
-    /// storage refusal.
-    pub fn archive_session(&self, session_id: &str) -> Result<Vec<String>, RegistryError> {
-        let _chain = self.lock_chain();
-        let mut state = self.state()?;
-        if state.archived_session_ids.iter().any(|id| id == session_id) {
-            return Ok(state.archived_session_ids);
-        }
-        if !self.session_known(session_id)? {
-            return Err(format!(
-                "cannot archive session '{session_id}': live sessions and session persistence hold no such session"
-            ));
-        }
-        let pinned_before = state.pinned_session_ids.clone();
-        state.archived_session_ids.push(session_id.to_owned());
-        state.pinned_session_ids.retain(|id| id != session_id);
-        self.storage.global_set(&state)?;
-        self.publish_archived_frame(&state.archived_session_ids);
-        if state.pinned_session_ids != pinned_before {
-            self.publish_pinned_frame(&state.pinned_session_ids);
-        }
-        Ok(state.archived_session_ids)
-    }
-
-    /// Drops one session from the archive set (the dsh
-    /// `unarchiveSession`; idempotent, no existence check).
-    ///
-    /// # Errors
-    ///
-    /// A storage refusal.
-    pub fn unarchive_session(&self, session_id: &str) -> Result<Vec<String>, RegistryError> {
-        let _chain = self.lock_chain();
-        let mut state = self.state()?;
-        if !state.archived_session_ids.iter().any(|id| id == session_id) {
-            return Ok(state.archived_session_ids);
-        }
-        state.archived_session_ids.retain(|id| id != session_id);
-        self.storage.global_set(&state)?;
-        self.publish_archived_frame(&state.archived_session_ids);
-        Ok(state.archived_session_ids)
     }
 
     /// Pins one known unarchived session (the dsh `pinSession`,

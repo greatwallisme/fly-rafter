@@ -173,6 +173,13 @@ export async function workspaceBaseline(rpc: RpcCaller): Promise<WorkspaceBaseli
   return await call(rpc, 'workspace/baseline', {}) as WorkspaceBaseline
 }
 
+/** File or directory coordinates on the local filesystem or an execution
+ * host (the dsh 0.4 `WorkspaceLocation`). */
+export interface WorkspaceLocation {
+  readonly hostId?: string
+  readonly path: string
+}
+
 /** Reads one workspace text page (the file pane's preview face). */
 export async function workspaceFileRead(
   rpc: RpcCaller,
@@ -181,8 +188,8 @@ export async function workspaceFileRead(
   range?: { offset?: number, limit?: number },
 ): Promise<WorkspaceFileText> {
   const value = await call(rpc, 'workspaceFiles/read', {
-    workspaceFileScope: { sessionId },
-    path,
+    workspaceFileScopeId: sessionId,
+    location: { path },
     ...(range === undefined ? {} : { range }),
   }) as WorkspaceFileText
   return value
@@ -197,8 +204,8 @@ export async function workspaceFileReadBytes(
   range?: { offset?: number, limit?: number },
 ): Promise<WorkspaceFileBytes> {
   const value = await call(rpc, 'workspaceFiles/readBytes', {
-    workspaceFileScope: { sessionId },
-    path,
+    workspaceFileScopeId: sessionId,
+    location: { path },
     ...(range === undefined ? {} : { options: { range } }),
   }) as WorkspaceFileBytes
   return value
@@ -211,8 +218,8 @@ export async function workspaceFileList(
   path: string,
 ): Promise<WorkspaceDirectoryListing> {
   const value = await call(rpc, 'workspaceFiles/list', {
-    workspaceFileScope: { sessionId },
-    path,
+    workspaceFileScopeId: sessionId,
+    location: { path },
   }) as WorkspaceDirectoryListing
   return value
 }
@@ -252,14 +259,34 @@ export type WorkspaceFollowFrame =
   | { readonly type: 'baseline'; readonly value: WorkspaceBaseline }
   | WorkspaceFollowIncrement
 
-/** Archives one session (the dsh `workspace.archiveSession`). fr's provider-less
- * registry never refuses for running work, so this is the direct call. */
+/** Archives one session (the dsh `workspace.archiveSession`). `stopActivity`
+ * asks the providers to stop the session's running work instead of refusing
+ * with `workspace/session-active`. */
 export async function workspaceArchiveSession(
   rpc: RpcCaller,
   sessionId: string,
+  stopActivity?: boolean,
 ): Promise<{ archivedSessionIds: readonly string[] }> {
-  return await call(rpc, 'workspace/archiveSession', { sessionId }) as {
+  return await call(rpc, 'workspace/archiveSession', {
+    sessionId,
+    ...(stopActivity === undefined ? {} : { stopActivity }),
+  }) as {
     archivedSessionIds: readonly string[]
+  }
+}
+
+/** Archives every unarchived session of one workspace (the dsh 0.4
+ * `workspace.archiveAllSessions`). */
+export async function workspaceArchiveAllSessions(
+  rpc: RpcCaller,
+  workspaceId: string,
+): Promise<{
+  archivedSessionIds: readonly string[]
+  newlyArchivedSessionIds: readonly string[]
+}> {
+  return await call(rpc, 'workspace/archiveAllSessions', { workspaceId }) as {
+    archivedSessionIds: readonly string[]
+    newlyArchivedSessionIds: readonly string[]
   }
 }
 

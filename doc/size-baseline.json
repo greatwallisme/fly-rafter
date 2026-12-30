@@ -231,7 +231,7 @@
     "crates/fr-web-api/src/session.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2335,
+      "lines": 2299,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/session/tests.rs": {
@@ -250,12 +250,6 @@
       "limit": 1500,
       "lines": 1580,
       "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
-    },
-    "crates/fr-workspace/src/registry.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1517,
-      "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr/tests/web_components_contract.rs": {
       "kind": "rust-test",

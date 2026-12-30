@@ -17,7 +17,8 @@
 //! (`METHOD_FOLLOW_POLL`) drains the queue for the adapter-poll tail.
 
 use dougong_abi::{
-    ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
+    ABI_VERSION, HostExports, MODE_PARALLEL, MODE_WATERFALL, PluginExports, STATUS_CAPACITY,
+    STATUS_FAILED, STATUS_OK, write_out,
 };
 use fr_host_link::HostLink;
 use serde_json::{Value, json};
@@ -31,7 +32,8 @@ use crate::domain::{
 };
 use crate::registry::WorkspaceRegistry;
 use crate::seams::{
-    ChangePublisher, Clock, PathResolver, SessionHeaderRow, SessionHeaders, WorkspaceStorage,
+    ArchiveAdmission, ChangePublisher, Clock, PathResolver, SessionHeaderRow, SessionHeaders,
+    WorkspaceStorage,
 };
 use fr_wire::services::{workspace as workspace_wire, workspace_files as files_wire};
 
@@ -463,6 +465,75 @@ impl Clock for WallClock {
     }
 }
 
+/// The archive admission/stop dispatches over the copied host vtable
+/// (the dsh `workspace/session-activity` waterfall and the
+/// `workspace/session-stop`/`session-archived`/`session-unarchiving`
+/// parallel events).
+struct WireArchiveAdmission {
+    link: HostLink,
+}
+
+impl WireArchiveAdmission {
+    /// Dispatches one event on a plugin-owned scoped thread: a service
+    /// entry runs on a foreign entry thread, which dougong refuses for
+    /// dispatch. The thread joins before the call returns.
+    fn dispatch(&self, event: &str, mode: u32, payload: &Value) -> Result<Vec<u8>, String> {
+        let bytes = serde_json::to_vec(payload)
+            .map_err(|error| format!("{event} payload encode failed: {error}"))?;
+        let link = self.link;
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || link.dispatch(event, mode, &bytes))
+                .join()
+                .unwrap_or_else(|_| Err(format!("{event} dispatch thread panicked")))
+        })
+    }
+}
+
+impl ArchiveAdmission for WireArchiveAdmission {
+    fn activity(&self, session_id: &str) -> Result<Vec<Value>, String> {
+        let reply = self.dispatch(
+            "workspace/session-activity",
+            MODE_WATERFALL,
+            &json!({ "sessionId": session_id }),
+        )?;
+        let value: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("workspace/session-activity reply decode failed: {error}"))?;
+        match value {
+            Value::Array(activity) => Ok(activity),
+            // An untouched waterfall chain echoes the request document.
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn stop(&self, session_ids: &[String]) -> Result<(), String> {
+        self.dispatch(
+            "workspace/session-stop",
+            MODE_PARALLEL,
+            &json!({ "sessionIds": session_ids }),
+        )
+        .map(|_| ())
+    }
+
+    fn archived(&self, session_id: &str) -> Result<(), String> {
+        self.dispatch(
+            "workspace/session-archived",
+            MODE_PARALLEL,
+            &json!({ "sessionId": session_id }),
+        )
+        .map(|_| ())
+    }
+
+    fn unarchiving(&self, session_id: &str) -> Result<(), String> {
+        self.dispatch(
+            "workspace/session-unarchiving",
+            MODE_PARALLEL,
+            &json!({ "sessionId": session_id }),
+        )
+        .map(|_| ())
+    }
+}
+
 /// Assembles the registry singleton over the wire seams (called once
 /// from `setup`; a second activation in the same process reuses the
 /// same domain faces).
@@ -486,6 +557,9 @@ fn build_registry(link: HostLink) -> Option<Arc<WorkspaceRegistry>> {
         }),
         Box::new(ChangesDrop),
         Box::new(WallClock),
+        Box::new(WireArchiveAdmission {
+            link: clone_link(&link),
+        }),
     );
     if let Err(error) = registry.start() {
         let _ = writeln!(
@@ -588,7 +662,7 @@ fn descriptor_json() -> String {
     reason = "the match table mirrors the wire face one arm per method; splitting it would hide the correspondence (the builtin-tools serve precedent)"
 )]
 pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-    if !(workspace_wire::METHOD_DESCRIBE..=workspace_wire::METHOD_ENVIRONMENT_UNAVAILABLE)
+    if !(workspace_wire::METHOD_DESCRIBE..=workspace_wire::METHOD_ARCHIVE_ALL_SESSIONS)
         .contains(&method)
     {
         return Err(format!("unknown workspace method {method}"));
@@ -658,13 +732,28 @@ pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Resul
         }
         workspace_wire::METHOD_ARCHIVE_SESSION => {
             let session = require_str(&request, "sessionId")?;
-            let archived = registry.archive_session(&session)?;
+            let stop_activity = request
+                .get("stopActivity")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let archived = registry.archive_session(&session, stop_activity)?;
             json!({ "archivedSessionIds": archived })
         }
         workspace_wire::METHOD_UNARCHIVE_SESSION => {
             let session = require_str(&request, "sessionId")?;
             let archived = registry.unarchive_session(&session)?;
             json!({ "archivedSessionIds": archived })
+        }
+        workspace_wire::METHOD_ARCHIVE_ALL_SESSIONS => {
+            let id = require_str(&request, "workspaceId")?;
+            let archived = registry.archive_all_sessions(&id)?;
+            match archived {
+                Some(newly_archived) => json!({
+                    "archivedSessionIds": registry.archived_session_ids()?,
+                    "newlyArchivedSessionIds": newly_archived,
+                }),
+                None => json!({ "workspace": null }),
+            }
         }
         workspace_wire::METHOD_PIN_SESSION => {
             let session = require_str(&request, "sessionId")?;

@@ -14,7 +14,8 @@ use serde_json::Value;
 
 use crate::domain::WorkspaceDomainState;
 use crate::seams::{
-    ChangePublisher, Clock, PathResolver, SessionHeaderRow, SessionHeaders, WorkspaceStorage,
+    ArchiveAdmission, ChangePublisher, Clock, PathResolver, SessionHeaderRow, SessionHeaders,
+    WorkspaceStorage,
 };
 
 /// The recording storage double.
@@ -415,6 +416,96 @@ impl Clock for ClockBridge {
     }
 }
 
+/// The archive admission double: scripted activity per session, a
+/// scripted unarchiving refusal, and the recorded dispatches.
+#[derive(Debug, Default)]
+pub(crate) struct ScriptAdmission {
+    pub(crate) activity: Mutex<std::collections::BTreeMap<String, Vec<Value>>>,
+    pub(crate) unarchiving_error: Mutex<Option<String>>,
+    pub(crate) calls: Mutex<Vec<String>>,
+}
+
+impl ScriptAdmission {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Scripts the activity one session reports (the waterfall result).
+    pub(crate) fn set_activity(&self, session_id: &str, activity: Vec<Value>) {
+        self.activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id.to_owned(), activity);
+    }
+
+    /// The recorded dispatches in order (`activity:<id>`, `stop:<ids>`,
+    /// `archived:<id>`, `unarchiving:<id>`).
+    pub(crate) fn calls(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// The admission trait-object bridge.
+struct AdmissionBridge(Arc<ScriptAdmission>);
+
+impl ArchiveAdmission for AdmissionBridge {
+    fn activity(&self, session_id: &str) -> Result<Vec<Value>, String> {
+        self.0
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("activity:{session_id}"));
+        Ok(self
+            .0
+            .activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn stop(&self, session_ids: &[String]) -> Result<(), String> {
+        self.0
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("stop:{}", session_ids.join(",")));
+        Ok(())
+    }
+
+    fn archived(&self, session_id: &str) -> Result<(), String> {
+        self.0
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("archived:{session_id}"));
+        Ok(())
+    }
+
+    fn unarchiving(&self, session_id: &str) -> Result<(), String> {
+        self.0
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("unarchiving:{session_id}"));
+        let error = self
+            .0
+            .unarchiving_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(error) = error {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
 /// The assembled test harness (the registry plus its doubles).
 pub(crate) struct Harness {
     pub(crate) registry: crate::registry::WorkspaceRegistry,
@@ -422,6 +513,7 @@ pub(crate) struct Harness {
     pub(crate) paths: Arc<ScriptPaths>,
     pub(crate) headers: Arc<ScriptHeaders>,
     pub(crate) changes: Arc<ScriptChanges>,
+    pub(crate) admission: Arc<ScriptAdmission>,
 }
 
 impl Harness {
@@ -448,12 +540,14 @@ pub(crate) fn harness() -> Harness {
     let paths = Arc::new(ScriptPaths::new());
     let headers = Arc::new(ScriptHeaders::new());
     let changes = Arc::new(ScriptChanges::new());
+    let admission = Arc::new(ScriptAdmission::new());
     let registry = crate::registry::WorkspaceRegistry::new(
         Box::new(StorageBridge(Arc::clone(&storage))),
         Box::new(PathsBridge(Arc::clone(&paths))),
         Box::new(HeadersBridge(Arc::clone(&headers))),
         Box::new(ChangesBridge(Arc::clone(&changes))),
         Box::new(ClockBridge(Arc::new(ScriptClock::at(1_795_651_200_000)))),
+        Box::new(AdmissionBridge(Arc::clone(&admission))),
     );
     Harness {
         registry,
@@ -461,5 +555,6 @@ pub(crate) fn harness() -> Harness {
         paths,
         headers,
         changes,
+        admission,
     }
 }

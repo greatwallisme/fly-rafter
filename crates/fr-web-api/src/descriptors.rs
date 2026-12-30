@@ -72,6 +72,7 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("workspace", "insertBefore"),
     ("workspace", "insertSessionBefore"),
     ("workspace", "archiveSession"),
+    ("workspace", "archiveAllSessions"),
     ("workspace", "unarchiveSession"),
     ("workspace", "pinSession"),
     ("workspace", "unpinSession"),
@@ -571,9 +572,12 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
     // contributes the `session` resource).
     let roster: Option<(&str, Vec<Param>, bool)> = match (namespace, method) {
         ("workspace", "follow") => Some(("stream", vec![], false)),
+        // The 0.4 workspaceFiles wire: the scope lookup rides
+        // `workspaceFileScopeId` (the session id) and every target rides a
+        // `WorkspaceLocation` (`{path, hostId?}` with an absolute path).
         ("workspaceFiles", "changes") => Some((
             "stream",
-            vec![any("workspaceFileScope", true), text("path", true)],
+            vec![text("workspaceFileScopeId", true), any("location", true)],
             true,
         )),
         ("workspace", "create") => Some(("unary", vec![text("path", true)], false)),
@@ -605,7 +609,18 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             ],
             false,
         )),
-        ("workspace", "archiveSession" | "unarchiveSession" | "pinSession" | "unpinSession")
+        // The 0.4 archive admission surface: `archiveSession` carries the
+        // optional `stopActivity` flag; `archiveAllSessions` names one
+        // Workspace.
+        ("workspace", "archiveSession") => Some((
+            "unary",
+            vec![text("sessionId", true), boolean("stopActivity", false)],
+            false,
+        )),
+        ("workspace", "archiveAllSessions") => {
+            Some(("unary", vec![text("workspaceId", true)], false))
+        }
+        ("workspace", "unarchiveSession" | "pinSession" | "unpinSession")
         | ("workspace" | "messageFeedback", "list") => {
             Some(("unary", vec![text("sessionId", true)], false))
         }
@@ -619,8 +634,8 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
         ("workspaceFiles", "read") => Some((
             "unary",
             vec![
-                any("workspaceFileScope", true),
-                text("path", true),
+                text("workspaceFileScopeId", true),
+                any("location", true),
                 any("range", false),
             ],
             true,
@@ -628,15 +643,15 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
         ("workspaceFiles", "readBytes") => Some((
             "unary",
             vec![
-                any("workspaceFileScope", true),
-                text("path", true),
+                text("workspaceFileScopeId", true),
+                any("location", true),
                 any("options", false),
             ],
             true,
         )),
         ("workspaceFiles", "stat" | "list") => Some((
             "unary",
-            vec![any("workspaceFileScope", true), text("path", true)],
+            vec![text("workspaceFileScopeId", true), any("location", true)],
             true,
         )),
         // The schedule rows read the dsh 0.4 Host-wide `@Remote` request

@@ -5,16 +5,18 @@ Web 工作域：工作区注册表（CRUD/排序/归档/pin + follow 重连快�
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）。
-- provide：`workspace`（20 方法 0-19，含 environments v3 的 get/setResources/unavailable）、`workspaceFiles`（3000+ band：describe/read/readBytes/stat/list）。
+- provide：`workspace`（21 方法 0-20，含 environments v3 的 get/setResources/unavailable 与 archiveAllSessions）、`workspaceFiles`（3000+ band：describe/read/readBytes/stat/list）。
 - inject：`fs`（path canon + 文件面）、`session-query`（附录行表面）、`session-persistence`（persisted-list 头读）、`storage-domain`（workspace 域 v3：global state + workspaces/environments 表）。
 - listen：`domain/changed`（1；advisory——增量帧由 registry 自身写入路径入队）、`session/created`（2；自动 attach 队列）。
 
 ## 关键文件
 
 - `src/domain.rs` — WorkspaceRecord/WorkspaceDomainState/PendingMutation（dsh spec.ts 1:1，camelCase wire 键）。
-- `src/registry.rs` — 注册表全操作：create（realpath canon+幂等+pendingMutation 两写）、rename/delete/insertBefore/insertSessionBefore、attach_session（dsh entity.attachSession 链）、archive/unarchive/pin/unpin（互斥 + dsh 文本逐字）、baseline、follow_poll（水位线游标增量队列）、start（恢复+校验+bootstrap 归组+头索引）。
+- `src/registry.rs` — 注册表全操作：create（realpath canon+幂等+pendingMutation 两写）、rename/delete/insertBefore/insertSessionBefore、attach_session（dsh entity.attachSession 链）、pin/unpin（互斥 + dsh 文本逐字）、baseline、follow_poll（水位线游标增量队列）、start（恢复+校验+bootstrap 归组+头索引）。
+- `src/registry/archive.rs` — archiveSession（stopActivity/activity waterfall）、archiveAllSessions、unarchiveSession（unarchiving 拒绝保留归档态）与结构化 `workspace/session-active`/`sessions-active` 错误编码。
+- `src/registry/environments.rs` — 环境读写/基线/帧发布。
 - `src/instant.rs` — ISO-8601 canonical instant（schedule 域同算法复制）。
-- `src/seams.rs` — PathResolver/WorkspaceStorage/SessionHeaders/ChangePublisher/Clock 五 trait。
+- `src/seams.rs` — PathResolver/WorkspaceStorage/SessionHeaders/ChangePublisher/Clock/ArchiveAdmission 六 trait。
 - `src/plugin_shell.rs` — dylib 壳：两阶段域 open+commit（行/全局形状校验 fail-closed）、四 wire seams、serve_workspace 双 band dispatch、teardown 关域（同进程再激活可重开）。
 
 ## 数据流与状态机
@@ -27,12 +29,12 @@ Web 工作域：工作区注册表（CRUD/排序/归档/pin + follow 重连快�
 
 - 未知方法 fail-loud；域行/全局状态形状违规 → 两阶段 open REFUSE → 激活拒绝 fail-closed。
 - pendingMutation 恢复臂：order 无该 id → 补 record 删除 + 清 marker；order 有该 id → fail-loud（不猜方向）。
-- archive 的 session-activity/stop provider 在 fr 为空集（dsh「无 provider 自由归档」逐字）；archiving 同写清 pin。
+- archive admission：`workspace/session-activity` 经 `MODE_WATERFALL` 派发（未触及链回显请求文档视为空活动）；`workspace/session-stop`/`session-archived`/`session-unarchiving` 经 `MODE_PARALLEL` 派发；无监听器时自由归档；stop/archived 派发失败只记 stderr，unarchiving 拒绝保留归档态；archiving 同写清 pin。provider 监听器（agent/jobs/subagent/schedule）由各 owner 插件挂接（Phase 10 后续切片）。
 - 候选过滤：canonical-cwd 索引失配的头不返回（视图过滤；接受性 mutation 落盘修剪）。
 - 注册表为 ShellState 每激活持有（非进程单例）；teardown `storage-domain CLOSE` 使同进程再激活可重开。
 
 ## 测试与合约
 
-- `cargo test -p fr-workspace`（28：域 5 + registry 22 + 壳 4；scripted seams 全双臂）。
-- 主合约：`task-req-fr-web-w4a-workspace.spec.md`（REQ-FR-WEB-WORKSPACE，22 场景 lifecycle passed q1.0）；0.4 环境 wire 合约：`task-req-fr-phase10-web-wire.spec.md`。
-- 适配器：`fr-web-api::roster`（workspace 十法 + `updateEnvironment`/`checkResources` + baseline 转发、workspaceFiles 四法、follow/changes stream、错误码映射）。
+- `cargo test -p fr-workspace`（48：域 5 + registry/archive/environments 39 + 壳 4；scripted seams 全双臂）。
+- 主合约：`task-req-fr-web-w4a-workspace.spec.md`（REQ-FR-WEB-WORKSPACE，22 场景 lifecycle passed q1.0）；0.4 合约：`task-req-fr-phase10-web-wire.spec.md`（environments wire）、`task-req-fr-phase10-archive-admission.spec.md`（archive admission/stop）。
+- 适配器：`fr-web-api::roster`（workspace 十法 + `updateEnvironment`/`checkResources`/`archiveAllSessions` + `stopActivity` + baseline 转发、workspaceFiles 五法（0.4 `WorkspaceLocation`）、follow/changes stream、错误码映射）。

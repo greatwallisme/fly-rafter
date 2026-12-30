@@ -395,6 +395,12 @@ pub mod workspace {
     /// Read which resources do not resolve to existing directories
     /// (`{resources}` → `{unavailable}`; the dsh `environments.unavailable`).
     pub const METHOD_ENVIRONMENT_UNAVAILABLE: u32 = 19;
+    /// Archive every unarchived Session one Workspace accounts.
+    ///
+    /// `{workspaceId}` → `{archivedSessionIds, newlyArchivedSessionIds}` or
+    /// `{workspace: null}` when the Workspace is unknown (the dsh 0.4
+    /// `archiveAllSessions`).
+    pub const METHOD_ARCHIVE_ALL_SESSIONS: u32 = 20;
 }
 
 /// The `'workspaceFiles'` service face (owner crate `fr-workspace`,

@@ -144,7 +144,7 @@ fn pin_and_archive_are_mutually_exclusive_with_dsh_texts() {
     t.registry.start().expect("starts");
     let pinned = t.registry.pin_session("s1").expect("pins");
     assert_eq!(pinned, vec!["s1".to_owned()]);
-    let archived = t.registry.archive_session("s1").expect("archives");
+    let archived = t.registry.archive_session("s1", false).expect("archives");
     assert_eq!(archived, vec!["s1".to_owned()]);
     let baseline = t.registry.baseline().expect("baseline");
     assert!(baseline.pinned_session_ids.is_empty(), "{baseline:?}");
@@ -159,10 +159,134 @@ fn pin_and_archive_are_mutually_exclusive_with_dsh_texts() {
 fn archive_refuses_an_unknown_session_verbatim() {
     let t = harness();
     t.registry.start().expect("starts");
-    let error = t.registry.archive_session("s9").expect_err("unknown");
+    let error = t
+        .registry
+        .archive_session("s9", false)
+        .expect_err("unknown");
     assert_eq!(
         error,
         "cannot archive session 's9': live sessions and session persistence hold no such session"
+    );
+}
+
+#[test]
+fn archive_activity_refuses_active_sessions_and_stop_activity_stops() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    let _ = t.registry.create("/tmp/ws-a").expect("ws");
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.registry.start().expect("starts");
+    t.admission
+        .set_activity("s1", vec![json!({ "kind": "turn" })]);
+    let error = t
+        .registry
+        .archive_session("s1", false)
+        .expect_err("active refuses");
+    let document: serde_json::Value = serde_json::from_str(&error).expect("structured error");
+    assert_eq!(document["code"], "workspace/session-active");
+    assert_eq!(
+        document["message"],
+        "cannot archive session 's1': the session is active (turn)"
+    );
+    assert_eq!(document["details"]["sessionId"], "s1");
+    assert_eq!(document["details"]["activity"][0]["kind"], "turn");
+    // Nothing was written and no stop/follow-up dispatch ran.
+    assert_eq!(
+        t.registry
+            .baseline()
+            .expect("baseline")
+            .archived_session_ids,
+        Vec::<String>::new()
+    );
+    assert_eq!(t.admission.calls(), vec!["activity:s1".to_owned()]);
+    // stopActivity writes first, then stops and admits follow-up work.
+    let archived = t
+        .registry
+        .archive_session("s1", true)
+        .expect("stops and archives");
+    assert_eq!(archived, vec!["s1".to_owned()]);
+    assert_eq!(
+        t.admission.calls(),
+        vec![
+            "activity:s1".to_owned(),
+            "stop:s1".to_owned(),
+            "archived:s1".to_owned()
+        ]
+    );
+    // An already-archived id resolves without asking or stopping again.
+    let again = t.registry.archive_session("s1", false).expect("idempotent");
+    assert_eq!(again, vec!["s1".to_owned()]);
+    assert_eq!(t.admission.calls().len(), 3);
+}
+
+#[test]
+fn unarchiving_refusal_retains_the_archived_state() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    let _ = t.registry.create("/tmp/ws-a").expect("ws");
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.registry.start().expect("starts");
+    t.registry.archive_session("s1", false).expect("archives");
+    *t.admission.unarchiving_error.lock().expect("error") = Some("still cleaning".to_owned());
+    let error = t.registry.unarchive_session("s1").expect_err("refuses");
+    assert_eq!(error, "still cleaning");
+    assert_eq!(
+        t.registry
+            .baseline()
+            .expect("baseline")
+            .archived_session_ids,
+        vec!["s1".to_owned()]
+    );
+    *t.admission.unarchiving_error.lock().expect("error") = None;
+    let archived = t.registry.unarchive_session("s1").expect("unarchives");
+    assert_eq!(archived, Vec::<String>::new());
+    assert!(
+        t.admission
+            .calls()
+            .iter()
+            .any(|call| call == "unarchiving:s1")
+    );
+}
+
+#[test]
+fn archive_all_sessions_refuses_active_and_archives_candidates() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    let (view, _) = t.registry.create("/tmp/ws-a").expect("ws");
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.headers.push("s2", Some("/tmp/ws-a"), 100);
+    t.registry.start().expect("starts");
+    t.admission
+        .set_activity("s2", vec![json!({ "kind": "job", "items": [] })]);
+    let error = t
+        .registry
+        .archive_all_sessions(&view.workspace_id)
+        .expect_err("active refuses");
+    let document: serde_json::Value = serde_json::from_str(&error).expect("structured error");
+    assert_eq!(document["code"], "workspace/sessions-active");
+    assert_eq!(document["details"]["workspaceId"], view.workspace_id);
+    assert_eq!(document["details"]["sessions"][0]["sessionId"], "s2");
+    assert_eq!(
+        t.registry
+            .baseline()
+            .expect("baseline")
+            .archived_session_ids,
+        Vec::<String>::new()
+    );
+    t.admission.set_activity("s2", Vec::new());
+    let newly = t
+        .registry
+        .archive_all_sessions(&view.workspace_id)
+        .expect("archives")
+        .expect("known workspace");
+    assert_eq!(newly.len(), 2);
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.archived_session_ids.len(), 2);
+    assert!(
+        t.registry
+            .archive_all_sessions("missing")
+            .expect("unknown")
+            .is_none()
     );
 }
 

@@ -264,6 +264,81 @@ fn the_registry_refusals_map_onto_their_codes() {
 }
 
 #[test]
+fn the_archive_admission_rpcs_forward_and_map_active_errors() {
+    // archiveSession forwards stopActivity.
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_ARCHIVE_SESSION,
+        json!({ "archivedSessionIds": ["s1"] }),
+    );
+    let result = workspace_dispatch(
+        &services,
+        "archiveSession",
+        &json!({ "sessionId": "s1", "stopActivity": true }),
+    )
+    .expect("owned");
+    assert_eq!(value_of(result)["archivedSessionIds"][0], "s1");
+    // The structured active refusal maps workspace/session-active with the
+    // activity details.
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_ARCHIVE_SESSION,
+        json!({ "error": {
+            "code": "workspace/session-active",
+            "message": "cannot archive session 's1': the session is active (turn)",
+            "details": { "sessionId": "s1", "activity": [{ "kind": "turn" }] },
+        } }),
+    );
+    let result = workspace_dispatch(&services, "archiveSession", &json!({ "sessionId": "s1" }))
+        .expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the active session answers the error: {result:?}");
+    };
+    assert_eq!(failure.error.code, "workspace/session-active");
+    assert_eq!(failure.error.details["sessionId"], "s1");
+    assert_eq!(failure.error.details["activity"][0]["kind"], "turn");
+    // archiveAllSessions maps the unknown workspace to workspace/not-found.
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_ARCHIVE_ALL_SESSIONS,
+        json!({ "workspace": null }),
+    );
+    let result = workspace_dispatch(
+        &services,
+        "archiveAllSessions",
+        &json!({ "workspaceId": "w9" }),
+    )
+    .expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the unknown workspace answers the error: {result:?}");
+    };
+    assert_eq!(failure.error.code, "workspace/not-found");
+    assert_eq!(failure.error.message, "Workspace \"w9\" not found");
+    // The structured sessions-active refusal maps through with its details.
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_ARCHIVE_ALL_SESSIONS,
+        json!({ "error": {
+            "code": "workspace/sessions-active",
+            "message": "cannot archive the sessions of workspace 'w1': 1 session(s) are active (s1)",
+            "details": { "workspaceId": "w1", "sessions": [{ "sessionId": "s1", "activity": [] }] },
+        } }),
+    );
+    let result = workspace_dispatch(
+        &services,
+        "archiveAllSessions",
+        &json!({ "workspaceId": "w1" }),
+    )
+    .expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the active workspace answers the error: {result:?}");
+    };
+    assert_eq!(failure.error.code, "workspace/sessions-active");
+    assert_eq!(failure.error.details["workspaceId"], "w1");
+    assert_eq!(failure.error.details["sessions"][0]["sessionId"], "s1");
+}
+
+#[test]
 fn the_workspace_environment_rpcs_forward_and_map_refusals() {
     // updateEnvironment forwards the environment identity + resources.
     let services = Scripted::default().with(
@@ -375,8 +450,8 @@ fn the_workspace_environment_rpcs_forward_and_map_refusals() {
 fn the_workspace_files_read_cuts_the_requested_line_window() {
     let services = Scripted::default().with_text("one\ntwo\nthree\nfour\nfive\n");
     let args = json!({
-        "workspaceFileScope": { "sessionId": "s1" },
-        "path": "/tmp/ws-a/notes.txt",
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "/tmp/ws-a/notes.txt" },
         "range": { "offset": 2, "limit": 3 },
     });
     let result = workspace_files_dispatch(&services, "read", &args).expect("owned");
@@ -393,8 +468,8 @@ fn the_workspace_files_read_cuts_the_requested_line_window() {
 fn the_workspace_files_read_refuses_nul_pages() {
     let services = Scripted::default().with_text("a\u{0}b");
     let args = json!({
-        "workspaceFileScope": { "sessionId": "s1" },
-        "path": "/tmp/ws-a/bin.dat",
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "/tmp/ws-a/bin.dat" },
     });
     let result = workspace_files_dispatch(&services, "read", &args).expect("owned");
     let RpcResult::Err(failure) = result else {
@@ -402,6 +477,87 @@ fn the_workspace_files_read_refuses_nul_pages() {
     };
     assert_eq!(failure.error.code, "workspace-file/not-text");
     assert_eq!(failure.error.details["path"], "/tmp/ws-a/bin.dat");
+}
+
+#[test]
+fn the_workspace_files_location_validates_absolute_paths_and_hosts() {
+    let services = Scripted::default().with_text("ok");
+    // A relative path is refused (the dsh 0.4 absolute-path rule).
+    let args = json!({
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "notes.md" },
+    });
+    let result = workspace_files_dispatch(&services, "read", &args).expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the relative path answers the error: {result:?}");
+    };
+    assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_BAD_REQUEST);
+    assert_eq!(failure.error.message, "path must be an absolute path");
+    // A remote host is not authorized (fr composes no remote fs provider).
+    let args = json!({
+        "workspaceFileScopeId": "s1",
+        "location": { "hostId": "dev-01", "path": "/tmp/ws-a/notes.md" },
+    });
+    let result = workspace_files_dispatch(&services, "stat", &args).expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the remote host answers the error: {result:?}");
+    };
+    assert_eq!(failure.error.code, "workspace-file/host-not-authorized");
+    assert_eq!(
+        failure.error.message,
+        "Execution host \"dev-01\" is not authorized for this Session"
+    );
+    assert_eq!(failure.error.details["host"], "dev-01");
+    // An empty hostId is the bad-request shape.
+    let args = json!({
+        "workspaceFileScopeId": "s1",
+        "location": { "hostId": "", "path": "/tmp/ws-a/notes.md" },
+    });
+    let result = workspace_files_dispatch(&services, "stat", &args).expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the empty host answers the error: {result:?}");
+    };
+    assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_BAD_REQUEST);
+    assert_eq!(
+        failure.error.message,
+        "hostId must be a non-empty string when provided"
+    );
+    // A missing scope id is the bad-request shape.
+    let args = json!({ "location": { "path": "/tmp/ws-a/notes.md" } });
+    let result = workspace_files_dispatch(&services, "stat", &args).expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the missing scope answers the error: {result:?}");
+    };
+    assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_BAD_REQUEST);
+    assert_eq!(
+        failure.error.message,
+        "workspaceFileScopeId must be a non-empty string"
+    );
+    // readBytes with an absolute baseFile targets that file.
+    let services = Scripted::default().with(
+        fs_wire::SERVICE_NAME,
+        fs_wire::METHOD_READ_BYTES,
+        json!({ "bytes": "YWJj" }),
+    );
+    let args = json!({
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "/tmp/ws-a/blob.bin" },
+        "options": { "baseFile": "/tmp/ws-a/base.bin" },
+    });
+    let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");
+    assert_eq!(value_of(result)["absolutePath"], "/tmp/ws-a/base.bin");
+    // ...and a relative baseFile is refused.
+    let services = Scripted::default();
+    let args = json!({
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "/tmp/ws-a/blob.bin" },
+        "options": { "baseFile": "base.bin" },
+    });
+    let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the relative baseFile answers the error: {result:?}");
+    };
+    assert_eq!(failure.error.message, "baseFile must be an absolute path");
 }
 
 #[test]
@@ -413,8 +569,8 @@ fn the_workspace_files_list_confines_and_truncates() {
         json!({ "contained": false }),
     );
     let args = json!({
-        "workspaceFileScope": { "sessionId": "s1" },
-        "path": "/tmp/outside",
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "/tmp/outside" },
     });
     let result = workspace_files_dispatch(&services, "list", &args).expect("owned");
     let RpcResult::Err(failure) = result else {
@@ -429,8 +585,8 @@ fn the_workspace_files_list_confines_and_truncates() {
         json!({ "contained": true }),
     );
     let args = json!({
-        "workspaceFileScope": { "sessionId": "s1" },
-        "path": "",
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "/" },
     });
     let result = workspace_files_dispatch(&services, "list", &args).expect("owned");
     let reply = value_of(result);
@@ -451,8 +607,8 @@ fn the_workspace_files_read_bytes_serves_window_and_full_file_arms() {
         json!({ "bytes": "YWJjZGU=" }),
     );
     let args = json!({
-        "workspaceFileScope": { "sessionId": "s1" },
-        "path": "/tmp/ws-a/blob.bin",
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "/tmp/ws-a/blob.bin" },
         "options": { "range": { "offset": 10, "length": 5 } },
     });
     let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");
@@ -467,8 +623,8 @@ fn the_workspace_files_read_bytes_serves_window_and_full_file_arms() {
         json!({ "bytes": "YWJjZGU=" }),
     );
     let args = json!({
-        "workspaceFileScope": { "sessionId": "s1" },
-        "path": "/tmp/ws-a/small.bin",
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "/tmp/ws-a/small.bin" },
     });
     let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");
     let reply = value_of(result);
@@ -486,8 +642,8 @@ fn the_changes_stream_refuses_with_watch_unsupported() {
         json!({ "contained": true }),
     );
     let args = json!({
-        "workspaceFileScope": { "sessionId": "s1" },
-        "path": "notes.md",
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "/tmp/ws-a/notes.md" },
     });
     let result =
         workspace_stream_dispatch(&services, "workspaceFiles/changes", &args).expect("owned");
@@ -495,7 +651,7 @@ fn the_changes_stream_refuses_with_watch_unsupported() {
         panic!("the watch refusal answers the error frame");
     };
     assert_eq!(error.code, "workspace-file/watch-unsupported");
-    assert_eq!(error.details["path"], "notes.md");
+    assert_eq!(error.details["path"], "/tmp/ws-a/notes.md");
 }
 
 #[test]
@@ -506,8 +662,8 @@ fn the_changes_stream_refuses_an_outside_directory_before_the_watch() {
         json!({ "contained": false }),
     );
     let args = json!({
-        "workspaceFileScope": { "sessionId": "s1" },
-        "path": "../outside",
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "/tmp/outside" },
     });
     let result =
         workspace_stream_dispatch(&services, "workspaceFiles/changes", &args).expect("owned");
@@ -585,11 +741,33 @@ fn the_descriptor_table_covers_the_w4a_roster_rows() {
     let check = find("workspace", "checkResources").expect("checkResources descriptor");
     assert_eq!(check["mode"], "unary");
     assert_eq!(check["parameters"][0]["wire"], "resources");
+    // The 0.4 archive admission rows.
+    let archive = find("workspace", "archiveSession").expect("archiveSession descriptor");
+    let archive_fields: Vec<&str> = archive["parameters"]
+        .as_array()
+        .expect("parameters")
+        .iter()
+        .filter_map(|parameter| parameter["wire"].as_str())
+        .collect();
+    assert_eq!(archive_fields, vec!["sessionId", "stopActivity"]);
+    let archive_all =
+        find("workspace", "archiveAllSessions").expect("archiveAllSessions descriptor");
+    assert_eq!(archive_all["parameters"][0]["wire"], "workspaceId");
     // The workspaceFiles rows are session-scoped (the scope lookup
-    // contributes the session resource).
+    // contributes the session resource) and carry the 0.4 wire shape.
     let read = find("workspaceFiles", "read").expect("read descriptor");
     assert_eq!(read["mode"], "unary");
     assert_eq!(read["resources"]["method"], 8);
+    let read_fields: Vec<&str> = read["parameters"]
+        .as_array()
+        .expect("parameters")
+        .iter()
+        .filter_map(|parameter| parameter["wire"].as_str())
+        .collect();
+    assert_eq!(
+        read_fields,
+        vec!["workspaceFileScopeId", "location", "range"]
+    );
     // The two stream rows carry mode "stream" + cancellation (the
     // adapter-poll tail; the W4-a ruling).
     let follow = find("workspace", "follow").expect("follow descriptor");
@@ -598,6 +776,13 @@ fn the_descriptor_table_covers_the_w4a_roster_rows() {
     let changes = find("workspaceFiles", "changes").expect("changes descriptor");
     assert_eq!(changes["mode"], "stream");
     assert_eq!(changes["resources"]["method"], 8);
+    let change_fields: Vec<&str> = changes["parameters"]
+        .as_array()
+        .expect("parameters")
+        .iter()
+        .filter_map(|parameter| parameter["wire"].as_str())
+        .collect();
+    assert_eq!(change_fields, vec!["workspaceFileScopeId", "location"]);
 }
 
 // ---- The schedule adapter pins ----
