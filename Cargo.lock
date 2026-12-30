@@ -2271,6 +2271,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-tool-session-control"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-wire",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "fr-tool-session-list"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-tool-workflow"
 version = "0.1.0"
 dependencies = [

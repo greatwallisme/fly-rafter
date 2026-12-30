@@ -96,6 +96,12 @@
         # counts as output. Stays within common model output limits.
         max-output-tokens: 4096
         timeout-ms: 60000
+    # Optional session_send_message tool (the dsh web-app `tool-session-control`
+    # row, disabled by default): it activates targets through the Session
+    # controller services and lets an Agent message any ordinary Session.
+    - id: tool-session-control
+      name: fr-tool-session-control
+      disabled: true
     # Whole-log turn/step counts and wall times for the chat stats strip (the
     # dsh `@deepseek-ai/dsh-session-stats` web-bundle row, 1:1): the plugin
     # registers the `sessionStats` projection unit; the Activity pill reads it.

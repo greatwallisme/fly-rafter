@@ -1519,6 +1519,9 @@ impl BuiltinTools {
             METHOD_TODO_REMINDER_FOLD => {
                 json!({ "state": crate::todo_reminder::fold_request(&request) })
             }
+            method if crate::session_list_metadata::handles(method) => {
+                crate::session_list_metadata::serve(method, &request)?
+            }
             METHOD_SUBAGENT_WAIT => {
                 return crate::subagent_wait::serve(self.schedule_link.as_ref(), &request);
             }

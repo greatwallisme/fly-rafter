@@ -869,8 +869,8 @@ fn register_projection_registers_foldless_units() {
     };
     assert_eq!(
         recorded.len(),
-        6,
-        "five foldless registers plus todoReminder"
+        7,
+        "five foldless plus todoReminder and sessionListMetadata"
     );
     for (index, (key, version, view)) in [
         (

@@ -72,6 +72,7 @@ pub mod search_core;
 pub mod search_tools;
 pub mod search_views;
 pub mod service;
+pub mod session_list_metadata;
 pub mod session_query;
 pub mod session_query_time;
 pub mod session_query_tools;
@@ -103,5 +104,7 @@ pub mod web_search_perplexity;
 pub mod web_tools;
 pub mod wsd_tools;
 
+#[cfg(test)]
+mod session_list_metadata_tests;
 #[cfg(test)]
 mod subagent_wait_tests;

@@ -155,7 +155,7 @@
     "crates/fr-tools-builtin/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2388,
+      "lines": 2391,
       "reason": "dsh 0.4 deviation fixes: sidechat host (fr-web-api plugin_shell/aux_rpc rows, fr-tools-builtin service/tools sidechat policy section + sideConversations projection seam); no unrelated growth"
     },
     "crates/fr-tools-builtin/src/session_query.rs": {
@@ -515,6 +515,15 @@
       "sample": [
         "oversized file grew crates/fr-web-api/src/plugin_shell.rs: 2315 > baseline 2313",
         "oversized file grew crates/fr-web-api/src/session.rs: 2465 > baseline 2463"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 2,
+      "reason": "dsh 0.4 sessionListMetadata projection registration: fr-tools-builtin service dispatch arm and the registration test assertion",
+      "sample": [
+        "oversized file grew crates/fr-tools-builtin/src/plugin_shell/tests.rs: 2757 > baseline 2750",
+        "oversized file grew crates/fr-tools-builtin/src/service.rs: 2391 > baseline 2388"
       ],
       "scope": "size"
     }

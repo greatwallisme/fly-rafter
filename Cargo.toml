@@ -94,6 +94,8 @@ members = [
     "crates/fr-fs-ssh",
     "crates/fr-subprocess-ssh",
     "crates/fr-sandbox-ssh",
+    "crates/fr-tool-session-list",
+    "crates/fr-tool-session-control",
 ]
 
 [workspace.package]
@@ -233,6 +235,8 @@ fr-webhook-github = { path = "crates/fr-webhook-github" }
 fr-workflow = { path = "crates/fr-workflow" }
 fr-workflow-ptc = { path = "crates/fr-workflow-ptc" }
 fr-tool-workflow = { path = "crates/fr-tool-workflow" }
+fr-tool-session-list = { path = "crates/fr-tool-session-list" }
+fr-tool-session-control = { path = "crates/fr-tool-session-control" }
 fr-ssh = { path = "crates/fr-ssh" }
 fr-ssh-helper-runtime = { path = "crates/fr-ssh-helper-runtime" }
 fr-fs-ssh = { path = "crates/fr-fs-ssh" }

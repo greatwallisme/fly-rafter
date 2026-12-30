@@ -43,6 +43,8 @@ pub use session_query_registrations::{
 };
 mod tool_registrations;
 use tool_registrations::register_tools;
+mod projections;
+use projections::register_projection;
 
 pub use tool_registrations::{
     apply_patch_registration, ask_user_question_registration, cordis_inspect_registration,
@@ -70,9 +72,8 @@ pub use activation::{
 };
 use activation::{
     RegistrationRow, build_web_runtime, declare_change_event, read_default_mode,
-    register_finalize_listeners, register_plan_policy_section, register_projection,
-    register_sections, register_sidechat_policy_section, register_spill_listeners, step,
-    watch_release_targets,
+    register_finalize_listeners, register_plan_policy_section, register_sections,
+    register_sidechat_policy_section, register_spill_listeners, step, watch_release_targets,
 };
 
 #[cfg(test)]

@@ -1,0 +1,23 @@
+[package]
+name = "fr-tool-session-list"
+description = "Fly Rafter session-list tool plugin: the dsh tool-session-list parity (list_workspace and list_session read-only metadata tools)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+fr-host-link.workspace = true
+dougong-abi.workspace = true
+fr-wire.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
