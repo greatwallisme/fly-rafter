@@ -66,6 +66,8 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("workspace", "create"),
     ("workspace", "initializeDefault"),
     ("workspace", "rename"),
+    ("workspace", "updateEnvironment"),
+    ("workspace", "checkResources"),
     ("workspace", "delete"),
     ("workspace", "insertBefore"),
     ("workspace", "insertSessionBefore"),
@@ -580,6 +582,14 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             vec![text("workspaceId", true), text("title", true)],
             false,
         )),
+        // The 0.4 environment RPCs: the dsh `EnvironmentUpdateRequest` /
+        // `EnvironmentResourcesCheckRequest` both carry a `resources` list.
+        ("workspace", "updateEnvironment") => Some((
+            "unary",
+            vec![text("environmentId", true), any("resources", true)],
+            false,
+        )),
+        ("workspace", "checkResources") => Some(("unary", vec![any("resources", true)], false)),
         ("workspace", "delete") => Some(("unary", vec![text("workspaceId", true)], false)),
         ("workspace", "insertBefore") => Some((
             "unary",

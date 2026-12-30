@@ -263,6 +263,112 @@ fn the_registry_refusals_map_onto_their_codes() {
     assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_BAD_REQUEST);
 }
 
+#[test]
+fn the_workspace_environment_rpcs_forward_and_map_refusals() {
+    // updateEnvironment forwards the environment identity + resources.
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_ENVIRONMENT_SET_RESOURCES,
+        json!({
+            "environment": {
+                "environmentId": "env-1",
+                "resources": [{ "kind": "dir", "path": "/tmp/ws-a" }],
+                "createdAt": "t",
+                "updatedAt": "t",
+            },
+        }),
+    );
+    let result = workspace_dispatch(
+        &services,
+        "updateEnvironment",
+        &json!({
+            "environmentId": "env-1",
+            "resources": [{ "kind": "dir", "path": "/tmp/ws-a" }],
+        }),
+    )
+    .expect("owned");
+    assert_eq!(value_of(result)["environment"]["environmentId"], "env-1");
+    assert_eq!(
+        services.calls_of(
+            workspace_wire::SERVICE_NAME,
+            workspace_wire::METHOD_ENVIRONMENT_SET_RESOURCES
+        ),
+        1
+    );
+    // An unknown environment answers workspace/environment-not-found with the
+    // dsh message + details.
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_ENVIRONMENT_SET_RESOURCES,
+        json!({ "error": "no environment has the id 'env-x'" }),
+    );
+    let result = workspace_dispatch(
+        &services,
+        "updateEnvironment",
+        &json!({
+            "environmentId": "env-x",
+            "resources": [{ "kind": "dir", "path": "/tmp/ws-a" }],
+        }),
+    )
+    .expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the unknown environment answers the error: {result:?}");
+    };
+    assert_eq!(failure.error.code, "workspace/environment-not-found");
+    assert_eq!(failure.error.message, "environment \"env-x\" not found");
+    assert_eq!(failure.error.details["environmentId"], "env-x");
+    // A refused resource list answers workspace/environment-resources-invalid
+    // carrying the requested resources.
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_ENVIRONMENT_SET_RESOURCES,
+        json!({ "error": "environment directory '/tmp/ws-a' is listed twice" }),
+    );
+    let resources = json!([
+        { "kind": "dir", "path": "/tmp/ws-a" },
+        { "kind": "dir", "path": "/tmp/ws-a" },
+    ]);
+    let result = workspace_dispatch(
+        &services,
+        "updateEnvironment",
+        &json!({ "environmentId": "env-1", "resources": resources }),
+    )
+    .expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the invalid resources answer the error: {result:?}");
+    };
+    assert_eq!(
+        failure.error.code,
+        "workspace/environment-resources-invalid"
+    );
+    assert_eq!(failure.error.details["resources"], resources);
+    // checkResources forwards the list and answers the unavailable subset.
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_ENVIRONMENT_UNAVAILABLE,
+        json!({ "unavailable": [{ "kind": "dir", "path": "/tmp/missing" }] }),
+    );
+    let result = workspace_dispatch(
+        &services,
+        "checkResources",
+        &json!({
+            "resources": [
+                { "kind": "dir", "path": "/tmp/ws-a" },
+                { "kind": "dir", "path": "/tmp/missing" },
+            ],
+        }),
+    )
+    .expect("owned");
+    assert_eq!(value_of(result)["unavailable"][0]["path"], "/tmp/missing");
+    assert_eq!(
+        services.calls_of(
+            workspace_wire::SERVICE_NAME,
+            workspace_wire::METHOD_ENVIRONMENT_UNAVAILABLE
+        ),
+        1
+    );
+}
+
 // ---- Rule: workspace-files ----
 
 #[test]
@@ -466,6 +572,19 @@ fn the_descriptor_table_covers_the_w4a_roster_rows() {
     let create = find("workspace", "create").expect("create descriptor");
     assert_eq!(create["mode"], "unary");
     assert!(create.get("resources").is_none(), "workspace is global");
+    // The 0.4 environment rows carry their request fields.
+    let update = find("workspace", "updateEnvironment").expect("updateEnvironment descriptor");
+    assert_eq!(update["mode"], "unary");
+    let update_fields: Vec<&str> = update["parameters"]
+        .as_array()
+        .expect("parameters")
+        .iter()
+        .filter_map(|parameter| parameter["wire"].as_str())
+        .collect();
+    assert_eq!(update_fields, vec!["environmentId", "resources"]);
+    let check = find("workspace", "checkResources").expect("checkResources descriptor");
+    assert_eq!(check["mode"], "unary");
+    assert_eq!(check["parameters"][0]["wire"], "resources");
     // The workspaceFiles rows are session-scoped (the scope lookup
     // contributes the session resource).
     let read = find("workspaceFiles", "read").expect("read descriptor");

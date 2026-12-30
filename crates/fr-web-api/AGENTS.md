@@ -45,3 +45,6 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 
 ## 0.4 对齐（Phase 9 切片 2）
 - `session/attachment` 端点接受 `{sessionId, attachment: ImageAttachmentRef}`（完整引用），不读 Session 日志、不检查 membership/Session 存在；旧 `{sessionId, attachmentId}` 形状与不完整引用以 `gateway/bad-request` 拒绝；附件错误映射为 `session/attachment-invalid`（message/reason）。
+
+## 0.4 对齐（Phase 10 切片 1）
+- `workspace/updateEnvironment` 转发 `environments.setResources`（未知环境 → `workspace/environment-not-found`，消息 `environment "<id>" not found`；资源校验失败 → `workspace/environment-resources-invalid`，details 带请求 `resources`）；`workspace/checkResources` 转发 `environments.unavailable` 回 `{unavailable}`；`workspace/baseline` 与 follow 帧透传 `environments`/`environment`/`environmentRemoved`。

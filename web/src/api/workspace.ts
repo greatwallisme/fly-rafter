@@ -13,6 +13,7 @@ import type { RpcCaller } from '../transport/rpc.ts'
 /** One workspace projection (the dsh `WorkspaceView` shape). */
 export interface WorkspaceView {
   readonly workspaceId: string
+  readonly defaultEnvironmentId: string
   readonly path: string
   readonly title: string
   readonly sessionIds: readonly string[]
@@ -20,9 +21,25 @@ export interface WorkspaceView {
   readonly updatedAt: string
 }
 
+/** One environment resource (the dsh `DirectoryResource`: a directory is the
+ * only kind). */
+export interface EnvironmentResource {
+  readonly kind: 'dir'
+  readonly path: string
+}
+
+/** One saved environment (the dsh `EnvironmentView`). */
+export interface EnvironmentView {
+  readonly environmentId: string
+  readonly resources: readonly EnvironmentResource[]
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
 /** The complete reconnect baseline (the dsh `WorkspaceBaseline`). */
 export interface WorkspaceBaseline {
   readonly items: readonly WorkspaceView[]
+  readonly environments: readonly EnvironmentView[]
   readonly archivedSessionIds: readonly string[]
   readonly pinnedSessionIds: readonly string[]
 }
@@ -35,6 +52,8 @@ export type WorkspaceFollowIncrement =
   | { readonly type: 'order'; readonly workspaceIds: readonly string[] }
   | { readonly type: 'archived'; readonly archivedSessionIds: readonly string[] }
   | { readonly type: 'pinned'; readonly pinnedSessionIds: readonly string[] }
+  | { readonly type: 'environment'; readonly environment: EnvironmentView }
+  | { readonly type: 'environmentRemoved'; readonly environmentId: string }
 
 /** One directory child (the dsh `WorkspaceDirectoryEntry`). */
 export interface WorkspaceDirectoryEntry {
@@ -123,6 +142,30 @@ export async function workspaceDelete(
   workspaceId: string,
 ): Promise<{ deleted: boolean }> {
   return await call(rpc, 'workspace/delete', { workspaceId }) as { deleted: boolean }
+}
+
+/** Replaces one saved environment's resource list (the dsh 0.4
+ * `workspace.updateEnvironment`). */
+export async function workspaceUpdateEnvironment(
+  rpc: RpcCaller,
+  environmentId: string,
+  resources: readonly EnvironmentResource[],
+): Promise<{ environment: EnvironmentView }> {
+  return await call(rpc, 'workspace/updateEnvironment', {
+    environmentId,
+    resources,
+  }) as { environment: EnvironmentView }
+}
+
+/** Reports which resources are unavailable on this Host now (the dsh 0.4
+ * `workspace.checkResources`). */
+export async function workspaceCheckResources(
+  rpc: RpcCaller,
+  resources: readonly EnvironmentResource[],
+): Promise<{ unavailable: readonly EnvironmentResource[] }> {
+  return await call(rpc, 'workspace/checkResources', { resources }) as {
+    unavailable: readonly EnvironmentResource[]
+  }
 }
 
 /** Reads the complete workspace baseline (the follow opening frame twin). */

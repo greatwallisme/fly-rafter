@@ -684,9 +684,13 @@ fn the_follow_poll_drains_by_watermark_cursor() {
     let t = harness();
     t.paths.directory("/tmp/one");
     t.registry.create("/tmp/one").expect("ws");
-    // Drain from cursor 0: the create produced upsert + order frames.
+    // Drain from cursor 0: the create produced the environment introduction,
+    // the upsert, and the order frame (the dsh follow order).
     let (frames, cursor) = t.registry.follow_poll(0).expect("drains");
-    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert_eq!(frames.len(), 3, "{frames:?}");
+    assert_eq!(frames[0]["type"], "environment");
+    assert_eq!(frames[1]["type"], "upsert");
+    assert_eq!(frames[2]["type"], "order");
     assert!(cursor > 0);
     // A later poll from the same cursor returns nothing (already drained).
     let (empty, same) = t.registry.follow_poll(0).expect("drains again");
@@ -882,6 +886,66 @@ fn environments_v3_create_set_resources_and_resolve_by_session() {
         .expect("workspace");
     assert_eq!(resolved.workspace_id, view.workspace_id);
     assert_eq!(resolved.default_environment_id, view.default_environment_id);
+}
+
+#[test]
+fn environment_changes_publish_frames_and_the_baseline_carries_environments() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.paths.directory("/tmp/extra");
+    let (view, _) = t.registry.create("/tmp/ws-a").expect("creates");
+    // The create publishes the default environment frame before the first
+    // upsert (the dsh follow introduction order).
+    let frames = t.changes.payloads.lock().expect("frames").clone();
+    assert_eq!(frames[0]["type"], "environment", "{frames:?}");
+    assert_eq!(
+        frames[0]["environment"]["environmentId"],
+        json!(view.default_environment_id)
+    );
+    assert_eq!(frames[1]["type"], "upsert", "{frames:?}");
+    let before = t.changes.payloads.lock().expect("frames").len();
+    t.registry
+        .environment_set_resources(
+            &view.default_environment_id,
+            vec![
+                crate::domain::EnvironmentResource::directory("/tmp/ws-a"),
+                crate::domain::EnvironmentResource::directory("/tmp/extra"),
+            ],
+        )
+        .expect("set resources");
+    // The environment put publishes the environment increment, then one
+    // upsert for the Workspace naming it.
+    let frames = t.changes.payloads.lock().expect("frames")[before..].to_vec();
+    assert_eq!(frames[0]["type"], "environment", "{frames:?}");
+    assert_eq!(
+        frames[0]["environment"]["resources"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(frames[1]["type"], "upsert", "{frames:?}");
+    assert_eq!(
+        frames[1]["workspace"]["defaultEnvironmentId"],
+        json!(view.default_environment_id)
+    );
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.environments.len(), 1);
+    assert_eq!(
+        baseline.environments[0].environment_id,
+        view.default_environment_id
+    );
+    assert_eq!(baseline.environments[0].resources.len(), 2);
+    // Deleting the Workspace publishes its environment removal (the id alone).
+    let before = t.changes.payloads.lock().expect("frames").len();
+    assert!(t.registry.delete(&view.workspace_id).expect("deletes"));
+    let frames = t.changes.payloads.lock().expect("frames")[before..].to_vec();
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame["type"] == "environmentRemoved"
+                && frame["environmentId"] == json!(view.default_environment_id)),
+        "{frames:?}"
+    );
 }
 
 #[test]

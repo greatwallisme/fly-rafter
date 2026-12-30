@@ -254,7 +254,7 @@
     "crates/fr-workspace/src/registry.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1537,
+      "lines": 1517,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr/tests/web_components_contract.rs": {

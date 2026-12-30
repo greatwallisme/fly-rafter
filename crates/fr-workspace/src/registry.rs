@@ -104,6 +104,8 @@ pub struct WorkspaceView {
 pub struct WorkspaceBaseline {
     /// All active workspaces in registry order.
     pub items: Vec<WorkspaceView>,
+    /// The default environment of each workspace in `items`, in the same order (the dsh `WorkspaceBaseline.environments`).
+    pub environments: Vec<EnvironmentView>,
     /// The registry-global archive set (archive order).
     pub archived_session_ids: Vec<String>,
     /// The registry-global pin set (most recently pinned first).
@@ -250,10 +252,9 @@ impl WorkspaceRegistry {
         state.initialized = true;
         state.workspace_ids.insert(0, id.clone());
         self.storage.global_set(&state)?;
-        // The create write fans into the row frame plus the order
-        // change (the dsh fold: a new id upserts, then the order table
-        // put publishes the order delta).
-        self.publish_row_upsert(&id, &record);
+        // The create write fans into the environment frame, the row frame,
+        // then the order change (the dsh fold).
+        self.publish_new_workspace(&id, &record);
         self.publish_order_frame(&state.workspace_ids);
         Ok((self.record_view(&id, record)?, true))
     }
@@ -333,7 +334,7 @@ impl WorkspaceRegistry {
         state.default_workspace_id = Some(id.clone());
         state.workspace_ids.insert(0, id.clone());
         self.storage.global_set(&state)?;
-        self.publish_row_upsert(&id, &record);
+        self.publish_new_workspace(&id, &record);
         self.publish_order_frame(&state.workspace_ids);
         Ok(Some(self.record_view(&id, record)?))
     }
@@ -401,10 +402,12 @@ impl WorkspaceRegistry {
         self.storage
             .delete_environment(&record.default_environment_id)?;
         self.storage.global_set(&next_state)?;
-        self.publish_remove_frame(workspace_id);
-        if next_state.workspace_ids != state.workspace_ids {
-            self.publish_order_frame(&next_state.workspace_ids);
-        }
+        self.publish_delete_frames(
+            workspace_id,
+            &record.default_environment_id,
+            &state.workspace_ids,
+            &next_state.workspace_ids,
+        );
         Ok(true)
     }
 
@@ -589,7 +592,7 @@ impl WorkspaceRegistry {
             updated_at: now,
         };
         self.storage.put_record(&id, &record.to_value())?;
-        self.publish_row_upsert(&id, &record);
+        self.publish_new_workspace(&id, &record);
         let mut state = self.state()?;
         state.workspace_ids.insert(0, id);
         self.storage.global_set(&state)?;
@@ -763,29 +766,6 @@ impl WorkspaceRegistry {
         self.storage.global_set(&state)?;
         self.publish_pinned_frame(&state.pinned_session_ids);
         Ok(state.pinned_session_ids)
-    }
-
-    /// The complete synchronous projection (the dsh `feed.baseline`).
-    ///
-    /// # Errors
-    ///
-    /// A storage refusal, or an order referencing a missing row.
-    pub fn baseline(&self) -> Result<WorkspaceBaseline, RegistryError> {
-        let state = self.state()?;
-        let mut items = Vec::with_capacity(state.workspace_ids.len());
-        for id in &state.workspace_ids {
-            let Some(record) = self.record_of(id)? else {
-                return Err(format!(
-                    "workspace registry order references missing workspace '{id}'"
-                ));
-            };
-            items.push(self.record_view(id, record)?);
-        }
-        Ok(WorkspaceBaseline {
-            items,
-            archived_session_ids: state.archived_session_ids,
-            pinned_session_ids: state.pinned_session_ids,
-        })
     }
 
     /// The follow queue's current watermark WITHOUT draining (a new
@@ -1089,7 +1069,7 @@ impl WorkspaceRegistry {
                 updated_at: created_at,
             };
             self.storage.put_record(&id, &record.to_value())?;
-            self.publish_row_upsert(&id, &record);
+            self.publish_new_workspace(&id, &record);
             by_path.insert(path, id);
             created = true;
         }
@@ -1435,7 +1415,7 @@ impl WorkspaceRegistry {
             }
             self.storage.put_record(&id, &record.to_value())?;
             workspace_ids.push(id.clone());
-            self.publish_row_upsert(&id, &record);
+            self.publish_new_workspace(&id, &record);
         }
         state.initialized = true;
         let order_changed = state.workspace_ids != workspace_ids;

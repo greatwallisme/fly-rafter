@@ -7,7 +7,7 @@ use crate::domain::{
     EnvironmentRecord, EnvironmentResource, StoredWorkspaceRecord, WorkspaceRecord,
 };
 use crate::instant::canonical_instant;
-use crate::registry::{RegistryError, WorkspaceRegistry, WorkspaceView};
+use crate::registry::{RegistryError, WorkspaceBaseline, WorkspaceRegistry, WorkspaceView};
 use serde_json::json;
 
 /// One saved environment projection (the dsh `EnvironmentView`).
@@ -21,6 +21,23 @@ pub struct EnvironmentView {
     pub created_at: String,
     /// ISO-8601 last-mutation instant.
     pub updated_at: String,
+}
+
+impl EnvironmentView {
+    /// The wire document (the dsh `EnvironmentView` keys).
+    #[must_use]
+    pub fn to_value(&self) -> serde_json::Value {
+        json!({
+            "environmentId": self.environment_id,
+            "resources": self
+                .resources
+                .iter()
+                .map(EnvironmentResource::to_value)
+                .collect::<Vec<_>>(),
+            "createdAt": self.created_at,
+            "updatedAt": self.updated_at,
+        })
+    }
 }
 
 impl WorkspaceRegistry {
@@ -158,12 +175,26 @@ impl WorkspaceRegistry {
             updated_at: canonical_instant(self.clock.now_ms()),
         };
         self.storage.put_environment(id, &next.to_value())?;
-        Ok(EnvironmentView {
+        let view = EnvironmentView {
             environment_id: id.to_owned(),
             resources: next.resources,
             created_at: next.created_at,
             updated_at: next.updated_at,
-        })
+        };
+        // The dsh feed fold: an environment put publishes the `environment`
+        // increment, then one `upsert` for every Workspace naming it (a
+        // changed environment can move that Workspace's main directory and
+        // its view `updatedAt`).
+        self.publish_environment_frame(&view);
+        for (workspace_id, value) in self.storage.table_entries()? {
+            let Ok(record) = self.decode_record(&value) else {
+                continue;
+            };
+            if record.default_environment_id == id {
+                self.publish_row_upsert(&workspace_id, &record);
+            }
+        }
+        Ok(view)
     }
 
     /// Reads which resources do not resolve to existing directories (the
@@ -281,6 +312,94 @@ impl WorkspaceRegistry {
             created_at: record.created_at,
             updated_at,
         })
+    }
+
+    /// The complete synchronous projection (the dsh `feed.baseline`):
+    /// every active workspace plus its default environment in the same
+    /// order (the dsh `WorkspaceBaseline.environments`).
+    ///
+    /// # Errors
+    ///
+    /// A storage refusal, an order referencing a missing row, or a
+    /// workspace whose default environment is missing.
+    pub fn baseline(&self) -> Result<WorkspaceBaseline, RegistryError> {
+        let state = self.state()?;
+        let mut items = Vec::with_capacity(state.workspace_ids.len());
+        for id in &state.workspace_ids {
+            let Some(record) = self.record_of(id)? else {
+                return Err(format!(
+                    "workspace registry order references missing workspace '{id}'"
+                ));
+            };
+            items.push(self.record_view(id, record)?);
+        }
+        let mut environments = Vec::with_capacity(items.len());
+        for item in &items {
+            let environment = self.environment_get(&item.default_environment_id)?.ok_or_else(
+                || {
+                    format!(
+                        "workspace domain is inconsistent: default environment '{}' of workspace '{}' is missing",
+                        item.default_environment_id, item.workspace_id
+                    )
+                },
+            )?;
+            environments.push(environment);
+        }
+        Ok(WorkspaceBaseline {
+            items,
+            environments,
+            archived_session_ids: state.archived_session_ids,
+            pinned_session_ids: state.pinned_session_ids,
+        })
+    }
+
+    /// Publishes one environment upsert frame (the dsh feed
+    /// `environment` increment).
+    pub(super) fn publish_environment_frame(&self, view: &EnvironmentView) {
+        self.publish_frame(&json!({
+            "type": "environment",
+            "environment": view.to_value(),
+        }));
+    }
+
+    /// Publishes one environment removal frame (the dsh feed
+    /// `environmentRemoved` increment: the id alone).
+    pub(super) fn publish_environment_removed_frame(&self, id: &str) {
+        self.publish_frame(&json!({ "type": "environmentRemoved", "environmentId": id }));
+    }
+
+    /// Publishes the delete write's frames: the removed Workspace, its
+    /// default environment's removal, and the order change when the
+    /// registry order moved.
+    pub(super) fn publish_delete_frames(
+        &self,
+        workspace_id: &str,
+        environment_id: &str,
+        previous_order: &[String],
+        next_order: &[String],
+    ) {
+        self.publish_remove_frame(workspace_id);
+        self.publish_environment_removed_frame(environment_id);
+        if next_order != previous_order {
+            self.publish_order_frame(next_order);
+        }
+    }
+
+    /// Publishes a newly created workspace: its default environment
+    /// frame precedes the first `upsert` (the dsh follow introduction
+    /// order — a Workspace this generation delivers for the first time
+    /// is introduced by its environment).
+    pub(super) fn publish_new_workspace(&self, id: &str, record: &WorkspaceRecord) {
+        if let Ok(environment) = self.environment_record(&record.default_environment_id) {
+            let view = EnvironmentView {
+                environment_id: record.default_environment_id.clone(),
+                resources: environment.resources,
+                created_at: environment.created_at,
+                updated_at: environment.updated_at,
+            };
+            self.publish_environment_frame(&view);
+        }
+        self.publish_row_upsert(id, record);
     }
 
     /// Publishes one record upsert frame (the dsh changedWorkspaceView

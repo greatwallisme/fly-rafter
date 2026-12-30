@@ -5,9 +5,9 @@ Web 工作域：工作区注册表（CRUD/排序/归档/pin + follow 重连快�
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）。
-- provide：`workspace`（13 方法 0-12）、`workspaceFiles`（3000+ band：describe/read/readBytes/stat/list）。
-- inject：`fs`（path canon + 文件面）、`session-query`（附录行表面）、`session-persistence`（persisted-list 头读）、`storage-domain`（workspace 域 v2：global state + workspaces 表）。
-- listen：`domain/changed`（1；advisory——增量帧由 registry 自身写入路径入队）。
+- provide：`workspace`（20 方法 0-19，含 environments v3 的 get/setResources/unavailable）、`workspaceFiles`（3000+ band：describe/read/readBytes/stat/list）。
+- inject：`fs`（path canon + 文件面）、`session-query`（附录行表面）、`session-persistence`（persisted-list 头读）、`storage-domain`（workspace 域 v3：global state + workspaces/environments 表）。
+- listen：`domain/changed`（1；advisory——增量帧由 registry 自身写入路径入队）、`session/created`（2；自动 attach 队列）。
 
 ## 关键文件
 
@@ -20,8 +20,8 @@ Web 工作域：工作区注册表（CRUD/排序/归档/pin + follow 重连快�
 ## 数据流与状态机
 
 - 激活序：两阶段域 open → registry.start（pendingMutation 恢复 → 状态校验 → 冷启动 bootstrap[按头 cwd canonical 分组、组内 newestAt 降序+id tiebreak、每组建行] → 重建 canonical-cwd 头索引）。
-- 写路径：Mutex 串行链（dsh enqueueOperation）；record 写经 mutate_record（updatedAt 戳 + 候选修剪 + upsert 帧；无变化不写不发帧）；全局写 fan 出 order/archived/pinned 帧。
-- follow：水位线递增队列；adapter-poll 尾型（webApi#stream-poll 16ms tick → METHOD_FOLLOW_POLL drain）。
+- 写路径：Mutex 串行链（dsh enqueueOperation）；record 写经 mutate_record（updatedAt 戳 + 候选修剪 + upsert 帧；无变化不写不发帧）；全局写 fan 出 order/archived/pinned 帧；environment 写发 `environment` 帧 + 归属 workspace 的 `upsert`；新建 workspace 先发默认环境 `environment` 帧再发 `upsert`；删除 workspace 发 `remove` + `environmentRemoved` + `order`。
+- follow：水位线递增队列；adapter-poll 尾型（webApi#stream-poll 16ms tick → METHOD_FOLLOW_POLL drain）；`baseline` 回包含 `items`/`environments`（与 items 同序）/`archivedSessionIds`/`pinnedSessionIds`。
 
 ## 失败路径与不变量
 
@@ -34,5 +34,5 @@ Web 工作域：工作区注册表（CRUD/排序/归档/pin + follow 重连快�
 ## 测试与合约
 
 - `cargo test -p fr-workspace`（28：域 5 + registry 22 + 壳 4；scripted seams 全双臂）。
-- 主合约：`task-req-fr-web-w4a-workspace.spec.md`（REQ-FR-WEB-WORKSPACE，22 场景 lifecycle passed q1.0）。
-- 适配器：`fr-web-api::roster`（workspace 十法+baseline 转发、workspaceFiles 四法、follow/changes stream、错误码映射）。
+- 主合约：`task-req-fr-web-w4a-workspace.spec.md`（REQ-FR-WEB-WORKSPACE，22 场景 lifecycle passed q1.0）；0.4 环境 wire 合约：`task-req-fr-phase10-web-wire.spec.md`。
+- 适配器：`fr-web-api::roster`（workspace 十法 + `updateEnvironment`/`checkResources` + baseline 转发、workspaceFiles 四法、follow/changes stream、错误码映射）。

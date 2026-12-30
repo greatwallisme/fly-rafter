@@ -684,6 +684,11 @@ pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Resul
                     .iter()
                     .map(workspace_view_value)
                     .collect::<Vec<_>>(),
+                "environments": baseline
+                    .environments
+                    .iter()
+                    .map(crate::registry::EnvironmentView::to_value)
+                    .collect::<Vec<_>>(),
                 "archivedSessionIds": baseline.archived_session_ids,
                 "pinnedSessionIds": baseline.pinned_session_ids,
             })

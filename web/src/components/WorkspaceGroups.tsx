@@ -71,6 +71,23 @@ function applyWorkspaceIncrement(
       return { ...current, archivedSessionIds: increment.archivedSessionIds }
     case 'pinned':
       return { ...current, pinnedSessionIds: increment.pinnedSessionIds }
+    case 'environment': {
+      const exists = current.environments.some(
+        environment => environment.environmentId === increment.environment.environmentId,
+      )
+      const environments = exists
+        ? current.environments.map(environment =>
+            environment.environmentId === increment.environment.environmentId ? increment.environment : environment)
+        : [...current.environments, increment.environment]
+      return { ...current, environments }
+    }
+    case 'environmentRemoved':
+      return {
+        ...current,
+        environments: current.environments.filter(
+          environment => environment.environmentId !== increment.environmentId,
+        ),
+      }
   }
 }
 

@@ -91,6 +91,7 @@ export {
 export {
   workspaceArchiveSession,
   workspaceBaseline,
+  workspaceCheckResources,
   workspaceCreate,
   workspaceFileList,
   workspaceFileRead,
@@ -98,6 +99,9 @@ export {
   workspacePinSession,
   workspaceUnarchiveSession,
   workspaceUnpinSession,
+  workspaceUpdateEnvironment,
+  type EnvironmentResource,
+  type EnvironmentView,
   type WorkspaceBaseline,
   type WorkspaceDirectoryEntry,
   type WorkspaceDirectoryListing,

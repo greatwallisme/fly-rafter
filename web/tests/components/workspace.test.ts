@@ -27,9 +27,18 @@ const baseline: WorkspaceBaseline = {
   items: [
     {
       workspaceId: 'w1',
+      defaultEnvironmentId: 'env-1',
       path: '/tmp/ws-a',
       title: 'fly-rafter',
       sessionIds: ['s2', 's1'],
+      createdAt: 't',
+      updatedAt: 't',
+    },
+  ],
+  environments: [
+    {
+      environmentId: 'env-1',
+      resources: [{ kind: 'dir', path: '/tmp/ws-a' }],
       createdAt: 't',
       updatedAt: 't',
     },
@@ -257,7 +266,7 @@ describe('workspace sidebar groups', () => {
     // (no empty group shells).
     const markup = renderToStaticMarkup(
       createElement(WorkspaceGroups, {
-        baseline: { items: [], archivedSessionIds: [], pinnedSessionIds: [] },
+        baseline: { items: [], environments: [], archivedSessionIds: [], pinnedSessionIds: [] },
         selectedId: undefined,
         onSelect: () => {},
         visibleSessionIds: new Set(['s1']),
@@ -344,6 +353,7 @@ describe('workspace follow consumption', () => {
   it('the increment frames never fabricate a workspace row (remove drops the group)', () => {
     const after = {
       items: [],
+      environments: [],
       archivedSessionIds: [],
       pinnedSessionIds: [],
     }

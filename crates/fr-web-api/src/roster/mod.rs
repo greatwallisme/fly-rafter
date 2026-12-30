@@ -47,6 +47,9 @@ pub fn workspace_dispatch(
     method: &str,
     args: &Value,
 ) -> Option<RpcResult> {
+    if let Some(result) = environment_dispatch(services, method, args) {
+        return Some(result);
+    }
     let forward = |wire_method: u32, payload: Value| -> Option<RpcResult> {
         Some(call_workspace(services, wire_method, &payload))
     };
@@ -193,6 +196,37 @@ pub struct WorkspaceStreamOpen {
     pub tail: Value,
 }
 
+/// Dispatches the 0.4 environment RPCs over the registry's environment
+/// faces, answering `Some` when this namespace owns the method.
+fn environment_dispatch(services: &dyn Services, method: &str, args: &Value) -> Option<RpcResult> {
+    match method {
+        // The dsh `workspace.updateEnvironment` (the 0.4 Remote over the
+        // registry's `environments.setResources`): the stored environment
+        // view after the change.
+        "updateEnvironment" => {
+            let resources = args.get("resources").cloned().unwrap_or(Value::Null);
+            let result = call_workspace(
+                services,
+                workspace_wire::METHOD_ENVIRONMENT_SET_RESOURCES,
+                &json!({
+                    "environmentId": args.get("environmentId").cloned().unwrap_or(Value::Null),
+                    "resources": resources,
+                }),
+            );
+            Some(map_environment_update(result, &resources))
+        }
+        // The dsh `workspace.checkResources` (the 0.4 Remote over the
+        // registry's `environments.unavailable`): the unavailable resources
+        // in the given order.
+        "checkResources" => Some(call_workspace(
+            services,
+            workspace_wire::METHOD_ENVIRONMENT_UNAVAILABLE,
+            &json!({ "resources": args.get("resources").cloned().unwrap_or(Value::Null) }),
+        )),
+        _ => None,
+    }
+}
+
 /// Calls the workspace registry face and projects the transport
 /// refusal or the registry's own error text onto the wire error.
 fn call_workspace(services: &dyn Services, wire_method: u32, payload: &Value) -> RpcResult {
@@ -316,6 +350,37 @@ fn registry_error(error: &Value) -> RpcResult {
         (fr_wire::web_rpc::CODE_INTERNAL, json!({}))
     };
     RpcResult::failure(RpcError::new(code, text, details))
+}
+
+/// Maps one `updateEnvironment` refusal onto the dsh `workspace/environment-*`
+/// Remote errors: the registry's `environments.setResources` plain texts carry
+/// the identity / the requested resources into the details document.
+fn map_environment_update(result: RpcResult, resources: &Value) -> RpcResult {
+    let RpcResult::Err(failure) = &result else {
+        return result;
+    };
+    let text = failure.error.message.as_str();
+    if let Some(id) = text
+        .strip_prefix("no environment has the id '")
+        .and_then(|rest| rest.strip_suffix('\''))
+    {
+        return RpcResult::failure(RpcError::new(
+            "workspace/environment-not-found",
+            format!("environment \"{id}\" not found"),
+            json!({ "environmentId": id }),
+        ));
+    }
+    if text == "an environment needs at least one directory"
+        || text.starts_with("environment directory '")
+        || text.starts_with("environment resource kind '")
+    {
+        return RpcResult::failure(RpcError::new(
+            "workspace/environment-resources-invalid",
+            text.to_owned(),
+            json!({ "resources": resources }),
+        ));
+    }
+    result
 }
 
 /// Resolves one scope (`sessionId` → `{workspaceRoot}`), the dsh
