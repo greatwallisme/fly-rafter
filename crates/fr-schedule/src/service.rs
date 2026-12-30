@@ -161,6 +161,21 @@ pub trait ScheduleSeams: std::fmt::Debug + Send + Sync {
     /// Agent is live.
     fn agent_status(&self, session: &str) -> Option<String>;
 
+    /// The pending inbox messages of one Session (next-turn then
+    /// next-step; dsh `agent.inbox.nextTurn`/`nextStep`).
+    ///
+    /// # Errors
+    ///
+    /// The inbox projection read refusal.
+    fn inbox_messages(&self, session: &str) -> Result<Vec<Value>, String>;
+
+    /// Removes one pending inbox message by id (dsh `agent.inbox.remove`).
+    ///
+    /// # Errors
+    ///
+    /// The agent service refusal.
+    fn remove_inbox_message(&self, session: &str, message_id: &str) -> Result<(), String>;
+
     /// Queues one follow-up input (dsh `agent.followup`).
     ///
     /// # Errors

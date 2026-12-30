@@ -30,7 +30,9 @@ Host 级 schedule 服务（dsh 0.4 `@deepseek-ai/dsh-schedule`）：任务属于
 - 未知方法 fail-loud（STATUS_FAILED + JSON error 体）；服务业务拒绝以 `{code,message}` 值返回（web 适配器映射 `schedule/input-invalid` 与 Remote 码）。
 - target 校验 fail-closed：缺失 Session、archived、subagent 子会话、缺失 workspace、创建 provider 缺失均拒绝。
 - 投递 floor：每任务最小 60 秒；`new` 目标按 `newSessionIntervalSeconds`（≥60）。
-- 已登记偏差（见 task_plan）：archive admission/stop 挂接延后 Phase 10（fr-workspace 尚无 `workspace/session-activity`/`workspace/session-stop`）；Source `submit` 无 fr 生产者未实现；重启后 outstanding-delivery 恢复简化为 live running 判据；`schedule_create` target 描述中的动态间隔文案按默认 60 秒生成。
+- 重启后 outstanding-delivery 恢复对齐 dsh `recoverOutstandingExecution`：激活目标 Session、在 inbox（next-turn/next-step）按 `messageId` 定位、持有同消息任务槽；目标 idle 时移除 inbox 项、以同一消息身份重新 followup 并 flush；失败释放槽并写诊断。
+- `schedule_create` target 描述在激活授权后经 `builtin-tools#METHOD_SCHEDULE_LIMITS` 推送 `deliveryLimits().newSessionIntervalSeconds` 刷新。
+- 已登记偏差（见 task_plan）：archive admission/stop 挂接延后 Phase 10（fr-workspace 尚无 `workspace/session-activity`/`workspace/session-stop`）；Source `submit` 无 fr 生产者未实现。
 
 ## 测试与合约
 

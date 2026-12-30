@@ -52,12 +52,12 @@ pub use tool_registrations::{
     job_kill_registration, job_list_registration, job_output_registration,
     load_workspace_dependencies_registration, persistent_bash_registration,
     persistent_pwsh_registration, plugin_manager_registration, present_registration,
-    schedule_create_registration, schedule_edit_registration, schedule_list_registration,
-    schedule_view_registration, skill_registration, terminal_close_registration,
-    terminal_list_registration, terminal_open_registration, terminal_read_registration,
-    terminal_send_registration, terminal_send_registration_with, terminal_signal_registration,
-    todo_write_registration, update_goal_registration, web_fetch_registration,
-    web_search_registration,
+    schedule_create_registration, schedule_create_registration_with, schedule_edit_registration,
+    schedule_list_registration, schedule_view_registration, skill_registration,
+    terminal_close_registration, terminal_list_registration, terminal_open_registration,
+    terminal_read_registration, terminal_send_registration, terminal_send_registration_with,
+    terminal_signal_registration, todo_write_registration, update_goal_registration,
+    web_fetch_registration, web_search_registration,
 };
 mod activation;
 #[cfg(feature = "plugin")]
@@ -75,6 +75,46 @@ use activation::{
     register_finalize_listeners, register_plan_policy_section, register_sections,
     register_sidechat_policy_section, register_spill_listeners, step, watch_release_targets,
 };
+
+/// Refreshes the `schedule_create` registration's `target` description.
+///
+/// The help names the Host schedule service's effective `new`-target
+/// spacing (dsh computes it from `ctx.schedule.deliveryLimits()` at
+/// registration; fr's tools-builtin activates before the schedule service
+/// grants the forwarding link, so the schedule service pushes the limits
+/// after its grant). Answers `None` when the registry refuses either step.
+#[must_use]
+pub fn refresh_schedule_create(link: &HostLink, new_session_interval_seconds: i64) -> Option<()> {
+    let unregister = serde_json::to_vec(&serde_json::json!({ "id": "schedule_create" })).ok()?;
+    step(
+        link,
+        fr_wire::services::tools::SERVICE_NAME,
+        fr_wire::services::tools::METHOD_UNREGISTER,
+        &unregister,
+    )?;
+    let registration = schedule_create_registration_with(new_session_interval_seconds);
+    let bytes = serde_json::to_vec(&registration).ok()?;
+    if step(
+        link,
+        fr_wire::services::tools::SERVICE_NAME,
+        fr_wire::services::tools::METHOD_REGISTER,
+        &bytes,
+    )
+    .is_some()
+    {
+        return Some(());
+    }
+    // Restore a working registration rather than leaving the tool absent
+    // when the refreshed row is refused.
+    let fallback = serde_json::to_vec(&schedule_create_registration()).ok()?;
+    step(
+        link,
+        fr_wire::services::tools::SERVICE_NAME,
+        fr_wire::services::tools::METHOD_REGISTER,
+        &fallback,
+    )?;
+    None
+}
 
 #[cfg(test)]
 use activation::{

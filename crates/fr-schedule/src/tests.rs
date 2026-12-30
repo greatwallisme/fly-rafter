@@ -27,6 +27,8 @@ struct ScriptSeams {
     created: Mutex<Vec<(String, Value)>>,
     resumed: Mutex<Vec<String>>,
     titles: Mutex<BTreeMap<String, String>>,
+    inboxes: Mutex<BTreeMap<String, Vec<Value>>>,
+    removed: Mutex<Vec<(String, String)>>,
     fail_followup: bool,
     can_create: bool,
 }
@@ -227,6 +229,36 @@ impl ScheduleSeams for SharedSeams {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session)
             .cloned()
+    }
+
+    fn inbox_messages(&self, session: &str) -> Result<Vec<Value>, String> {
+        Ok(self
+            .0
+            .inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn remove_inbox_message(&self, session: &str, message_id: &str) -> Result<(), String> {
+        self.0
+            .removed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((session.to_owned(), message_id.to_owned()));
+        if let Some(messages) = self
+            .0
+            .inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(session)
+        {
+            messages
+                .retain(|message| message.get("id").and_then(Value::as_str) != Some(message_id));
+        }
+        Ok(())
     }
 
     fn followup(&self, session: &str, message: &Value) -> Result<(), String> {
@@ -658,4 +690,130 @@ fn view_answers_the_entry_or_not_found() {
     assert!(entry.get("scheduledAtLocal").is_some());
     let missing = schedules.view("missing").expect("miss");
     assert_eq!(missing["code"], json!("schedule_not_found"));
+}
+
+/// A stored last delivery whose message still pends in the target inbox
+/// is restored and requeued with the same message identity (dsh
+/// `recoverOutstandingExecution`).
+#[test]
+fn a_pending_last_delivery_is_recovered_and_requeued_once() {
+    let mut row = overdue_task_row("schedule-recover", "s1");
+    row["lastDelivery"] = json!({
+        "scheduledAt": "2020-01-01T00:00:00.000Z",
+        "deliveredAt": "2020-01-01T00:00:01.000Z",
+        "messageId": "m-recovered",
+        "targetSessionId": "s1",
+    });
+    row["deliveryHistory"] = json!({
+        "records": [{
+        "scheduledAt": "2020-01-01T00:00:00.000Z",
+        "deliveredAt": "2020-01-01T00:00:01.000Z",
+        "messageId": "m-recovered",
+        "targetSessionId": "s1",
+    }],
+        "earlierRecordsUnavailable": false,
+        "earlierRecordsPruned": false,
+    });
+    let seams = ScriptSeams::with_rows(vec![("schedule-recover", row)]);
+    seams.set_status("s1", "idle");
+    seams
+        .inboxes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            "s1".to_owned(),
+            vec![json!({
+                "id": "m-recovered",
+                "role": "user",
+                "content": [{ "type": "text", "text": "check later" }],
+                "source": { "kind": "schedule" },
+            })],
+        );
+    let schedules = Schedules::new(Box::new(SharedSeams(Arc::clone(&seams))));
+    let task = schedules
+        .tasks()
+        .expect("tasks")
+        .into_iter()
+        .find(|(id, _)| id == "schedule-recover")
+        .map(|(_, task)| task)
+        .expect("task");
+    assert!(crate::runtime::recover_outstanding_execution(
+        &schedules, &task
+    ));
+    assert!(
+        schedules.is_execution_active("schedule-recover"),
+        "the recovered task holds its slot"
+    );
+    let removed = seams
+        .removed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        removed,
+        vec![("s1".to_owned(), "m-recovered".to_owned())],
+        "the pending occurrence is removed before requeueing"
+    );
+    let followups = seams
+        .followups
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(followups.len(), 1);
+    assert_eq!(followups[0].0, "s1");
+    assert_eq!(followups[0].1["id"], json!("m-recovered"));
+    assert_eq!(
+        seams
+            .flushes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["s1"],
+        "the requeued reminder is flushed"
+    );
+}
+
+/// A last delivery whose message is no longer pending holds no slot and
+/// is not requeued.
+#[test]
+fn a_consumed_last_delivery_is_not_recovered() {
+    let mut row = overdue_task_row("schedule-consumed", "s1");
+    row["lastDelivery"] = json!({
+        "scheduledAt": "2020-01-01T00:00:00.000Z",
+        "deliveredAt": "2020-01-01T00:00:01.000Z",
+        "messageId": "m-consumed",
+        "targetSessionId": "s1",
+    });
+    row["deliveryHistory"] = json!({
+        "records": [{
+        "scheduledAt": "2020-01-01T00:00:00.000Z",
+        "deliveredAt": "2020-01-01T00:00:01.000Z",
+        "messageId": "m-consumed",
+        "targetSessionId": "s1",
+    }],
+        "earlierRecordsUnavailable": false,
+        "earlierRecordsPruned": false,
+    });
+    let seams = ScriptSeams::with_rows(vec![("schedule-consumed", row)]);
+    seams.set_status("s1", "idle");
+    let schedules = Schedules::new(Box::new(SharedSeams(Arc::clone(&seams))));
+    let task = schedules
+        .tasks()
+        .expect("tasks")
+        .into_iter()
+        .find(|(id, _)| id == "schedule-consumed")
+        .map(|(_, task)| task)
+        .expect("task");
+    assert!(!crate::runtime::recover_outstanding_execution(
+        &schedules, &task
+    ));
+    assert!(!schedules.is_execution_active("schedule-consumed"));
+    assert!(
+        seams
+            .followups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "no duplicate delivery is enqueued"
+    );
 }

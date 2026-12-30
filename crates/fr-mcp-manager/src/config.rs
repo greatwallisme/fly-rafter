@@ -81,8 +81,8 @@ pub fn parse_entry(name: &str, value: &Value) -> Result<ManagedEntry, String> {
             ));
         }
     };
-    // The dsh entry carries `closeTimeoutMs`; fr-mcp-core's close barrier
-    // is fixed, so the value is accepted for config parity and validated.
+    // The dsh entry carries `closeTimeoutMs`; the value rides the client
+    // config and bounds the generation-close barrier there.
     if let Some(value) = map.get("close-timeout-ms").filter(|value| !value.is_null())
         && !value
             .as_u64()
@@ -94,8 +94,12 @@ pub fn parse_entry(name: &str, value: &Value) -> Result<ManagedEntry, String> {
     }
     let mut client = map.clone();
     client.remove("enabled");
-    client.remove("startup-timeout-ms");
-    client.remove("close-timeout-ms");
+    // dsh `entry.ts` passes the defaulted startup budget to the client;
+    // the client bounds each attempt's handshake and tool sync with it.
+    client.insert(
+        "startup-timeout-ms".to_owned(),
+        Value::from(startup_timeout_ms),
+    );
     client.insert("server-name".to_owned(), Value::String(name.to_owned()));
     client.insert(
         "tool-loading".to_owned(),

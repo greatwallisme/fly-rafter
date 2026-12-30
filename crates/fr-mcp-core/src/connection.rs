@@ -17,22 +17,23 @@ use serde_json::{Value, json};
 
 use crate::config::{ResolvedReconnectPolicy, ServerConfig, ToolLoading};
 
+mod dispose;
 mod status;
 use crate::naming::public_tool_name;
 use crate::protocol::{
-    ProtocolError, ResourceOp, Transport, handshake, list_tools, resource_request,
+    ProtocolError, ResourceOp, Transport, handshake, handshake_within, list_tools, resource_request,
 };
 use crate::wire;
 use fr_wire::services::McpRouteKind;
 use status::now_ms;
-pub use status::{ConnectionStatus, StatusListener};
+pub use status::{CloseResult, ConnectionStatus, StatusListener};
 
 /// The `tools/list_changed` refresh rides this cache mode (dsh
 /// `tools.ts:123` — every list is a full fetch, never cached).
 pub const SYNC_CACHE_MODE_REFRESH: &str = "refresh";
 
 /// The generation-close barrier (dsh `GENERATION_CLOSE_TIMEOUT_MS`).
-pub const GENERATION_CLOSE_TIMEOUT_MS: u64 = 5_000;
+pub const GENERATION_CLOSE_TIMEOUT_MS: u64 = crate::config::DEFAULT_CLOSE_TIMEOUT_MS;
 
 /// The abort watcher's poll interval. A cancellation reaches the
 /// in-flight request within one interval (the fr-tools `AbortWatcher`
@@ -811,103 +812,6 @@ impl Connection {
             .clone()
     }
 
-    /// Stops reconnection, closes the live generation, detaches the
-    /// tools, withdraws the hub announcement, and joins the thread (the
-    /// dsh `dispose` semantics, close barrier included). The join is
-    /// bounded by [`GENERATION_CLOSE_TIMEOUT_MS`]: a supervisor parked in
-    /// a handshake or `tools/list` must never wedge host teardown, so an
-    /// expired barrier detaches the thread and reports the dsh
-    /// incomplete-disposal line instead.
-    pub fn dispose(self: &Arc<Self>) {
-        {
-            let mut control = self
-                .control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            control.stopping = true;
-        }
-        self.wakeup.notify_all();
-        let generation = self
-            .snapshot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .generation
-            .take();
-        if let Some(generation) = &generation {
-            generation.transport.close();
-        }
-        let thread = self
-            .thread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(thread) = thread {
-            if self.await_supervisor() {
-                let () = thread.join().unwrap_or(());
-            } else {
-                crate::diagnostics::line(format!(
-                    "fr: mcp-client({}): transport closure could not be confirmed during disposal — server shutdown may be incomplete",
-                    self.config.server_name()
-                ));
-            }
-        }
-        if let Some(generation) = &generation {
-            self.unregister_generation_tools(generation);
-        }
-        self.withdraw_hub();
-        let () = self
-            .seams
-            .unregister_section(self.config.server_name(), self.scope.as_deref())
-            .unwrap_or(());
-    }
-
-    /// Waits up to the generation-close barrier for the supervisor thread
-    /// to reach its end; answers whether it did.
-    fn await_supervisor(&self) -> bool {
-        let deadline = Instant::now() + Duration::from_millis(GENERATION_CLOSE_TIMEOUT_MS);
-        loop {
-            {
-                let control = self
-                    .control
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if control.done {
-                    return true;
-                }
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            // The waited guard unlocks immediately; the predicate is
-            // re-checked under a fresh lock on the next iteration.
-            let control = self
-                .control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            drop(
-                self.wakeup
-                    .wait_timeout(control, deadline - now)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
-        }
-    }
-
-    /// Withdraws every tool the generation still owns (the dispose,
-    /// give-up, and rollback arms share this).
-    fn unregister_generation_tools(&self, generation: &LiveGeneration) {
-        let tools = generation
-            .tools
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for tool in tools.iter() {
-            let () = self
-                .seams
-                .unregister_tool(&tool.registration_id)
-                .unwrap_or(());
-        }
-    }
-
     /// The live generation snapshot, when connected.
     fn live_generation(&self) -> Option<Arc<LiveGeneration>> {
         self.snapshot
@@ -1085,15 +989,30 @@ impl Connection {
         failed_attempts: &mut u64,
         connected_at: &mut Option<Instant>,
     ) -> AttemptOutcome {
+        let deadline = self
+            .config
+            .startup_timeout_ms()
+            .map(|ms| Instant::now() + Duration::from_millis(ms));
         let transport = match self.open_transport() {
             Ok(transport) => transport,
             Err(error) => {
                 return AttemptOutcome::Failed { reason: error };
             }
         };
-        let handshake_result = handshake(transport.as_ref());
+        let handshake_result =
+            match deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())) {
+                Some(remaining) if remaining.is_zero() => Err(ProtocolError::Timeout),
+                Some(remaining) => handshake_within(transport.as_ref(), remaining),
+                None => handshake(transport.as_ref()),
+            };
         let handshake = match handshake_result {
             Ok(handshake) => handshake,
+            Err(ProtocolError::Timeout) if deadline.is_some() => {
+                transport.close();
+                return AttemptOutcome::Failed {
+                    reason: self.startup_timed_out(),
+                };
+            }
             Err(error) => {
                 transport.close();
                 let reason = error.to_string();
@@ -1136,7 +1055,12 @@ impl Connection {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone()
             });
-        let tools = match self.sync_build(&transport_for_sync, &handshake.capabilities, previous) {
+        let tools = match self.sync_build(
+            &transport_for_sync,
+            &handshake.capabilities,
+            previous,
+            deadline,
+        ) {
             Ok(tools) => tools,
             Err(error) => {
                 transport.close();
@@ -1270,20 +1194,36 @@ impl Connection {
     /// across reconnect and resync syncs: the hub rejects a second
     /// announcement of the same server (`duplicate_server_error`), so
     /// re-announcing per generation would make every reconnect fail.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the two-phase sync mirrors the dsh tools.ts swap and rollback in one place"
+    )]
     fn sync_build(
         self: &Arc<Self>,
         transport: &Arc<dyn Transport>,
         capabilities: &Value,
         previous: Option<Vec<McpTool>>,
+        deadline: Option<Instant>,
     ) -> Result<Vec<McpTool>, String> {
         // Phase 1: the complete next generation, built off-registry.
         let listed = if capabilities.get("tools").is_some() {
+            let timeout_ms =
+                match deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())) {
+                    Some(remaining) if remaining.is_zero() => {
+                        return Err(self.startup_timed_out());
+                    }
+                    Some(remaining) => remaining.as_secs_f64() * 1_000.0,
+                    None => self.config.tool_call_timeout_ms(),
+                };
             list_tools(
                 transport.as_ref(),
-                self.config.tool_call_timeout_ms(),
+                timeout_ms,
                 &Arc::new(AtomicBool::new(false)),
             )
-            .map_err(|error| format!("mcp-client({}): {error}", self.config.server_name()))?
+            .map_err(|error| match error {
+                ProtocolError::Timeout if deadline.is_some() => self.startup_timed_out(),
+                other => format!("mcp-client({}): {other}", self.config.server_name()),
+            })?
         } else {
             Vec::new()
         };
@@ -1396,7 +1336,7 @@ impl Connection {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let fresh = self.sync_build(&live.transport, &live.capabilities, Some(previous))?;
+        let fresh = self.sync_build(&live.transport, &live.capabilities, Some(previous), None)?;
         *live
             .tools
             .lock()
@@ -1594,7 +1534,7 @@ impl Connection {
             .take();
         if let Some(generation) = &generation {
             generation.transport.close();
-            self.unregister_generation_tools(generation);
+            let _ = self.unregister_generation_tools(generation);
         }
         let mut snapshot = self
             .snapshot

@@ -20,4 +20,5 @@ pub mod searcher;
 pub mod source;
 pub mod sql;
 pub mod text;
+pub mod warmup;
 pub mod writer;

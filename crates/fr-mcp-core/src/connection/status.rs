@@ -49,7 +49,38 @@ pub enum ConnectionStatus {
         last_error: Option<String>,
     },
     /// The connection was disposed.
-    Closed,
+    Closed {
+        /// The latest generation's cleanup result (dsh `McpCloseResult`).
+        result: CloseResult,
+    },
+}
+
+/// One generation's cleanup result (dsh `McpCloseResult`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseResult {
+    /// Whether the transport closure settled inside the close budget.
+    pub close_confirmed: bool,
+    /// Cleanup failure diagnostics, when any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_error: Option<String>,
+}
+
+impl CloseResult {
+    /// A confirmed closure without cleanup failures.
+    #[must_use]
+    pub const fn confirmed() -> Self {
+        Self {
+            close_confirmed: true,
+            cleanup_error: None,
+        }
+    }
+}
+
+impl Default for CloseResult {
+    fn default() -> Self {
+        Self::confirmed()
+    }
 }
 
 /// The wall clock in Unix epoch milliseconds.
@@ -91,13 +122,16 @@ impl Connection {
     }
 
     /// Publishes the supervisor's terminal status when its loop ends: a
-    /// parked terminal failure keeps `failed`; a stop or dispose closes
-    /// the connection.
+    /// parked terminal failure keeps `failed`; a stop leaves the closure
+    /// publication to `dispose` (which carries the close result); any
+    /// other end closes the connection.
     pub(super) fn settle_terminal_status(&self) {
         let stopping = self.is_stopping();
         let failed = matches!(self.status(), ConnectionStatus::Failed { .. });
-        if stopping || !failed {
-            self.set_status(&ConnectionStatus::Closed);
+        if !stopping && !failed {
+            self.set_status(&ConnectionStatus::Closed {
+                result: CloseResult::confirmed(),
+            });
         }
     }
 

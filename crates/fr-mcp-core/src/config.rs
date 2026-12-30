@@ -11,6 +11,10 @@ use serde::Deserialize;
 
 /// The default per-call/resource timeout (dsh `DEFAULT_TOOL_CALL_TIMEOUT_MS`).
 pub const DEFAULT_TOOL_CALL_TIMEOUT_MS: f64 = 60_000.0;
+/// The default cleanup budget (dsh `DEFAULT_CLOSE_TIMEOUT_MS`).
+pub const DEFAULT_CLOSE_TIMEOUT_MS: u64 = 5_000;
+/// The shared timer ceiling as an integer (dsh `MAX_TIMER_DELAY_MS`).
+const MAX_TIMER_DELAY_MS: u64 = 2_147_483_647;
 /// The default attributed-instructions ceiling (dsh `DEFAULT_MAX_INSTRUCTION_BYTES`).
 pub const DEFAULT_MAX_INSTRUCTION_BYTES: usize = 32_768;
 /// The shared reconnect defaults (dsh `RECONNECT_DEFAULTS`).
@@ -90,6 +94,13 @@ pub enum ServerConfig {
         /// The per-call/resource timeout in milliseconds.
         #[serde(default = "default_tool_call_timeout_ms")]
         tool_call_timeout_ms: f64,
+        /// The optional startup budget in milliseconds (dsh
+        /// `startupTimeoutMs`); absent = no attempt budget.
+        #[serde(default)]
+        startup_timeout_ms: Option<u64>,
+        /// The cleanup budget in milliseconds (dsh `closeTimeoutMs`).
+        #[serde(default)]
+        close_timeout_ms: Option<u64>,
         /// Whether the activation fails on the initial connection error.
         #[serde(default)]
         fail_on_startup_error: bool,
@@ -115,6 +126,13 @@ pub enum ServerConfig {
         /// The per-call/resource timeout in milliseconds.
         #[serde(default = "default_tool_call_timeout_ms")]
         tool_call_timeout_ms: f64,
+        /// The optional startup budget in milliseconds (dsh
+        /// `startupTimeoutMs`); absent = no attempt budget.
+        #[serde(default)]
+        startup_timeout_ms: Option<u64>,
+        /// The cleanup budget in milliseconds (dsh `closeTimeoutMs`).
+        #[serde(default)]
+        close_timeout_ms: Option<u64>,
         /// Whether the activation fails on the initial connection error.
         #[serde(default)]
         fail_on_startup_error: bool,
@@ -201,6 +219,50 @@ impl ServerConfig {
     pub const fn reconnect(&self) -> &ReconnectConfig {
         match self {
             Self::Stdio { reconnect, .. } | Self::StreamableHttp { reconnect, .. } => reconnect,
+        }
+    }
+
+    /// The optional startup budget (dsh `startupTimeoutMs`): bounds one
+    /// connection attempt's handshake and tool sync.
+    #[must_use]
+    pub const fn startup_timeout_ms(&self) -> Option<u64> {
+        match self {
+            Self::Stdio {
+                startup_timeout_ms, ..
+            }
+            | Self::StreamableHttp {
+                startup_timeout_ms, ..
+            } => *startup_timeout_ms,
+        }
+    }
+
+    /// The cleanup budget (dsh `closeTimeoutMs`, default 5 s): bounds
+    /// the generation-close barrier during disposal.
+    #[must_use]
+    pub const fn close_timeout_ms(&self) -> u64 {
+        match self {
+            Self::Stdio {
+                close_timeout_ms, ..
+            }
+            | Self::StreamableHttp {
+                close_timeout_ms, ..
+            } => match close_timeout_ms {
+                Some(ms) => *ms,
+                None => DEFAULT_CLOSE_TIMEOUT_MS,
+            },
+        }
+    }
+
+    /// The configured close budget before defaulting.
+    #[must_use]
+    pub const fn configured_close_timeout_ms(&self) -> Option<u64> {
+        match self {
+            Self::Stdio {
+                close_timeout_ms, ..
+            }
+            | Self::StreamableHttp {
+                close_timeout_ms, ..
+            } => *close_timeout_ms,
         }
     }
 }
@@ -326,7 +388,29 @@ pub fn parse_server_config(payload: &[u8]) -> Result<ServerConfig, String> {
         .map_err(|error| format!("mcp-client config decode refused: {error}"))?;
     validate_server_name(config.server_name())?;
     resolve_reconnect_policy(config.reconnect(), config.server_name())?;
+    validate_timeout(
+        config.server_name(),
+        "startup-timeout-ms",
+        config.startup_timeout_ms(),
+    )?;
+    validate_timeout(
+        config.server_name(),
+        "close-timeout-ms",
+        config.configured_close_timeout_ms(),
+    )?;
     Ok(config)
+}
+
+/// Validates one optional timeout budget against the dsh timer ceiling.
+fn validate_timeout(server_name: &str, key: &str, value: Option<u64>) -> Result<(), String> {
+    if let Some(value) = value
+        && (value == 0 || value > MAX_TIMER_DELAY_MS)
+    {
+        return Err(format!(
+            "mcp-client({server_name}): {key} must be a positive integer no greater than {MAX_TIMER_DELAY_MS}"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -468,5 +552,36 @@ mod tests {
             config.is_err(),
             "camelCase keys must refuse under kebab-case"
         );
+    }
+
+    #[test]
+    fn startup_and_close_timeouts_decode_and_validate() {
+        let config = parse_server_config(
+            br#"{
+                "transport": "stdio",
+                "server-name": "server-a",
+                "command": "x",
+                "startup-timeout-ms": 2500,
+                "close-timeout-ms": 50
+            }"#,
+        )
+        .unwrap_or_else(|error| panic!("config must decode: {error}"));
+        assert_eq!(config.startup_timeout_ms(), Some(2500));
+        assert_eq!(config.close_timeout_ms(), 50);
+        let defaults =
+            parse_server_config(br#"{"transport":"stdio","server-name":"server-a","command":"x"}"#)
+                .unwrap_or_else(|error| panic!("config must decode: {error}"));
+        assert_eq!(defaults.startup_timeout_ms(), None);
+        assert_eq!(defaults.close_timeout_ms(), super::DEFAULT_CLOSE_TIMEOUT_MS);
+        for key in ["startup-timeout-ms", "close-timeout-ms"] {
+            for value in [0_u64, super::MAX_TIMER_DELAY_MS + 1] {
+                let payload = format!(
+                    r#"{{"transport":"stdio","server-name":"server-a","command":"x","{key}":{value}}}"#
+                );
+                let error = parse_server_config(payload.as_bytes())
+                    .expect_err("out-of-range timeout must refuse");
+                assert!(error.contains(key), "{error}");
+            }
+        }
     }
 }

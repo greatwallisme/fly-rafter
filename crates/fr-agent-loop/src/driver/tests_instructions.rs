@@ -295,6 +295,13 @@ fn skills_transform_failure_fails_the_step_boundary() {
         "the failed boundary spends no model call"
     );
     drop(session);
+    let tools = harness.tools.lock().expect("tools lock");
+    assert_eq!(tools.captured, 1, "the step captured before the failure");
+    assert_eq!(
+        tools.released,
+        vec![7],
+        "the failed pre-step releases its capture"
+    );
 }
 
 /// The model step captures the tool declarations before assembly and

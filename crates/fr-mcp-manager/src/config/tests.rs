@@ -44,16 +44,36 @@ fn parses_stdio_and_http_entries_with_the_dsh_defaults() {
         github.server.tool_loading(),
         fr_mcp_core::config::ToolLoading::Eager
     );
+    assert_eq!(
+        github.server.startup_timeout_ms(),
+        Some(DEFAULT_STARTUP_TIMEOUT_MS),
+        "the defaulted startup budget rides the client config"
+    );
+    assert_eq!(
+        github.server.close_timeout_ms(),
+        fr_mcp_core::config::DEFAULT_CLOSE_TIMEOUT_MS
+    );
     let remote = entries
         .iter()
         .find(|entry| entry.name == "remote")
         .expect("remote");
     assert!(!remote.enabled);
     assert_eq!(remote.startup_timeout_ms, 5000);
+    assert_eq!(remote.server.startup_timeout_ms(), Some(5000));
     assert_eq!(
         remote.server.tool_loading(),
         fr_mcp_core::config::ToolLoading::OnDemand
     );
+    let bounded = parse_entry(
+        "bounded",
+        &json!({
+            "transport": "stdio",
+            "command": "x",
+            "close-timeout-ms": 50,
+        }),
+    )
+    .expect("bounded entry");
+    assert_eq!(bounded.server.close_timeout_ms(), 50);
 }
 
 #[test]

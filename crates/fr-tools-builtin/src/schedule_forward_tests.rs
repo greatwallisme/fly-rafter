@@ -314,3 +314,90 @@ fn undeclared_service_error_codes_become_internal_error() {
     );
     assert_eq!(value["code"], json!("internal_error"));
 }
+
+#[test]
+fn schedule_create_parameters_name_the_configured_spacing() {
+    let default = crate::schema::schedule_create_parameters();
+    let default_target = default["properties"]["target"]["description"]
+        .as_str()
+        .expect("target description");
+    assert!(
+        !default_target.contains("at most once every"),
+        "the 60 s default adds no spacing clause: {default_target}"
+    );
+    for (seconds, spacing) in [
+        (900, ", at most once every 15 minutes"),
+        (90, ", at most once every 90 seconds"),
+    ] {
+        let params = crate::schema::schedule_create_parameters_with(seconds);
+        let target = params["properties"]["target"]["description"]
+            .as_str()
+            .expect("target description");
+        assert!(target.contains(spacing), "{target}");
+    }
+    let registration = crate::plugin_shell::schedule_create_registration_with(900);
+    let target = registration["parameters"]["properties"]["target"]["description"]
+        .as_str()
+        .expect("target description");
+    assert!(
+        target.contains(", at most once every 15 minutes"),
+        "{target}"
+    );
+}
+
+#[test]
+fn schedule_limits_selector_matches_the_wire_contract() {
+    assert_eq!(
+        crate::service::METHOD_SCHEDULE_LIMITS,
+        fr_wire::services::builtin::METHOD_SCHEDULE_LIMITS
+    );
+}
+
+#[test]
+fn refresh_schedule_create_replaces_the_registration_with_the_spacing() {
+    let host = script_host(
+        vec![
+            (
+                (
+                    fr_wire::services::tools::SERVICE_NAME,
+                    fr_wire::services::tools::METHOD_UNREGISTER,
+                ),
+                json!({ "removed": true }),
+            ),
+            (
+                (
+                    fr_wire::services::tools::SERVICE_NAME,
+                    fr_wire::services::tools::METHOD_REGISTER,
+                ),
+                json!({ "id": "schedule_create" }),
+            ),
+        ],
+        0,
+    );
+    let link = link_for(host);
+    assert!(crate::plugin_shell::refresh_schedule_create(&link, 900).is_some());
+    let calls = host
+        .calls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        fr_wire::services::tools::METHOD_UNREGISTER,
+        "the old registration is removed first"
+    );
+    assert_eq!(calls[0].2, json!({ "id": "schedule_create" }));
+    assert_eq!(
+        calls[1].1,
+        fr_wire::services::tools::METHOD_REGISTER,
+        "the refreshed registration is installed second"
+    );
+    let target = calls[1].2["parameters"]["properties"]["target"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        target.contains(", at most once every 15 minutes"),
+        "{target}"
+    );
+    drop(calls);
+}

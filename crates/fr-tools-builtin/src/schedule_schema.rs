@@ -37,9 +37,17 @@ const SCHEDULE_EDIT_ERRORS: [&str; 8] = [
     "internal_error",
 ];
 
-/// The `schedule_create` parameter table (dsh `defineTool` parameters).
+/// The `schedule_create` parameter table (dsh `defineTool` parameters)
+/// for the default `new`-target spacing (60 s).
 #[must_use]
 pub fn schedule_create_parameters() -> Value {
+    schedule_create_parameters_with(60)
+}
+
+/// The `schedule_create` parameter table for a configured `new`-target
+/// spacing (dsh `targetHelp(ctx.schedule.deliveryLimits().newSessionIntervalSeconds)`).
+#[must_use]
+pub fn schedule_create_parameters_with(new_session_interval_seconds: i64) -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -57,7 +65,7 @@ pub fn schedule_create_parameters() -> Value {
             },
             "target": {
                 "type": "string",
-                "description": crate::schedule_texts::target_help(60),
+                "description": crate::schedule_texts::target_help(new_session_interval_seconds),
                 "enum": ["this_session", "new_once", "new"],
             },
         },

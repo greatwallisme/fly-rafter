@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::index::{ResolvedConfig, SearchProvider};
 use crate::source::{IndexedEvent, PersistenceWire, SessionRead, SessionSnapshot};
+use crate::warmup::WarmupWorker;
 
 /// The provided-service name.
 pub const SERVICE_NAME: &str = session_search::SERVICE_NAME;
@@ -258,6 +259,7 @@ impl PersistenceWire for WirePersistence {
 pub struct ShellState {
     provider: Arc<SearchProvider>,
     streams: Mutex<SearchStreams>,
+    warmup: Option<WarmupWorker>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -268,7 +270,8 @@ impl std::fmt::Debug for ShellState {
 
 impl ShellState {
     /// Builds the activation state: config revalidation happened at the setup
-    /// boundary; here the provider binds the persistence wire.
+    /// boundary; here the provider binds the persistence wire and the paced
+    /// warmup worker starts when configured.
     ///
     /// # Errors
     ///
@@ -276,10 +279,20 @@ impl ShellState {
     pub fn setup(link: HostLink, config: &Value) -> Result<Self, String> {
         let resolved = ResolvedConfig::from_value(config).map_err(|error| error.to_wire())?;
         let wire = Arc::new(WirePersistence { link });
+        let provider = Arc::new(SearchProvider::new(resolved.clone(), wire));
+        let warmup = WarmupWorker::spawn(Arc::clone(&provider), &resolved);
         Ok(Self {
-            provider: Arc::new(SearchProvider::new(resolved, wire)),
+            provider,
             streams: Mutex::new(SearchStreams::default()),
+            warmup,
         })
+    }
+
+    /// Stops and joins the warmup worker before the provider closes.
+    fn shutdown(&mut self) {
+        if let Some(worker) = self.warmup.as_mut() {
+            worker.shutdown();
+        }
     }
 
     /// Opens one streamed search: computes the frames once (the same work
@@ -594,7 +607,8 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
         return;
     }
     // SAFETY: the host hands back the pointer `setup` returned, once.
-    let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    let mut state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    state.shutdown();
     state.provider.close();
 }
 

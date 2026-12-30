@@ -766,12 +766,6 @@ Plugins: 67.
 | `timeout` | number 或 null 或 表达式（!!js） | 否 | 120.0 | — | Foreground wait before automatic continuation. Defaults to 120 seconds. |
 | `max-search-results` | integer 或 null 或 表达式（!!js） | 否 | 100 | — | Maximum authorized hits returned by one session search call. |
 | `search-timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 30000 | — | Cooperative full-text search deadline in milliseconds. |
-| `journal-mode` | string 或 null 或 表达式（!!js） | 否 | wal | — | SQLite journal mode for the derived search index. |
-| `default-limit` | integer 或 null 或 表达式（!!js） | 否 | 20 | — | Page size when a session search request omits limit. |
-| `max-limit` | integer 或 null 或 表达式（!!js） | 否 | 100 | — | Largest accepted session search page size. |
-| `snippet-chars` | integer 或 null 或 表达式（!!js） | 否 | 240 | — | Maximum snippet length in Unicode code points. |
-| `persisted-read-concurrency` | integer 或 null 或 表达式（!!js） | 否 | 4 | — | Maximum concurrent persisted-log reads in one inherited batch read. |
-| `prepared-session-cache-size` | integer 或 null 或 表达式（!!js） | 否 | 5 | — | Maximum cold prepared observations the inherited reader retains for reuse. |
 | `enable-run-in-background` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Whether terminal sends accept the background variant that returns a job id. |
 | `promote-on-timeout` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Keep a foreground command that reaches its timeout running as a background job instead of killing it. |
 | `sample-over-cap-glob-results` | boolean 或 表达式（!!js） | 是 | — | — | Whether an over-cap glob page is sampled across top-level entries instead of taking the modification-time head. |

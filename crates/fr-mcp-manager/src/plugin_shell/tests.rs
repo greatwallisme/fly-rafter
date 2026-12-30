@@ -90,8 +90,25 @@ fn status_shapes_match_the_dsh_connection_status_union() {
         json!({ "state": "failed", "reason": "gave-up", "lastError": null })
     );
     assert_eq!(
-        status_value(&ConnectionStatus::Closed),
-        json!({ "state": "closed" })
+        status_value(&ConnectionStatus::Closed {
+            result: fr_mcp_core::connection::CloseResult::confirmed(),
+        }),
+        json!({ "state": "closed", "result": { "closeConfirmed": true } })
+    );
+    assert_eq!(
+        status_value(&ConnectionStatus::Closed {
+            result: fr_mcp_core::connection::CloseResult {
+                close_confirmed: false,
+                cleanup_error: Some("MCP cleanup did not settle".to_owned()),
+            },
+        }),
+        json!({
+            "state": "closed",
+            "result": {
+                "closeConfirmed": false,
+                "cleanupError": "MCP cleanup did not settle",
+            }
+        })
     );
 }
 

@@ -1011,13 +1011,20 @@ pub fn job_kill_registration() -> Value {
 }
 
 /// The `schedule_create` registration row (dsh `ctx.tools.register`,
-/// call-for-call).
+/// call-for-call) for the default `new`-target spacing.
 #[must_use]
 pub fn schedule_create_registration() -> Value {
+    schedule_create_registration_with(60)
+}
+
+/// The `schedule_create` registration row for a configured `new`-target
+/// spacing (dsh reads `deliveryLimits()` at registration).
+#[must_use]
+pub fn schedule_create_registration_with(new_session_interval_seconds: i64) -> Value {
     json!({
         "name": "schedule_create",
         "description": crate::schedule_texts::CREATE_DESCRIPTION,
-        "parameters": crate::schema::schedule_create_parameters(),
+        "parameters": crate::schema::schedule_create_parameters_with(new_session_interval_seconds),
         "output": {
             "schema": crate::schema::schedule_create_output_schema(),
             "render": {

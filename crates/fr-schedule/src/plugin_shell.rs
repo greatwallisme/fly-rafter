@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use fr_wire::services::{
     agent, agent_default_model, agent_presets, schedule as schedule_wire, session_persistence,
-    session_title, workspace,
+    session_projections, session_title, workspace,
 };
 
 use crate::domain::ScheduleLogError;
@@ -424,6 +424,34 @@ impl ScheduleSeams for WireScheduleSeams {
             .map(str::to_owned)
     }
 
+    fn inbox_messages(&self, session: &str) -> Result<Vec<Value>, String> {
+        let reply = self.call(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            &json!({ "id": session, "key": "inbox" }),
+        )?;
+        let state = reply.get("state").cloned().unwrap_or(Value::Null);
+        let mut messages = Vec::new();
+        for field in ["next-turn", "next-step"] {
+            if let Some(items) = state.get(field).and_then(Value::as_array) {
+                messages.extend(items.iter().cloned());
+            }
+        }
+        Ok(messages)
+    }
+
+    fn remove_inbox_message(&self, session: &str, message_id: &str) -> Result<(), String> {
+        self.require_ok(
+            agent::SERVICE_NAME,
+            agent::METHOD_INBOX_MUTATE,
+            &json!({
+                "sessionId": session,
+                "itemId": message_id,
+                "action": { "kind": "remove" },
+            }),
+        )
+    }
+
     fn followup(&self, session: &str, message: &Value) -> Result<(), String> {
         self.require_ok(
             agent::SERVICE_NAME,
@@ -815,6 +843,29 @@ unsafe extern "C" fn setup(
         );
         close_schedule_domain(&link);
         return std::ptr::null_mut();
+    }
+    // Push the effective new-target spacing so the `schedule_create`
+    // `target` description names the configured interval (dsh reads
+    // `ctx.schedule.deliveryLimits()` at tool registration).
+    match serde_json::to_vec(&schedules.delivery_limits()) {
+        Ok(payload) => {
+            if let Err(error) = link.require(
+                fr_wire::services::builtin::SERVICE_NAME,
+                fr_wire::services::builtin::METHOD_SCHEDULE_LIMITS,
+                &payload,
+            ) {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "{PLUGIN_NAME}: schedule_create description refresh failed: {error}"
+                );
+            }
+        }
+        Err(error) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "{PLUGIN_NAME}: schedule_create description refresh encode failed: {error}"
+            );
+        }
     }
     let worker = crate::runtime::spawn(Arc::clone(&schedules), Arc::clone(&signal));
     let state = Box::new(ShellState {

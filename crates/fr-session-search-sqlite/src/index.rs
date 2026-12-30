@@ -683,6 +683,38 @@ impl SearchProvider {
         }
     }
 
+    /// Runs one paced background indexing slice (dsh `background` →
+    /// `update(false)`): opens the index on first use, never waits for the
+    /// store to settle, and reports what remains outstanding.
+    ///
+    /// # Errors
+    ///
+    /// The closed, source-unavailable, or index failure taxonomy.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the source update borrows the connection owned by the locked provider state"
+    )]
+    pub fn background_slice(
+        &self,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<IndexProgress, SessionSearchError> {
+        let mut state = self.lock_open()?;
+        let ProviderState { source, index, .. } = &mut *state;
+        let index = index.as_ref().ok_or_else(closed_error)?;
+        let progress = source.update(
+            self.wire.as_ref(),
+            &index.conn,
+            &self.folder,
+            self.config.compress_doc_bytes,
+            stopped,
+            false,
+        )?;
+        if progress.idle && !progress.complete {
+            let _ = reclaim_free_pages(&index.conn);
+        }
+        Ok(progress)
+    }
+
     fn lock_open(&self) -> Result<std::sync::MutexGuard<'_, ProviderState>, SessionSearchError> {
         let mut state = self.state.lock().map_err(|_error| {
             SessionSearchError::new(

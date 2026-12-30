@@ -624,6 +624,16 @@ pub mod builtin {
     ///
     /// Mirrors `fr-tools-builtin::service::METHOD_SUBAGENT_WAIT`.
     pub const METHOD_SUBAGENT_WAIT: u32 = 931;
+    /// Pushes the Host schedule service's effective delivery limits.
+    ///
+    /// The payload is `{newSessionIntervalSeconds}` → `{updated: true}`.
+    /// The schedule service calls this after its activation grant so
+    /// `schedule_create`'s `target` description names the configured
+    /// `new`-target spacing (dsh
+    /// `targetHelp(ctx.schedule.deliveryLimits())` at registration).
+    ///
+    /// Mirrors `fr-tools-builtin::service::METHOD_SCHEDULE_LIMITS`.
+    pub const METHOD_SCHEDULE_LIMITS: u32 = 932;
 }
 
 /// The `'tools'` service face (owner crate `fr-tools`).

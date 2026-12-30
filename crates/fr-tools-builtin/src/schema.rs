@@ -1242,9 +1242,9 @@ pub fn job_kill_schema() -> Value {
 }
 
 pub use super::schedule_schema::{
-    schedule_create_output_schema, schedule_create_parameters, schedule_edit_output_schema,
-    schedule_edit_parameters, schedule_list_output_schema, schedule_list_parameters,
-    schedule_view_output_schema, schedule_view_parameters,
+    schedule_create_output_schema, schedule_create_parameters, schedule_create_parameters_with,
+    schedule_edit_output_schema, schedule_edit_parameters, schedule_list_output_schema,
+    schedule_list_parameters, schedule_view_output_schema, schedule_view_parameters,
 };
 
 /// The `ask_user_question` parameter table (the catalog-frozen base).

@@ -2,12 +2,16 @@
 //! single-session search, filters, streaming, forks, and incremental indexing.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use fr_session_search_sqlite::index::{ResolvedConfig, SearchProvider};
 use fr_session_search_sqlite::source::{
     IndexedEvent, PersistenceWire, SessionRead, SessionSnapshot,
 };
+use fr_session_search_sqlite::warmup::WarmupWorker;
 use fr_wire::event::SessionEvent;
 use fr_wire::header::SessionHeader;
 use fr_wire::session_search::{
@@ -27,6 +31,7 @@ struct Stored {
 #[derive(Debug, Default)]
 struct FakeStore {
     sessions: Mutex<HashMap<String, Stored>>,
+    lists: AtomicUsize,
 }
 
 impl FakeStore {
@@ -84,6 +89,7 @@ impl FakeStore {
 
 impl PersistenceWire for FakeStore {
     fn list(&self) -> Result<Vec<SessionSnapshot>, String> {
+        self.lists.fetch_add(1, Ordering::Relaxed);
         let sessions = self.sessions.lock().expect("lock");
         Ok(sessions
             .values()
@@ -855,4 +861,101 @@ fn a_live_event_waits_for_the_missing_stored_prefix() {
     );
     assert_eq!(ids(&provider, json!({ "query": "freshly" })), vec!["gap"]);
     assert_eq!(ids(&provider, json!({ "query": "first" })), vec!["gap"]);
+}
+
+#[test]
+fn warmup_indexes_in_the_background_after_its_delay() {
+    let store = Arc::new(FakeStore::default());
+    store.put(
+        "warm",
+        Some("/work"),
+        1000,
+        vec![prompt(0, 1000, "warmup needle")],
+    );
+    let path = temp_index("warmup");
+    let resolved = ResolvedConfig::from_value(&json!({
+        "index-path": path,
+        "build-sessions": 100,
+        "build-slice-ms": 60_000,
+        "refresh-interval-ms": 0,
+        "active-search-refresh-ms": 0,
+        "warmup": true,
+        "warmup-delay-ms": 1,
+        "background-pause-ms": 1,
+        "max-warmup-pause-ms": 5,
+        "warmup-cooldown-multiplier": 1.0,
+    }))
+    .expect("config");
+    let provider = Arc::new(SearchProvider::new(
+        resolved.clone(),
+        Arc::clone(&store) as Arc<dyn PersistenceWire>,
+    ));
+    let mut worker = WarmupWorker::spawn(Arc::clone(&provider), &resolved).expect("worker");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut indexed = false;
+    while Instant::now() < deadline {
+        if let Ok(conn) = rusqlite::Connection::open(&path)
+            && let Ok(count) = conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            && count > 0
+        {
+            indexed = true;
+            break;
+        }
+        thread::park_timeout(Duration::from_millis(10));
+    }
+    assert!(
+        indexed,
+        "the warmup worker indexed the session without a query"
+    );
+    assert!(
+        store.lists.load(Ordering::Relaxed) > 0,
+        "warmup listed the store"
+    );
+    worker.shutdown();
+    provider.close();
+}
+
+#[test]
+fn warmup_disabled_spawns_no_worker_and_shutdown_interrupts_the_delay() {
+    let store = Arc::new(FakeStore::default());
+    let disabled = ResolvedConfig::from_value(&json!({
+        "index-path": ":memory:",
+        "warmup": false,
+    }))
+    .expect("config");
+    let provider = Arc::new(SearchProvider::new(
+        disabled.clone(),
+        Arc::clone(&store) as Arc<dyn PersistenceWire>,
+    ));
+    assert!(
+        WarmupWorker::spawn(Arc::clone(&provider), &disabled).is_none(),
+        "warmup false spawns no worker"
+    );
+    provider.close();
+
+    let delayed = ResolvedConfig::from_value(&json!({
+        "index-path": ":memory:",
+        "warmup": true,
+        "warmup-delay-ms": 60_000,
+    }))
+    .expect("config");
+    let provider = Arc::new(SearchProvider::new(
+        delayed.clone(),
+        Arc::clone(&store) as Arc<dyn PersistenceWire>,
+    ));
+    let mut worker = WarmupWorker::spawn(Arc::clone(&provider), &delayed).expect("worker");
+    let started = Instant::now();
+    worker.shutdown();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "shutdown interrupts the warmup delay instead of waiting it out"
+    );
+    assert_eq!(
+        store.lists.load(Ordering::Relaxed),
+        0,
+        "the stopped worker never ran a slice"
+    );
+    provider.close();
 }

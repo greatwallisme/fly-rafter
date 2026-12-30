@@ -305,7 +305,7 @@ fn probe(state: &ShellState, request: &Value) -> Result<Value, String> {
     let connection =
         Connection::start_deferred(entry.server.clone(), probe_policy, Arc::new(seams));
     let outcome = connection.startup_within(Duration::from_millis(entry.startup_timeout_ms));
-    let reply = outcome.map_or_else(
+    let mut reply = outcome.map_or_else(
         || {
             json!({
                 "ok": false,
@@ -314,24 +314,31 @@ fn probe(state: &ShellState, request: &Value) -> Result<Value, String> {
                     "mcp-manager: probe timed out after {}ms",
                     entry.startup_timeout_ms
                 ),
-                "closeConfirmed": true,
             })
         },
         |outcome| {
             outcome.error.map_or_else(
-                || json!({ "ok": true, "closeConfirmed": true }),
+                || json!({ "ok": true }),
                 |message| {
                     json!({
                         "ok": false,
                         "stage": "connect",
                         "message": message,
-                        "closeConfirmed": true,
                     })
                 },
             )
         },
     );
-    connection.dispose();
+    let close = connection.dispose();
+    if let Some(object) = reply.as_object_mut() {
+        object.insert(
+            "closeConfirmed".to_owned(),
+            Value::Bool(close.close_confirmed),
+        );
+        if let Some(error) = close.cleanup_error {
+            object.insert("cleanupError".to_owned(), Value::String(error));
+        }
+    }
     Ok(reply)
 }
 

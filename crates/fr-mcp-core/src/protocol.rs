@@ -162,6 +162,18 @@ pub struct Handshake {
 /// the generation instead of half-talking under a vocabulary we do not
 /// implement).
 pub fn handshake(transport: &dyn Transport) -> Result<Handshake, ProtocolError> {
+    handshake_within(transport, Duration::from_secs(30))
+}
+
+/// Runs the initialize handshake with an explicit request deadline.
+///
+/// # Errors
+///
+/// The [`handshake`] refusal family, with `Timeout` on deadline expiry.
+pub fn handshake_within(
+    transport: &dyn Transport,
+    timeout: Duration,
+) -> Result<Handshake, ProtocolError> {
     let reply = transport.request(
         "initialize",
         json!({
@@ -169,7 +181,7 @@ pub fn handshake(transport: &dyn Transport) -> Result<Handshake, ProtocolError> 
             "capabilities": {},
             "clientInfo": { "name": CLIENT_NAME, "version": CLIENT_VERSION },
         }),
-        Duration::from_secs(30),
+        timeout,
         &Arc::new(AtomicBool::new(false)),
     )?;
     let protocol_version = reply

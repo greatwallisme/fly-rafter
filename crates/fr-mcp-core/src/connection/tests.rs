@@ -465,6 +465,8 @@ pub(super) fn stdio_config(
         env: BTreeMap::new(),
         cwd: None,
         tool_call_timeout_ms: timeout_ms,
+        startup_timeout_ms: None,
+        close_timeout_ms: None,
         fail_on_startup_error,
         max_instruction_bytes: 32_768,
         reconnect: crate::config::ReconnectConfig::default(),
@@ -961,11 +963,83 @@ fn dispose_is_bounded_when_the_supervisor_is_parked() {
             >= 2
     });
     let started = Instant::now();
-    connection.dispose();
+    let result = connection.dispose();
     assert!(
         started.elapsed() < Duration::from_millis(super::GENERATION_CLOSE_TIMEOUT_MS + 2_000),
         "dispose returns inside the close barrier instead of joining a parked supervisor"
     );
+    assert!(!result.close_confirmed);
+    assert_eq!(
+        result.cleanup_error.as_deref(),
+        Some("MCP cleanup did not settle")
+    );
+}
+
+#[test]
+fn dispose_reports_the_configured_close_budget_result() {
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let mut config = stdio_config("demo", false, 60_000.0);
+    if let ServerConfig::Stdio {
+        close_timeout_ms, ..
+    } = &mut config
+    {
+        *close_timeout_ms = Some(50);
+    }
+    let connection = Connection::start(config, policy(false, 1.0, 10), seams.erased());
+    assert!(connection.startup().error.is_none());
+    transport.set_delay(Duration::from_secs(30));
+    transport.push_notification(crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED, &json!({}));
+    wait_for(Duration::from_secs(2), || {
+        transport
+            .list_threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+            >= 2
+    });
+    let started = Instant::now();
+    let result = connection.dispose();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the configured close budget bounds the barrier"
+    );
+    assert!(!result.close_confirmed);
+    assert_eq!(
+        result.cleanup_error.as_deref(),
+        Some("MCP cleanup did not settle")
+    );
+    assert!(
+        matches!(
+            connection.status(),
+            ConnectionStatus::Closed { result } if !result.close_confirmed
+        ),
+        "the closed status carries the cleanup result"
+    );
+}
+
+#[test]
+fn a_configured_startup_budget_times_out_the_attempt() {
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    transport.set_delay(Duration::from_secs(30));
+    let mut config = stdio_config("demo", false, 60_000.0);
+    if let ServerConfig::Stdio {
+        startup_timeout_ms, ..
+    } = &mut config
+    {
+        *startup_timeout_ms = Some(50);
+    }
+    let connection = Connection::start(config, policy(false, 1.0, 10), seams.erased());
+    let started = Instant::now();
+    let outcome = connection.startup();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the startup budget bounds the first attempt"
+    );
+    let error = outcome.error.expect("the budget fails the attempt");
+    assert!(error.contains("startup timed out"), "{error}");
+    let _ = connection.dispose();
 }
 
 #[test]
@@ -978,7 +1052,9 @@ fn dispose_quiesces_and_unregisters() {
         seams.erased(),
     );
     assert!(connection.startup().error.is_none());
-    connection.dispose();
+    let result = connection.dispose();
+    assert!(result.close_confirmed);
+    assert_eq!(result.cleanup_error, None);
     assert_eq!(seams.registered_names(), ["mcp__demo__alpha"]);
     assert_eq!(
         seams

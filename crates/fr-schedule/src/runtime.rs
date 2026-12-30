@@ -528,32 +528,89 @@ pub fn run_now(
 }
 
 /// Whether a still-running or previously delivered task holds its slot
-/// (dsh `recoverOutstandingExecution`, reduced to live status).
-fn recover_outstanding_execution(schedules: &Schedules, task: &ScheduleTask) -> bool {
+/// (dsh `recoverOutstandingExecution`): a stored last delivery whose
+/// message still pends in the target Session's inbox is restored and
+/// requeued (an idle Agent is woken with the same message identity), so
+/// a Host restart neither drops the reminder nor creates a second one.
+pub(crate) fn recover_outstanding_execution(schedules: &Schedules, task: &ScheduleTask) -> bool {
     if schedules.is_execution_active(task.record.id()) {
         return true;
     }
     let Some(receipt) = &task.last_delivery else {
         return false;
     };
-    if schedules
-        .seams()
+    let seams = schedules.seams();
+    if seams
         .archived_session_ids()
         .iter()
         .any(|archived| archived == &receipt.target_session_id)
     {
         return false;
     }
-    if schedules
-        .seams()
-        .agent_status(&receipt.target_session_id)
-        .as_deref()
-        == Some("running")
-    {
-        schedules.hold_execution(task.record.id());
-        return true;
+    if let Err(error) = seams.resolve_agent(&receipt.target_session_id) {
+        eprintln!(
+            "schedule: could not restore the last delivery's Session for task \"{}\": {error}",
+            task.record.id()
+        );
+        return false;
     }
-    false
+    let messages = match seams.inbox_messages(&receipt.target_session_id) {
+        Ok(messages) => messages,
+        Err(error) => {
+            eprintln!(
+                "schedule: could not read the inbox of task \"{}\"'s target Session: {error}",
+                task.record.id()
+            );
+            return false;
+        }
+    };
+    let Some(message) = messages
+        .iter()
+        .find(|message| {
+            message.get("id").and_then(Value::as_str) == Some(receipt.message_id.as_str())
+        })
+        .cloned()
+    else {
+        return false;
+    };
+    let Ok(tasks) = schedules.tasks() else {
+        eprintln!(
+            "schedule: could not list tasks while recovering task \"{}\": the store was unreadable",
+            task.record.id()
+        );
+        return false;
+    };
+    let held: Vec<String> = tasks
+        .into_iter()
+        .filter(|(_, candidate)| {
+            !matches!(candidate.target, ScheduleStoredTarget::New { .. })
+                && candidate.last_delivery.as_ref().is_some_and(|delivery| {
+                    delivery.message_id == receipt.message_id
+                        && delivery.target_session_id == receipt.target_session_id
+                })
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in &held {
+        schedules.hold_execution(id);
+    }
+    if seams.agent_status(&receipt.target_session_id).as_deref() == Some("idle") {
+        let recovered = seams
+            .remove_inbox_message(&receipt.target_session_id, &receipt.message_id)
+            .and_then(|()| seams.followup(&receipt.target_session_id, &message))
+            .and_then(|()| seams.flush(&receipt.target_session_id));
+        if let Err(error) = recovered {
+            for id in &held {
+                schedules.release_execution(id);
+            }
+            eprintln!(
+                "schedule: recovered reminder for task \"{}\" was not acknowledged: {error}",
+                task.record.id()
+            );
+            return false;
+        }
+    }
+    held.iter().any(|id| id == task.record.id())
 }
 
 /// Resolves the delivery target and its live Agent (dsh

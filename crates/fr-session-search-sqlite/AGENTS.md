@@ -21,13 +21,15 @@
 - `src/writer.rs` — 会话/路径/doc/标题写入与 fork 共享复制。
 - `src/searcher.rs` — 跨会话与单会话排序读取（postings/短词扫描/摘录）。
 - `src/source.rs` — 持久化 wire 读取、live 缓冲、revision/前缀哈希增量、build slice、`ensure`。
-- `src/index.rs` — provider 服务（capabilities/stream/search/searchSession/close）与配置解析。
+- `src/index.rs` — provider 服务（capabilities/stream/search/searchSession/background_slice/close）与配置解析。
+- `src/warmup.rs` — 插件自有 warmup 线程：`warmup-delay-ms` 后按 slice 时长×`warmup-cooldown-multiplier` 缩放、受 `background-pause-ms` 下限与 `max-warmup-pause-ms` 上限约束，idle/关闭即停，teardown 先 join 再关闭 provider。
 - `src/plugin_shell.rs` — dylib 壳：descriptor、setup、serve、on_event、导出表。
 - `src/sql.rs` + `resources/sql/schema.sql` — dsh SQL 语句与 schema 逐字。
 
 ## 数据流与状态机
 
 - 查询 → `stream`/`search`/`searchSession` → 打开/复用索引 → `update`（flush live、点 stat、按 revision 列表、build slice）→ 搜索器排序/摘录 → 帧/结果。
+- 激活期 `warmup: true` 时启动 paced warmup 线程：到期后循环 `background_slice`（`update(false)`），无查询也会后台建索引。
 - 索引按 `[persistenceId, optionsKey]` 哈希命名于 `<FR_HOME>/cache/session-search/`；store 或抽取选项变化时重建。
 - fork 仅在父前缀哈希匹配时共享父路径；live 事件按 seq 缓冲，缺口回退持久化读取。
 

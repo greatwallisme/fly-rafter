@@ -38,7 +38,7 @@
     "crates/fr-mcp-core/src/connection.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1710,
+      "lines": 1650,
       "reason": "dsh 0.4 mcp-manager: Connection runtime status tracking (connecting/connected/reconnecting/failed/closed) and on-demand toolLoading registration flag"
     },
     "crates/fr-permission-presets/src/lib.rs": {
@@ -156,7 +156,7 @@
     "crates/fr-tools-builtin/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2391,
+      "lines": 2365,
       "reason": "dsh 0.4 deviation fixes: sidechat host (fr-web-api plugin_shell/aux_rpc rows, fr-tools-builtin service/tools sidechat policy section + sideConversations projection seam); no unrelated growth"
     },
     "crates/fr-tools-builtin/src/session_query.rs": {

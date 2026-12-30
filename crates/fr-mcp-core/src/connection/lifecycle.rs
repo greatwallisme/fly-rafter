@@ -43,7 +43,7 @@ impl Connection {
             return true;
         }
         live.transport.close();
-        self.unregister_generation_tools(live);
+        let _ = self.unregister_generation_tools(live);
         self.withdraw_hub();
         crate::diagnostics::line(format!(
             "fr: mcp-client({}): connection attempt landed after disposal — tools, announcement, and instructions withdrawn",

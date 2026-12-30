@@ -18,7 +18,9 @@ use crate::render;
 use crate::shell_env::ShellEnvRegistry;
 use crate::tools;
 
+mod goal;
 mod plan;
+mod schedule;
 pub(crate) mod sidechat;
 
 /// The service name this face provides.
@@ -205,6 +207,7 @@ pub const METHOD_TODO_REMINDER_FOLD: u32 = 929;
 /// settlement).
 pub const METHOD_TODO_REMINDER_PRE_STEP: u32 = 930;
 pub use crate::subagent_wait::METHOD_SUBAGENT_WAIT;
+pub use schedule::METHOD_SCHEDULE_LIMITS;
 /// The `sidechat:policy` section name (dsh `SIDECHAT_SECTION_NAME`).
 pub const SIDECHAT_SECTION_NAME: &str = "sidechat:policy";
 /// The `sidechat:policy` text (dsh 0.4.0 `client-ui-sidechat/src/policy.ts`
@@ -1525,6 +1528,7 @@ impl BuiltinTools {
             METHOD_SUBAGENT_WAIT => {
                 return crate::subagent_wait::serve(self.schedule_link.as_ref(), &request);
             }
+            METHOD_SCHEDULE_LIMITS => self.serve_schedule_limits(&request)?,
             METHOD_TODO_REMINDER_PRE_STEP => {
                 let session = request
                     .get("agent")
@@ -1632,36 +1636,6 @@ impl BuiltinTools {
             registrations.push(registration);
         }
         Ok(json!({ "agent": agent, "registrations": registrations }))
-    }
-
-    /// Serves one goal tool body: decodes the execution frame, runs
-    /// the goal body, and maps the outcome onto the wire body protocol
-    /// (the coded error family keeps its code).
-    fn serve_goal_body(
-        &self,
-        body: impl Fn(
-            &crate::goal_service::Goals,
-            Value,
-            Option<&str>,
-        ) -> Result<Value, crate::tools::BodyError>,
-        call: &Value,
-    ) -> Result<Vec<u8>, String> {
-        let agent = call.get("agent").and_then(Value::as_str);
-        let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-        match body(&self.goals, arguments, agent) {
-            Ok(value) => serde_json::to_vec(&json!({ "value": value }))
-                .map_err(|error| format!("body reply encode failed: {error}")),
-            Err(error) => {
-                let body = match error.code {
-                    Some(code) => {
-                        json!({ "error": { "code": code, "message": error.message, "name": error.name } })
-                    }
-                    None => json!({ "error": { "message": error.message, "name": error.name } }),
-                };
-                serde_json::to_vec(&body)
-                    .map_err(|error| format!("body error encode failed: {error}"))
-            }
-        }
     }
 
     /// Serves one job tool body: the same wire body protocol over the

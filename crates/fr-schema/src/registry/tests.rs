@@ -1008,24 +1008,28 @@ fn builtin_config_pins_session_query_defaults() {
     let rows = projected
         .pointer("/anyOf/0/properties")
         .expect("projection properties");
-    for (key, expected) in [
-        ("max-search-results", 100),
-        ("search-timeout-ms", 30_000),
-        ("default-limit", 20),
-        ("max-limit", 100),
-        ("snippet-chars", 240),
-        ("persisted-read-concurrency", 4),
-        ("prepared-session-cache-size", 5),
-    ] {
+    for (key, expected) in [("max-search-results", 100), ("search-timeout-ms", 30_000)] {
         let row = rows
             .get(key)
             .unwrap_or_else(|| panic!("projection carries {key}"));
         assert_eq!(row.get("default"), Some(&serde_json::json!(expected)));
     }
-    assert_eq!(
-        rows.get("journal-mode").expect("row").get("default"),
-        Some(&serde_json::json!("wal"))
-    );
+    // The 0.2.1 session-query/search-index keys left the row: the search
+    // provider has its own schema row and the session-query engine runs
+    // the baked defaults.
+    for key in [
+        "journal-mode",
+        "default-limit",
+        "max-limit",
+        "snippet-chars",
+        "persisted-read-concurrency",
+        "prepared-session-cache-size",
+    ] {
+        assert!(
+            rows.get(key).is_none(),
+            "the builtin row no longer declares {key}"
+        );
+    }
 }
 
 /// The 16f web groups ride as the seven nested package sections
@@ -1386,10 +1390,10 @@ fn builtin_config_pins_session_query_probes() {
             &serde_json::json!({
                 "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                 "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "journal-mode": "memory",
+                "max-search-results": 1.5,
             })
         ),
-        "value not in candidates"
+        "expected integer"
     );
     assert!(
         violations_empty(
@@ -1399,12 +1403,6 @@ fn builtin_config_pins_session_query_probes() {
                 "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                 "max-search-results": 1,
                 "search-timeout-ms": 30_000,
-                "journal-mode": "wal",
-                "default-limit": 1,
-                "max-limit": 100,
-                "snippet-chars": 240,
-                "persisted-read-concurrency": 4,
-                "prepared-session-cache-size": 5,
             })
         ),
         "the boundary values validate"
@@ -1414,39 +1412,29 @@ fn builtin_config_pins_session_query_probes() {
 #[test]
 fn builtin_config_pins_session_query_boundaries() {
     let schema = lookup("fr-tools-builtin").expect("the builtin-tools declaration");
-    assert_eq!(
-        first_message(
-            schema,
-            &serde_json::json!({
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "max-limit": 9_007_199_254_740_992i64,
-            })
-        ),
-        "above maximum"
-    );
-    assert_eq!(
-        first_message(
-            schema,
-            &serde_json::json!({
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "prepared-session-cache-size": 9_007_199_254_740_992i64,
-            })
-        ),
-        "above maximum"
-    );
-    assert_eq!(
-        first_message(
-            schema,
-            &serde_json::json!({
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "default-limit": 1.5,
-            })
-        ),
-        "expected integer"
-    );
+    for key in [
+        "journal-mode",
+        "default-limit",
+        "max-limit",
+        "snippet-chars",
+        "persisted-read-concurrency",
+        "prepared-session-cache-size",
+    ] {
+        let mut value = serde_json::json!({
+            "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+        });
+        value
+            .as_object_mut()
+            .expect("object")
+            .insert(key.to_owned(), serde_json::json!(1));
+        let violations = validate(schema, &value);
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.message.contains("unknown key")),
+            "the stale key {key} is refused as unknown: {violations:?}"
+        );
+    }
 }
 
 /// The dsh-tool-ask-user and dsh-plan-mode rows plus the two
@@ -1501,41 +1489,23 @@ fn builtin_config_pins_ask_user_plan_mode_and_read_bounds() {
         ),
         "the minimal builtin row validates (the plan-mode section is baked, not configured)"
     );
-    // The two session-read bound probes: snippet chars floor and
-    // the persisted read concurrency band.
-    assert_eq!(
-        first_message(
-            schema,
-            &serde_json::json!({
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "snippet-chars": 0,
-            })
-        ),
-        "below minimum"
-    );
-    assert_eq!(
-        first_message(
-            schema,
-            &serde_json::json!({
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "persisted-read-concurrency": 0,
-            })
-        ),
-        "below minimum"
-    );
-    assert_eq!(
-        first_message(
-            schema,
-            &serde_json::json!({
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "persisted-read-concurrency": 9_007_199_254_740_992i64,
-            })
-        ),
-        "above maximum"
-    );
+    // The session-read bound keys moved out of this row: the search
+    // provider declares its own limits and the session-query engine runs
+    // the baked defaults.
+    for key in ["snippet-chars", "persisted-read-concurrency"] {
+        let mut value = serde_json::json!({
+            "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+        });
+        value
+            .as_object_mut()
+            .expect("object")
+            .insert(key.to_owned(), serde_json::json!(0));
+        let message = first_message(schema, &value);
+        assert!(
+            message.contains("unknown key"),
+            "the stale key {key} is refused as unknown: {message}"
+        );
+    }
 }
 
 /// The 16e tool-terminal and merged persistent family ride the

@@ -94,170 +94,181 @@ impl LoopDriver {
             .tools_mut()
             .capture_step()
             .map_err(DriverError::Tool)?;
-        let facts = AssembleFacts {
-            provider: Some(model_selection.provider.clone()),
-            model: Some(model_selection.model.clone()),
-            reasoning_effort: model_selection.reasoning_effort.clone(),
-            committed_sections: Some(
-                committed
-                    .sections
-                    .iter()
-                    .map(|section| section.name.clone())
-                    .collect(),
-            ),
-            tool_step: Some(tool_step),
-        };
-        let assembly = match self.seams.prompt_mut().assemble(&facts) {
-            Ok(assembly) => assembly,
-            Err(error) => {
-                self.seams.tools_mut().release_step(tool_step);
-                return Err(DriverError::Prompt(error));
-            }
-        };
-        self.poll()?;
-        // The kernel chain runs the bus listeners first (dsh: one kernel
-        // waterfall wraps every listener and the default tail; the fr port
-        // keeps the in-process registry as the middle layer and the
-        // runtime-context tail as the innermost). An untouched chain
-        // reports the original payload bytes (the identity continuation);
-        // a short-circuiting listener's chain value is the decision JSON.
-        let wire = PreStepEventPayload {
-            session_id: self.io.session_id().as_str().to_owned(),
-            messages: claimed,
-            turn,
-            step,
-            model_selection: model_selection.clone(),
-        };
-        let bytes = serde_json::to_vec(&wire).map_err(|error| {
-            DriverError::Dispatch(format!("pre-step payload encode failed: {error}"))
-        })?;
-        // The instructions fold needs the claimed batch after the
-        // waterfall consumed it (dsh's listener closes over `messages`).
-        let claimed_copy = self
-            .seams
-            .instructions_present()
-            .then(|| wire.messages.clone());
-        let reply = self
-            .io
-            .events()
-            .outbound()
-            .dispatch(EVENT_PRE_STEP, WATERFALL_MODE, &bytes)
-            .map_err(|error| pre_step_dispatch_error(&error))?;
-        let decision = if reply == bytes {
-            let runtime_context = self.journal.runtime_context();
-            let next_id = self.io.next_id_ref();
-            let joined = assembly.joined_sections.clone();
-            let sections = assembly.context_sections.clone();
-            self.io.events().waterfall_pre_step(
-                PreStepPayload {
-                    messages: wire.messages,
-                    turn,
-                    step,
-                    model_selection,
-                },
-                Box::new(move |payload| {
-                    let context = runtime_context.project(&joined, &sections, next_id);
-                    let mut messages = payload.messages;
-                    if let Some(context) = context {
-                        messages.push(context);
-                    }
-                    PreStepDecision::Enter {
-                        messages,
-                        starts_request_series: false,
-                    }
-                }),
-            )
-        } else {
-            let decision = decode_pre_step_decision(&reply)?;
-            // The kernel chain short-circuited, so the in-process
-            // runtime-context tail (the innermost continuation in dsh's
-            // single waterfall) never ran. dsh's order is
-            // `[...claimed, context, reading]`: the prepended listener
-            // appends after a tail that has already put the snapshot in
-            // the batch. A short-circuiting listener appends its own
-            // messages after the batch it received, so every message past
-            // the claimed prefix is a post-context append and the snapshot
-            // belongs before them.
-            {
-                let (inbox, touched_paths) = self.state.inbox_and_touched_mut();
-                let flow = InstructionFlow::new(
-                    inbox,
-                    self.journal.runtime_context(),
-                    self.io.next_id_ref(),
-                    touched_paths,
-                    self.seams.reads_mut(),
-                );
-                flow.insert_runtime_context_after_batch(
-                    decision,
-                    &wire.messages,
-                    &assembly.joined_sections,
-                    &assembly.context_sections,
+        // Every early return after `capture_step` must release the step;
+        // the unified release below covers all `?` paths (dsh's preStep
+        // releases the ToolStep in a finally-equivalent scope).
+        let prepared: Result<PreparedStep, DriverError> = (|| {
+            let facts = AssembleFacts {
+                provider: Some(model_selection.provider.clone()),
+                model: Some(model_selection.model.clone()),
+                reasoning_effort: model_selection.reasoning_effort.clone(),
+                committed_sections: Some(
+                    committed
+                        .sections
+                        .iter()
+                        .map(|section| section.name.clone())
+                        .collect(),
+                ),
+                tool_step: Some(tool_step),
+            };
+            let assembly = self
+                .seams
+                .prompt_mut()
+                .assemble(&facts)
+                .map_err(DriverError::Prompt)?;
+            self.poll()?;
+            // The kernel chain runs the bus listeners first (dsh: one kernel
+            // waterfall wraps every listener and the default tail; the fr port
+            // keeps the in-process registry as the middle layer and the
+            // runtime-context tail as the innermost). An untouched chain
+            // reports the original payload bytes (the identity continuation);
+            // a short-circuiting listener's chain value is the decision JSON.
+            let wire = PreStepEventPayload {
+                session_id: self.io.session_id().as_str().to_owned(),
+                messages: claimed,
+                turn,
+                step,
+                model_selection: model_selection.clone(),
+            };
+            let bytes = serde_json::to_vec(&wire).map_err(|error| {
+                DriverError::Dispatch(format!("pre-step payload encode failed: {error}"))
+            })?;
+            // The instructions fold needs the claimed batch after the
+            // waterfall consumed it (dsh's listener closes over `messages`).
+            let claimed_copy = self
+                .seams
+                .instructions_present()
+                .then(|| wire.messages.clone());
+            let reply = self
+                .io
+                .events()
+                .outbound()
+                .dispatch(EVENT_PRE_STEP, WATERFALL_MODE, &bytes)
+                .map_err(|error| pre_step_dispatch_error(&error))?;
+            let decision = if reply == bytes {
+                let runtime_context = self.journal.runtime_context();
+                let next_id = self.io.next_id_ref();
+                let joined = assembly.joined_sections.clone();
+                let sections = assembly.context_sections.clone();
+                self.io.events().waterfall_pre_step(
+                    PreStepPayload {
+                        messages: wire.messages,
+                        turn,
+                        step,
+                        model_selection,
+                    },
+                    Box::new(move |payload| {
+                        let context = runtime_context.project(&joined, &sections, next_id);
+                        let mut messages = payload.messages;
+                        if let Some(context) = context {
+                            messages.push(context);
+                        }
+                        PreStepDecision::Enter {
+                            messages,
+                            starts_request_series: false,
+                        }
+                    }),
                 )
-            }
-        };
-        self.poll()?;
-        // The skills pre-step transform (the 16f batch-2 service band):
-        // called only on an `Enter` decision (dsh both pre-step
-        // listeners early-return a reject untouched), after the
-        // runtime-context tail and before the workspace-instructions
-        // fold — the skill injections land last in the batch.
-        let decision = match self.seams.skills_mut() {
-            None => decision,
-            Some(bridge) => match decision {
-                PreStepDecision::Reject => decision,
-                PreStepDecision::Enter {
-                    messages,
-                    starts_request_series,
-                } => {
-                    let messages = bridge
-                        .pre_step(self.io.session_id().as_str(), messages)
-                        .map_err(DriverError::Skills)?;
-                    PreStepDecision::Enter {
-                        messages,
-                        starts_request_series,
-                    }
-                }
-            },
-        };
-        let decision = match self.seams.take_instructions() {
-            None => decision,
-            Some(mut bridge) => {
-                let folded = {
+            } else {
+                let decision = decode_pre_step_decision(&reply)?;
+                // The kernel chain short-circuited, so the in-process
+                // runtime-context tail (the innermost continuation in dsh's
+                // single waterfall) never ran. dsh's order is
+                // `[...claimed, context, reading]`: the prepended listener
+                // appends after a tail that has already put the snapshot in
+                // the batch. A short-circuiting listener appends its own
+                // messages after the batch it received, so every message past
+                // the claimed prefix is a post-context append and the snapshot
+                // belongs before them.
+                {
                     let (inbox, touched_paths) = self.state.inbox_and_touched_mut();
-                    let mut flow = InstructionFlow::new(
+                    let flow = InstructionFlow::new(
                         inbox,
                         self.journal.runtime_context(),
                         self.io.next_id_ref(),
                         touched_paths,
                         self.seams.reads_mut(),
                     );
-                    flow.instructions_fold(
-                        bridge.as_mut(),
-                        claimed_copy.as_deref().unwrap_or_default(),
+                    flow.insert_runtime_context_after_batch(
                         decision,
-                        step,
+                        &wire.messages,
+                        &assembly.joined_sections,
+                        &assembly.context_sections,
                     )
-                };
-                self.seams.restore_instructions(bridge);
-                folded?
-            }
-        };
-        let decision = self.append_route_change_notice(decision, &options, claimed_count, step);
-        Ok(match decision {
-            PreStepDecision::Reject => {
+                }
+            };
+            self.poll()?;
+            // The skills pre-step transform (the 16f batch-2 service band):
+            // called only on an `Enter` decision (dsh both pre-step
+            // listeners early-return a reject untouched), after the
+            // runtime-context tail and before the workspace-instructions
+            // fold — the skill injections land last in the batch.
+            let decision = match self.seams.skills_mut() {
+                None => decision,
+                Some(bridge) => match decision {
+                    PreStepDecision::Reject => decision,
+                    PreStepDecision::Enter {
+                        messages,
+                        starts_request_series,
+                    } => {
+                        let messages = bridge
+                            .pre_step(self.io.session_id().as_str(), messages)
+                            .map_err(DriverError::Skills)?;
+                        PreStepDecision::Enter {
+                            messages,
+                            starts_request_series,
+                        }
+                    }
+                },
+            };
+            let decision = match self.seams.take_instructions() {
+                None => decision,
+                Some(mut bridge) => {
+                    let folded = {
+                        let (inbox, touched_paths) = self.state.inbox_and_touched_mut();
+                        let mut flow = InstructionFlow::new(
+                            inbox,
+                            self.journal.runtime_context(),
+                            self.io.next_id_ref(),
+                            touched_paths,
+                            self.seams.reads_mut(),
+                        );
+                        flow.instructions_fold(
+                            bridge.as_mut(),
+                            claimed_copy.as_deref().unwrap_or_default(),
+                            decision,
+                            step,
+                        )
+                    };
+                    self.seams.restore_instructions(bridge);
+                    folded?
+                }
+            };
+            let decision = self.append_route_change_notice(decision, &options, claimed_count, step);
+            Ok(match decision {
+                PreStepDecision::Reject => PreparedStep::Reject,
+                PreStepDecision::Enter {
+                    messages,
+                    starts_request_series,
+                } => PreparedStep::Enter(EnterStep {
+                    messages,
+                    starts_request_series,
+                    assembly,
+                    tool_step: Some(tool_step),
+                }),
+            })
+        })();
+        match prepared {
+            Ok(PreparedStep::Enter(step)) => Ok(PreparedStep::Enter(step)),
+            Ok(PreparedStep::Reject) => {
                 self.seams.tools_mut().release_step(tool_step);
-                PreparedStep::Reject
+                Ok(PreparedStep::Reject)
             }
-            PreStepDecision::Enter {
-                messages,
-                starts_request_series,
-            } => PreparedStep::Enter(EnterStep {
-                messages,
-                starts_request_series,
-                assembly,
-                tool_step: Some(tool_step),
-            }),
-        })
+            Err(error) => {
+                self.seams.tools_mut().release_step(tool_step);
+                Err(error)
+            }
+        }
     }
 
     /// Appends the model-selection notice to an admitted batch (dsh
