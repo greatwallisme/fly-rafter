@@ -82,6 +82,25 @@ impl Connection {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
+    /// Whether the supervisor was asked to stop.
+    fn is_stopping(&self) -> bool {
+        self.control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stopping
+    }
+
+    /// Publishes the supervisor's terminal status when its loop ends: a
+    /// parked terminal failure keeps `failed`; a stop or dispose closes
+    /// the connection.
+    pub(super) fn settle_terminal_status(&self) {
+        let stopping = self.is_stopping();
+        let failed = matches!(self.status(), ConnectionStatus::Failed { .. });
+        if stopping || !failed {
+            self.set_status(&ConnectionStatus::Closed);
+        }
+    }
+
     /// Publishes one status change and notifies the listener.
     pub(super) fn set_status(&self, status: &ConnectionStatus) {
         let changed = {

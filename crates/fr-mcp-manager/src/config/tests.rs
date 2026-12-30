@@ -103,4 +103,9 @@ fn refuses_invalid_names_fields_and_transports() {
         &json!({ "transport": "stdio", "command": "x", "enabled": true }),
     )
     .expect("valid entry");
+    parse_entry(
+        "ok",
+        &json!({ "transport": "stdio", "command": "x", "server-name": "other" }),
+    )
+    .expect_err("server-name rejected in an entry");
 }

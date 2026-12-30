@@ -47,6 +47,11 @@ pub fn parse_entry(name: &str, value: &Value) -> Result<ManagedEntry, String> {
             "mcp-manager: server \"{name}\" entry must be an object"
         ));
     };
+    if map.contains_key("server-name") {
+        return Err(format!(
+            "mcp-manager: server \"{name}\" server-name is not accepted in an entry"
+        ));
+    }
     let enabled = match map.get("enabled") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(flag)) => *flag,

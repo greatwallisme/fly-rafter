@@ -367,6 +367,7 @@ fn rejects_invalid_pagination_with_invalid_args() {
         json!({ "offset": -1 }),
         json!({ "offset": 1.5 }),
         json!({ "offset": 9_007_199_254_740_992_i64 }),
+        json!({ "offset": i64::MIN }),
     ] {
         let error = resolve_page(&args).expect_err("invalid");
         assert_eq!(error.code.as_deref(), Some("INVALID_ARGS"), "{args}");

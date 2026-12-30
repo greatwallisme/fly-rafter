@@ -1075,7 +1075,7 @@ impl Connection {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             control.done = true;
         }
-        self.set_status(&ConnectionStatus::Closed);
+        self.settle_terminal_status();
         self.wakeup.notify_all();
     }
 

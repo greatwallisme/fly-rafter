@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{ConnSeams, Connection, Control, ResolvedReconnectPolicy, ServerConfig, Snapshot};
+use super::{
+    ConnSeams, Connection, ConnectionStatus, Control, ResolvedReconnectPolicy, ServerConfig,
+    Snapshot,
+};
 use crate::protocol::{NotificationListener, Transport};
 
 /// One scripted transport responder outcome.
@@ -725,6 +728,17 @@ fn startup_failure_dual_modes() {
         counter.load(Ordering::SeqCst),
         1,
         "a disabled policy never retries"
+    );
+    assert!(
+        matches!(
+            connection.status(),
+            ConnectionStatus::Failed {
+                reason: "reconnect-disabled",
+                ..
+            }
+        ),
+        "the terminal failure status survives the supervisor parking: {:?}",
+        connection.status()
     );
     connection.dispose();
 }

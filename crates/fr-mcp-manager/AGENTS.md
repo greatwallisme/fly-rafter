@@ -11,13 +11,13 @@
 
 ## 关键文件
 
-- `src/config.rs` — `servers` 映射解析：每条 entry 解析为 `fr-mcp-core` 的 `ServerConfig`（`server-name` = 映射键；`enabled` 默认 true；`startup-timeout-ms` 默认 30000 上限 2^31-1；`tool-loading` eager/on-demand；`close-timeout-ms` 接受并校验但 fr-mcp-core 关闭屏障固定 5s）；未知字段（含 `oauth`）拒绝。
+- `src/config.rs` — `servers` 映射解析：每条 entry 解析为 `fr-mcp-core` 的 `ServerConfig`（`server-name` = 映射键；`enabled` 默认 true；`startup-timeout-ms` 默认 30000 上限 2^31-1；`tool-loading` eager/on-demand；`close-timeout-ms` 接受并校验但 fr-mcp-core 关闭屏障固定 5s）；未知字段（含 `oauth` 与 entry 内 `server-name`）拒绝。
 - `src/plugin_shell.rs` — dylib 壳：`ShellState{link, host, inner}`；`mount` 用 `Connection::start_deferred` 挂载并安装状态监听（更新 statuses 并发 `mcp-manager/status` 事件）；`list`/`status`/`restart`/`probe`（临时连接 + 抑制注册的 `ProbeSeams`，`startup_within(startup_timeout_ms)` 有界）/`register`（owner = `caller_activation()`）/`unregister`/`when-settled`/`release-by-owner`；路由监听按 `server` 分派到对应连接的 `route_tool_frame`/`route_resources_frame`（带 session 的帧透传）。
 - `src/export.rs` — 导出表隔离（`#[cfg(not(test))]` 门控避免测试二进制链接 fr-mcp-core→fr-shell 的导出符号冲突）。
 
 ## 数据流与状态机
 
-- 状态形状对齐 dsh `McpConnectionStatus`：`connecting{attempt}` / `connected{toolCount, connectedAt}` / `reconnecting{attempt, maxAttempts, nextRetryAtMs, lastError}` / `failed{reason: "gave-up"|"reconnect-disabled", lastError}` / `closed`；manager 自有 `disabled`；`when-settled` 报告 `connecting{attempt:0}` 的名称。
+- 状态形状对齐 dsh `McpConnectionStatus`：`connecting{attempt}` / `connected{toolCount, connectedAt}` / `reconnecting{attempt, maxAttempts, nextRetryAtMs, lastError}` / `failed{reason: "gave-up"|"reconnect-disabled", lastError}` / `closed`；manager 自有 `disabled`；`when-settled` 报告 `connecting{attempt:0}` 的名称；`closed` 仅发布 `{state:"closed"}`（fr 不跟踪每世代关闭结果，dsh 的 `closed.result` 未携带——见 task_plan 偏差）。
 - 配置条目随 bundle 挂载（web/sdk bundle `mcp-manager` 行）；插件行经 `fr-mcp-manager-server` 注册并在卸载时由 `release-by-owner` 清理。
 
 ## 失败路径与不变量

@@ -115,7 +115,9 @@ fn safe_integer(value: &Value) -> Option<i64> {
     match value {
         Value::Number(number) => {
             if let Some(integer) = number.as_i64() {
-                return (integer.abs() <= MAX_SAFE_INTEGER).then_some(integer);
+                return (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER)
+                    .contains(&integer)
+                    .then_some(integer);
             }
             if let Some(unsigned) = number.as_u64() {
                 return i64::try_from(unsigned)
