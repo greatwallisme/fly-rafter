@@ -246,9 +246,13 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     // flipped on with this slice — the tool registers globally and only
     // cordis sessions see it through this row).
     ("tool-cordis", &["cordis_inspect"]),
-    // dsh `tool-presentation` (the presentation row: no tools, the mode
-    // face — handled by [`row_presentation_mode`]).
+    // dsh `tool-presentation` (legacy presentation row: no tools, the
+    // mode face — handled by [`row_presentation_mode`]).
     ("tool-presentation", &[]),
+    // dsh `tool-registry-native` / `tool-registry-ptc` (root registry rows;
+    // no tools of their own — the root selection face).
+    ("tool-registry-native", &[]),
+    ("tool-registry-ptc", &[]),
     // dsh `pty` (the minimal persistent-shell group's terminal backend;
     // no model-facing tools — the pty line stays host-side).
     ("pty", &[]),
@@ -448,8 +452,16 @@ fn walk_rows(plugins: &Value, plan: &mut ToolPlan) {
             }
             continue;
         }
-        // The presentation row (the synthetic name; the dsh
-        // `agent-tool-presentation` row).
+        // Root-registry rows (dsh `tool-registry-native` / `tool-registry-ptc`)
+        // and the legacy synthetic presentation row.
+        if id == "tool-registry-ptc" || name == "fr-agent-preset/registry-ptc" {
+            plan.mode = Some("ptc");
+            continue;
+        }
+        if id == "tool-registry-native" || name == "fr-agent-preset/registry-native" {
+            plan.mode = Some("native");
+            continue;
+        }
         if name == PRESENTATION_PLUGIN_NAME || id == "tool-presentation" {
             if let Some(mode) = row.get("config").and_then(|config| config.get("mode")) {
                 plan.mode = match mode.as_str() {
@@ -560,19 +572,13 @@ pub fn apply_plan(
     if let Err(error) = require_tools(link, fr_wire::services::tools::METHOD_RESTRICT, &restrict) {
         failures.push(format!("restrict: {error}"));
     }
-    // The presentation mode (only when the preset declares one).
-    // `replace` is the re-selection face: re-selecting a different preset
-    // is a new composition, so the old mode lifts instead of refusing
-    // (a preset without a mode row leaves a prior declaration standing —
-    // the wire arm's replace clears it only on a new declaration, so the
-    // executor also clears a stale mode when the plan declares none).
-    if let Some(mode) = plan.mode {
-        let present = json!({ "agent": agent, "mode": mode, "replace": true });
-        if let Err(error) =
-            require_tools(link, fr_wire::services::tools::METHOD_PRESENT_AS, &present)
-        {
-            failures.push(format!("presentAs: {error}"));
-        }
+    // The root registry selection: every preset re-selects its root
+    // (the native root when no root row is declared), replacing a prior
+    // preset's selection.
+    let kind = plan.mode.unwrap_or("native");
+    let root = json!({ "agent": agent, "kind": kind, "replace": true });
+    if let Err(error) = require_tools(link, fr_wire::services::tools::METHOD_SET_ROOT, &root) {
+        failures.push(format!("setRoot: {error}"));
     }
     // The search caps (only when the preset row carries the fact).
     if let Some(sample) = plan.sample_over_cap {

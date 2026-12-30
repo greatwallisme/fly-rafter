@@ -1,19 +1,35 @@
-// Rust guideline compliant 2026-11-07
+// Rust guideline compliant 2026-12-30
 //! The combined outer-output ledger (dsh `output-ledger.ts` 1:1).
 //!
-//! One run's logs, completion value and failure diagnostic share a single
-//! byte cap, and overflow is an explicit failure rather than an in-band
-//! substitution.
-//!
-//! The ledger counts the JSON serialization of the outer result: the
-//! log array syntax and string escaping are part of the budget (the
-//! empty logs array already costs two bytes, and every separator
-//! between entries costs one). Callers measure candidate completion
-//! values and failure messages with the same accounting before handing
-//! them in; the ledger owns the admission decision and the fixed
-//! overflow diagnostic.
+//! One run's ordered text and image output shares a single byte cap with
+//! the completion value or failure diagnostic. Overflow truncates the
+//! output prefix and marks `outputTruncated`; execution continues.
 
-use crate::json_text::{json_string_bytes_up_to, truncate_json_string_bytes};
+use serde_json::{Value, json};
+
+use crate::json_text::{
+    json_string_bytes_up_to, json_value_bytes_up_to, truncate_json_string_bytes,
+};
+
+/// One ordered program output entry (dsh `PtcOutput`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputEntry {
+    /// Captured text (concatenate adjacent entries without separators).
+    Text(String),
+    /// An inspected image attachment reference.
+    Image(Value),
+}
+
+impl OutputEntry {
+    /// The wire JSON spelling (`{type:'text',text}` / `{type:'image',attachment}`).
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Text(text) => json!({ "type": "text", "text": text }),
+            Self::Image(attachment) => json!({ "type": "image", "attachment": attachment }),
+        }
+    }
+}
 
 /// One settled run's outcome vocabulary (dsh `PtcRunFailure.kind`,
 /// restricted here to the ledger-reachable classes).
@@ -23,7 +39,7 @@ pub enum LedgerFailureKind {
     Exception,
     /// The completion value was not lossless JSON.
     InvalidOutput,
-    /// The serialized outer payload exceeded the configured cap.
+    /// The completion value exceeded the configured cap.
     OutputLimit,
     /// The program sent invalid or over-budget control traffic.
     Protocol,
@@ -67,8 +83,10 @@ pub struct LedgerFailure {
 /// sandbox facts, which the runtime adds around the ledger output).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerOutcome {
-    /// The retained log entries (a fitting prefix on overflow).
-    pub logs: Vec<String>,
+    /// The retained ordered output (a fitting prefix on overflow).
+    pub output: Vec<OutputEntry>,
+    /// Whether output or the terminal diagnostic was truncated.
+    pub output_truncated: bool,
     /// The program's completion value measure, when one crossed.
     pub value_bytes: Option<u64>,
     /// Present exactly when the run failed.
@@ -76,43 +94,76 @@ pub struct LedgerOutcome {
 }
 
 /// One run's combined outer-output ledger; binding values never enter
-/// it (dsh `OutputLedger`, output-ledger.ts lines 12-66).
+/// it (dsh `OutputLedger`).
 #[derive(Debug)]
 pub struct OutputLedger {
     max_bytes: u64,
-    overflow_message: Option<String>,
     bytes: u64,
     entries: u64,
+    truncated: bool,
 }
 
 impl OutputLedger {
-    /// Opens one ledger under the combined cap (dsh constructor;
-    /// `overflow_message` overrides the fixed diagnostic, the
-    /// persistent-REPL "retained variables were cleared" judgment).
+    /// Opens one ledger under the combined cap.
     #[must_use]
-    pub const fn new(max_bytes: u64, overflow_message: Option<String>) -> Self {
+    pub const fn new(max_bytes: u64) -> Self {
         Self {
             max_bytes,
-            overflow_message,
-            // JSON serialization of the empty logs array: []
+            // JSON serialization of the empty output array: []
             bytes: 2,
             entries: 0,
+            truncated: false,
         }
     }
 
-    /// Admits one exact log entry, or reports that the hard cap was
-    /// crossed (dsh `admit`, output-ledger.ts lines 24-32).
+    /// Whether the ledger has overflowed and now drops further output.
     #[must_use]
-    pub fn admit(&mut self, text: &str, sink: &mut Vec<String>) -> bool {
+    pub const fn is_truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// Marks the ledger truncated (the host's `outputLimit` notification or
+    /// a `discardOutput` request).
+    pub const fn mark_truncated(&mut self) {
+        self.truncated = true;
+    }
+
+    /// Admits one ordered output entry, or truncates it against the cap.
+    #[must_use]
+    pub fn admit(&mut self, entry: &OutputEntry, sink: &mut Vec<OutputEntry>) -> bool {
+        if self.truncated {
+            return false;
+        }
         let separator_bytes = u64::from(self.entries > 0);
-        let budget = self.max_bytes.saturating_sub(self.bytes + separator_bytes);
-        let Some(string_bytes) = json_string_bytes_up_to(text, budget) else {
+        let available = self.max_bytes.saturating_sub(self.bytes + separator_bytes);
+        let bytes = match entry {
+            OutputEntry::Text(text) => json_string_bytes_up_to(text, available),
+            OutputEntry::Image(_attachment) => json_value_bytes_up_to(&entry.to_json(), available),
+        };
+        let Some(bytes) = bytes else {
+            self.truncated = true;
+            if let OutputEntry::Text(text) = entry {
+                let prefix = truncate_json_string_bytes(text, available);
+                if !prefix.is_empty()
+                    && let Some(prefix_bytes) = json_string_bytes_up_to(&prefix, available)
+                {
+                    self.bytes += prefix_bytes + separator_bytes;
+                    self.entries += 1;
+                    sink.push(OutputEntry::Text(prefix));
+                }
+            }
             return false;
         };
-        self.bytes += string_bytes + separator_bytes;
+        self.bytes += bytes + separator_bytes;
         self.entries += 1;
-        sink.push(text.to_owned());
+        sink.push(entry.clone());
         true
+    }
+
+    /// Convenience for one text chunk.
+    #[must_use]
+    pub fn admit_text(&mut self, text: &str, sink: &mut Vec<OutputEntry>) -> bool {
+        self.admit(&OutputEntry::Text(text.to_owned()), sink)
     }
 
     /// The bytes charged so far (the two-byte empty-array floor plus
@@ -123,85 +174,60 @@ impl OutputLedger {
     }
 
     /// Finalizes a successful absent-or-measured completion against the
-    /// combined cap (dsh `success`, output-ledger.ts lines 35-39).
-    /// `value_bytes` is the caller's measure of the completion value;
-    /// `None` means the program produced no value.
+    /// combined cap (dsh `success`). Completion takes priority over output.
     #[must_use]
-    pub fn success(&self, logs: Vec<String>, value_bytes: Option<u64>) -> LedgerOutcome {
+    pub fn success(&self, output: &[OutputEntry], value_bytes: Option<u64>) -> LedgerOutcome {
         if let Some(measure) = value_bytes
-            && self.max_bytes.saturating_sub(self.bytes) < measure
+            && measure > self.max_bytes.saturating_sub(2)
         {
-            return self.limit(&logs);
+            return self.failure(
+                output,
+                LedgerFailure {
+                    kind: LedgerFailureKind::OutputLimit,
+                    message: format!("completion value exceeded {} bytes", self.max_bytes),
+                },
+            );
         }
+        self.retain(output, value_bytes.unwrap_or(0))
+    }
+
+    /// Finalizes a failure diagnostic, truncating it while preserving its
+    /// kind and keeping an ordered output prefix.
+    #[must_use]
+    pub fn failure(&self, output: &[OutputEntry], mut error: LedgerFailure) -> LedgerOutcome {
+        let budget = self.max_bytes.saturating_sub(2);
+        let message = truncate_json_string_bytes(&error.message, budget);
+        let message_truncated = message != error.message;
+        error.message = message;
+        let message_bytes = json_string_bytes_up_to(&error.message, budget).unwrap_or(0);
+        let mut outcome = self.retain(output, message_bytes);
+        outcome.output_truncated |= message_truncated;
+        outcome.error = Some(error);
+        outcome
+    }
+
+    /// Keep an ordered output prefix after reserving bytes for the terminal
+    /// completion or diagnostic.
+    fn retain(&self, output: &[OutputEntry], terminal_bytes: u64) -> LedgerOutcome {
+        let mut truncated = self.truncated || terminal_bytes >= self.max_bytes;
+        let retained = if terminal_bytes >= self.max_bytes {
+            Vec::new()
+        } else {
+            let mut ledger = Self::new(self.max_bytes - terminal_bytes);
+            let mut kept = Vec::new();
+            for entry in output {
+                if !ledger.admit(entry, &mut kept) {
+                    break;
+                }
+            }
+            truncated |= ledger.truncated;
+            kept
+        };
         LedgerOutcome {
-            logs,
-            value_bytes,
+            output: retained,
+            output_truncated: truncated,
+            value_bytes: None,
             error: None,
-        }
-    }
-
-    /// Finalizes a failure diagnostic, with output-limit taking
-    /// precedence when the combined bytes exceed the cap (dsh
-    /// `failure`, output-ledger.ts lines 42-46).
-    #[must_use]
-    pub fn failure(&self, logs: Vec<String>, error: LedgerFailure) -> LedgerOutcome {
-        let budget = self.max_bytes.saturating_sub(self.bytes);
-        if json_string_bytes_up_to(&error.message, budget).is_none() {
-            return self.limit(&logs);
-        }
-        LedgerOutcome {
-            logs,
-            value_bytes: None,
-            error: Some(error),
-        }
-    }
-
-    /// Builds the explicit output-limit failure while retaining a
-    /// fitting prefix of the final log (dsh `limit`, output-ledger.ts
-    /// lines 49-66).
-    #[must_use]
-    pub fn limit(&self, logs: &[String]) -> LedgerOutcome {
-        let full_message = self
-            .overflow_message
-            .clone()
-            .unwrap_or_else(|| format!("outer output exceeded {} bytes", self.max_bytes));
-        // The fixed diagnostic is ASCII, so every character is one byte
-        // plus the quotes (the dsh `messageBytes` accounting).
-        let message_bytes = u64::try_from(full_message.len()).unwrap_or(u64::MAX) + 2;
-        let retained_budget = self.max_bytes.saturating_sub(message_bytes);
-        let mut retained: Vec<String> = Vec::new();
-        // The empty retained log array costs the same two-byte floor.
-        let mut retained_bytes = 2_u64;
-        for text in logs {
-            let separator_bytes = u64::from(!retained.is_empty());
-            let available = retained_budget.saturating_sub(retained_bytes + separator_bytes);
-            if let Some(string_bytes) = json_string_bytes_up_to(text, available) {
-                retained.push(text.clone());
-                retained_bytes += string_bytes + separator_bytes;
-                continue;
-            }
-            let prefix = truncate_json_string_bytes(text, available);
-            // `truncate_json_string_bytes` guarantees the prefix fits
-            // the same budget; the measure is a defense-in-depth check
-            // rather than a reachable rejection, so a `None` skips the
-            // push instead of panicking.
-            if !prefix.is_empty()
-                && let Some(prefix_bytes) = json_string_bytes_up_to(&prefix, available)
-            {
-                retained.push(prefix);
-                retained_bytes += prefix_bytes + separator_bytes;
-            }
-            break;
-        }
-        let available_message_bytes = self.max_bytes.saturating_sub(retained_bytes);
-        let message = truncate_json_string_bytes(&full_message, available_message_bytes);
-        LedgerOutcome {
-            logs: retained,
-            value_bytes: None,
-            error: Some(LedgerFailure {
-                kind: LedgerFailureKind::OutputLimit,
-                message,
-            }),
         }
     }
 }
@@ -210,78 +236,81 @@ impl OutputLedger {
 mod tests {
     use super::*;
 
+    fn texts(outcome: &LedgerOutcome) -> Vec<String> {
+        outcome
+            .output
+            .iter()
+            .filter_map(|entry| match entry {
+                OutputEntry::Text(text) => Some(text.clone()),
+                OutputEntry::Image(_) => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn admits_within_budget() {
-        let mut ledger = OutputLedger::new(64, None);
-        let mut logs = Vec::new();
-        // "[]" (2) + "alpha" (7) + separator (1) + "beta" (6) = 16.
-        assert!(ledger.admit("alpha", &mut logs));
-        assert!(ledger.admit("beta", &mut logs));
-        assert_eq!(logs, vec!["alpha", "beta"]);
+        let mut ledger = OutputLedger::new(64);
+        let mut output = Vec::new();
+        assert!(ledger.admit_text("alpha", &mut output));
+        assert!(ledger.admit_text("beta", &mut output));
+        assert_eq!(
+            texts(&LedgerOutcome {
+                output,
+                output_truncated: false,
+                value_bytes: None,
+                error: None,
+            }),
+            vec!["alpha", "beta"]
+        );
         assert_eq!(ledger.charged_bytes(), 2 + 7 + 1 + 6);
     }
 
     #[test]
-    fn ledger_overflow_is_output_limit() {
-        // Cap 40: the fixed diagnostic costs 32 bytes, leaving an 8-byte
-        // log budget; the 10-byte entry is truncated to a 6-byte prefix
-        // and the diagnostic then fits exactly.
-        let mut ledger = OutputLedger::new(40, None);
-        let mut logs = Vec::new();
-        assert!(ledger.admit("aaaaaaaa", &mut logs));
-        let outcome = ledger.limit(&logs);
-        let error = outcome.error.expect("limit outcome");
-        assert_eq!(error.kind, LedgerFailureKind::OutputLimit);
-        assert_eq!(outcome.logs, vec!["aaaa".to_owned()]);
-        assert_eq!(error.message, "outer output exceeded 40 bytes");
-        // Retained array (8) plus the quoted diagnostic (32) is the cap.
-        let retained_bytes = 2 + 6;
-        let diagnostic_bytes = error.message.len() + 2;
-        assert_eq!(retained_bytes + diagnostic_bytes, 40);
+    fn overflow_truncates_the_prefix_and_marks_truncated() {
+        let mut ledger = OutputLedger::new(20);
+        let mut output = Vec::new();
+        assert!(ledger.admit_text("aaaa", &mut output));
+        assert!(!ledger.admit_text("bbbbbbbbbbbb", &mut output));
+        assert!(ledger.is_truncated());
+        assert!(!ledger.admit_text("later", &mut output));
+        let outcome = ledger.success(&output, None);
+        assert!(outcome.output_truncated);
+        assert!(outcome.error.is_none());
+        assert_eq!(texts(&outcome), vec!["aaaa", "bbbbbbbbb"]);
     }
 
     #[test]
-    fn failure_over_budget_becomes_limit() {
-        let ledger = OutputLedger::new(30, None);
-        let long = "x".repeat(64);
+    fn completion_priority_reserves_terminal_bytes() {
+        let mut ledger = OutputLedger::new(24);
+        let mut output = Vec::new();
+        assert!(ledger.admit_text("aaaa", &mut output));
+        let outcome = ledger.success(&output, Some(17));
+        assert!(outcome.output_truncated);
+        assert!(outcome.error.is_none());
+    }
+
+    #[test]
+    fn oversized_completion_is_output_limit() {
+        let ledger = OutputLedger::new(10);
+        let outcome = ledger.success(&[], Some(32));
+        let error = outcome.error.expect("limit outcome");
+        assert_eq!(error.kind, LedgerFailureKind::OutputLimit);
+        assert!(outcome.output_truncated);
+    }
+
+    #[test]
+    fn failure_truncates_the_diagnostic_preserving_kind() {
+        let ledger = OutputLedger::new(20);
         let outcome = ledger.failure(
-            Vec::new(),
+            &[],
             LedgerFailure {
                 kind: LedgerFailureKind::Exception,
-                message: long,
+                message: "x".repeat(64),
             },
         );
-        assert_eq!(
-            outcome.error.map(|error| error.kind),
-            Some(LedgerFailureKind::OutputLimit)
-        );
-    }
-
-    #[test]
-    fn success_value_over_budget_becomes_limit() {
-        let mut ledger = OutputLedger::new(24, None);
-        let mut logs = Vec::new();
-        assert!(ledger.admit("aaaa", &mut logs));
-        let outcome = ledger.success(logs, Some(32));
-        assert_eq!(
-            outcome.error.map(|error| error.kind),
-            Some(LedgerFailureKind::OutputLimit)
-        );
-    }
-
-    #[test]
-    fn overflow_message_override_is_honored() {
-        let full = "retained variables were cleared; outer output exceeded 48 bytes";
-        let ledger = OutputLedger::new(80, Some(full.to_owned()));
-        let outcome = ledger.limit(&["some log entry".to_owned()]);
-        let error = outcome.error.expect("limit outcome");
-        assert_eq!(error.kind, LedgerFailureKind::OutputLimit);
-        // The 65-byte override diagnostic leaves a 15-byte log
-        // budget, so the 16-byte entry truncates to an 11-character
-        // prefix; the override text itself then fits exactly.
-        assert_eq!(outcome.logs, vec!["some log en".to_owned()]);
-        assert_eq!(error.message, full);
-        let envelope = 2 + (outcome.logs[0].len() + 2) + (error.message.len() + 2);
-        assert_eq!(envelope, 80, "envelope uses the whole cap");
+        let error = outcome.error.expect("failure");
+        assert_eq!(error.kind, LedgerFailureKind::Exception);
+        assert!(outcome.output_truncated);
+        assert!(error.message.len() < 64);
     }
 }

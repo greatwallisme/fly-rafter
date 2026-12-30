@@ -37,7 +37,7 @@ use crate::channel::{ByteTransport, Frame, WriteQueue, send_frame};
 use crate::child::bootstrap_args;
 use crate::config::{LaunchKind, PtcConfig};
 use crate::json_text::json_value_bytes_up_to;
-use crate::ledger::{LedgerFailure, LedgerFailureKind, LedgerOutcome, OutputLedger};
+use crate::ledger::{LedgerFailure, LedgerFailureKind, LedgerOutcome, OutputEntry, OutputLedger};
 use crate::runtime::{
     BindingNamespace, Cancellation, ConfineError, DriverEvent, ExecSeams, ExitOutcome,
     PolicyRequest, RunOutcome, RunSandbox, RunSpec, SpawnRequest, SpawnedChild, Terminator,
@@ -120,6 +120,10 @@ pub fn resolve_persistent(
         timeout_ms,
         policy,
         cancel,
+        program_format: crate::runtime::ProgramFormat::ScopedRepl,
+        retains_state: true,
+        discard_completion: false,
+        disable_node_api: config.disable_node_api,
     })
 }
 
@@ -218,15 +222,31 @@ struct Settlement {
 /// One evaluation's loop state (the per-evaluation `Evaluation`
 /// record).
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the evaluation mirrors the protocol output and ownership flags"
+)]
 struct Evaluation {
     /// The evaluation id (the envelope key).
     id: u64,
+    /// Whether this evaluation runs in a temporary ownerless process.
+    ownerless: bool,
+    /// The pending cooperative interrupt failure (timeout/abort).
+    interrupt: Option<LedgerFailure>,
     /// The wall-clock budget, for the deadline message.
     deadline_ms: Option<f64>,
-    /// The combined output ledger with the retained-cleared override.
+    /// The combined output ledger.
     ledger: OutputLedger,
-    /// The admitted program logs.
-    logs: Vec<String>,
+    /// The admitted ordered output entries.
+    outputs: Vec<OutputEntry>,
+    /// Whether output or the terminal diagnostic was truncated.
+    output_truncated: bool,
+    /// Whether the child was asked to discard further output.
+    discard_sent: bool,
+    /// Whether the discard notification frame was sent.
+    discard_notified: bool,
+    /// The image attachments referenced by this evaluation's image tokens.
+    image_refs: HashMap<String, Value>,
     /// The settle decision, first wins.
     settled: Option<Settlement>,
     /// The validated bindings with their host functions.
@@ -280,25 +300,33 @@ impl Evaluation {
     /// Opens one evaluation: the retained ledger override, the fresh
     /// log sink, and the run payload (dsh `evaluate`'s per-evaluation
     /// prologue).
-    fn new(id: u64, spec: &RunSpec, config: &PtcConfig) -> Self {
+    fn new(id: u64, spec: &RunSpec, config: &PtcConfig, ownerless: bool) -> Self {
         let decls: Vec<NamespaceDecl> = spec
             .bindings
             .iter()
             .map(|binding| binding.decl.clone())
             .collect();
-        let boot = boot_payload(&spec.program, &decls, config_u64(config.max_output_bytes));
+        let boot = boot_payload(
+            &spec.program,
+            &decls,
+            config_u64(config.max_output_bytes),
+            spec.program_format,
+            spec.retains_state,
+            spec.discard_completion,
+            spec.disable_node_api,
+        );
         let cwd = spec.cwd.clone();
         Self {
             id,
+            ownerless,
+            interrupt: None,
             deadline_ms: spec.timeout_ms,
-            ledger: OutputLedger::new(
-                config_u64(config.max_output_bytes),
-                Some(format!(
-                    "retained variables were cleared; outer output exceeded {} bytes",
-                    config.max_output_bytes
-                )),
-            ),
-            logs: Vec::new(),
+            ledger: OutputLedger::new(config_u64(config.max_output_bytes)),
+            outputs: Vec::new(),
+            output_truncated: false,
+            discard_sent: false,
+            discard_notified: false,
+            image_refs: HashMap::new(),
             settled: None,
             bindings: spec
                 .bindings
@@ -338,23 +366,32 @@ impl Evaluation {
         );
     }
 
-    /// Admits one program output chunk (dsh persistent `admit`): on
-    /// overflow the text is pushed for the limit rebuild and the
-    /// evaluation settles output-limit.
-    fn admit(&mut self, text: String) {
-        if self.settled.is_some() {
+    /// Admits one program output chunk (dsh `admit`): overflow truncates the
+    /// fitting prefix and asks the child to discard further output while the
+    /// evaluation continues.
+    fn admit(&mut self, text: &str) {
+        if self.output_truncated {
             return;
         }
-        if !self.ledger.admit(&text, &mut self.logs) {
-            self.logs.push(text);
-            self.finish(
-                Some(LedgerFailure {
-                    kind: LedgerFailureKind::OutputLimit,
-                    message: "output limit exceeded".to_owned(),
-                }),
-                None,
-                true,
-            );
+        if !self.ledger.admit_text(text, &mut self.outputs) {
+            self.output_truncated = true;
+            self.ledger.mark_truncated();
+            self.discard_sent = true;
+        }
+    }
+
+    /// Admits one inspected image attachment.
+    fn admit_image(&mut self, attachment: Value) {
+        if self.output_truncated {
+            return;
+        }
+        if !self
+            .ledger
+            .admit(&OutputEntry::Image(attachment), &mut self.outputs)
+        {
+            self.output_truncated = true;
+            self.ledger.mark_truncated();
+            self.discard_sent = true;
         }
     }
 }
@@ -474,6 +511,12 @@ impl Kernel {
         self.lock().phase == Phase::Stopped
     }
 
+    /// Whether the retained process ever reached the ready handshake.
+    #[must_use]
+    pub fn was_ready(&self) -> bool {
+        self.lock().ready
+    }
+
     /// Whether the file-effect policy matches the requested one (mode,
     /// workspace root, and session identity, the dsh three-way
     /// compare).
@@ -577,7 +620,7 @@ impl Kernel {
     /// start, the envelope wire protocol loop, and the discard-armed
     /// settle (dsh `evaluate` plus the channel receive loop).
     fn evaluate(&self, spec: &RunSpec, ownerless: bool) -> Evaluation {
-        let mut session = match self.prologue(spec) {
+        let mut session = match self.prologue(spec, ownerless) {
             Ok(session) => session,
             Err(early) => return *early,
         };
@@ -607,14 +650,14 @@ impl Kernel {
     /// start): returns `Err` with the already-settled session when the
     /// environment cannot evaluate (boxed: the settled arm carries the
     /// full evaluation state).
-    fn prologue(&self, spec: &RunSpec) -> Result<Evaluation, Box<Evaluation>> {
+    fn prologue(&self, spec: &RunSpec, ownerless: bool) -> Result<Evaluation, Box<Evaluation>> {
         let poison = self.drain_stale_events();
         let mut inner = self.lock();
         if let Some(message) = poison {
             // A stray control frame arrived between evaluations (dsh
             // `receive` without an active evaluation): the kernel
             // stops and the run fails closed with the protocol text.
-            let mut session = Evaluation::new(0, spec, &self.config);
+            let mut session = Evaluation::new(0, spec, &self.config, ownerless);
             drop(inner);
             session.fail(LedgerFailureKind::Protocol, message);
             self.finish_stop();
@@ -623,7 +666,7 @@ impl Kernel {
         if inner.phase == Phase::Stopped && inner.exit_outcome.is_none() {
             // Disposed or stopped kernels never evaluate (the table
             // replaces them); this arm guards direct callers.
-            let mut session = Evaluation::new(0, spec, &self.config);
+            let mut session = Evaluation::new(0, spec, &self.config, ownerless);
             session.finish(
                 Some(LedgerFailure {
                     kind: LedgerFailureKind::WorkerExit,
@@ -637,7 +680,7 @@ impl Kernel {
         if let Some(outcome) = inner.exit_outcome {
             // The retained-cleared family: the process died between
             // evaluations.
-            let mut session = Evaluation::new(0, spec, &self.config);
+            let mut session = Evaluation::new(0, spec, &self.config, ownerless);
             let failure = if spec.cancel.is_cancelled() {
                 LedgerFailure {
                     kind: LedgerFailureKind::Abort,
@@ -675,7 +718,7 @@ impl Kernel {
             return Err(Box::new(session));
         }
         inner.sequence += 1;
-        let session = Evaluation::new(inner.sequence, spec, &self.config);
+        let session = Evaluation::new(inner.sequence, spec, &self.config, ownerless);
         inner.active_cancel = Some(spec.cancel.clone());
         inner.stderr_tail.clear();
         drop(inner);
@@ -683,7 +726,7 @@ impl Kernel {
             match self.start_process(spec) {
                 Ok(faces) => self.lock().process = Some(faces),
                 Err(failure) => {
-                    let mut settled = Evaluation::new(0, spec, &self.config);
+                    let mut settled = Evaluation::new(0, spec, &self.config, ownerless);
                     settled.finish(Some(failure), None, true);
                     self.finish_stop();
                     return Err(Box::new(settled));
@@ -733,7 +776,8 @@ impl Kernel {
                 }
                 DriverEvent::BindingReply { .. }
                 | DriverEvent::Abort(_)
-                | DriverEvent::Deadline => {}
+                | DriverEvent::Deadline
+                | DriverEvent::StopGraceExpired { .. } => {}
             }
         }
         if poison.is_some() || self.lock().exit_outcome.is_some() {
@@ -816,14 +860,8 @@ impl Kernel {
         let stop = {
             let settlement = session.settled.as_ref();
             let discard = settlement.is_some_and(|settled| settled.discard);
-            let overflow = settlement.is_some_and(|settled| {
-                settled
-                    .failure
-                    .as_ref()
-                    .is_some_and(|failure| failure.kind == LedgerFailureKind::OutputLimit)
-            });
             let dispose_requested = self.lock().dispose_requested;
-            discard || overflow || dispose_requested || ownerless
+            discard || dispose_requested || ownerless
         };
         if !stop {
             self.lock().process = Some(faces);
@@ -1053,6 +1091,10 @@ impl Kernel {
     }
 
     /// Handles one driver event (dsh `receive` plus the stream arms).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the event router covers output, control, interrupt, and reply arms in one match"
+    )]
     fn handle(&self, event: DriverEvent, session: &mut Evaluation, faces: &mut ProcessFaces) {
         match event {
             DriverEvent::OutputChunk { stderr, text } => {
@@ -1062,7 +1104,8 @@ impl Kernel {
                         push_stderr(&mut inner.stderr_tail, &text, &self.config);
                     }
                 }
-                session.admit(text);
+                session.admit(&text);
+                Self::notify_discard(session, faces);
             }
             DriverEvent::OutputEnded { stderr, end } => match end {
                 Ok(()) => session.ends.record(stderr, true),
@@ -1085,37 +1128,79 @@ impl Kernel {
                 }
             }
             DriverEvent::ChildExited(outcome) => self.handle_exit(outcome, session),
-            DriverEvent::BindingReply { id, bytes, result } => {
+            DriverEvent::BindingReply {
+                evaluation_id,
+                id,
+                bytes,
+                result,
+            } => {
+                if evaluation_id != session.id || session.interrupt.is_some() {
+                    return;
+                }
                 Self::handle_reply(id, bytes, result, session, faces);
             }
-            DriverEvent::Abort(_reason) => {
+            DriverEvent::Abort(reason) => {
                 let disposed = self.lock().dispose_requested;
-                let message = if disposed {
-                    "PTC environment disposed; retained variables were cleared"
+                if disposed {
+                    session.finish(
+                        Some(LedgerFailure {
+                            kind: LedgerFailureKind::Abort,
+                            message: "PTC environment disposed; retained variables were cleared"
+                                .to_owned(),
+                        }),
+                        None,
+                        true,
+                    );
+                } else if session.ownerless {
+                    session.finish(
+                        Some(LedgerFailure {
+                            kind: LedgerFailureKind::Abort,
+                            message: reason,
+                        }),
+                        None,
+                        true,
+                    );
                 } else {
-                    "execution canceled; retained variables were cleared"
-                };
-                session.finish(
-                    Some(LedgerFailure {
-                        kind: LedgerFailureKind::Abort,
-                        message: message.to_owned(),
-                    }),
-                    None,
-                    true,
-                );
+                    self.begin_interrupt(
+                        session,
+                        faces,
+                        LedgerFailure {
+                            kind: LedgerFailureKind::Abort,
+                            message: "execution canceled".to_owned(),
+                        },
+                    );
+                }
             }
             DriverEvent::Deadline => {
                 let ms = session.deadline_ms.unwrap_or_default();
-                session.finish(
-                    Some(LedgerFailure {
-                        kind: LedgerFailureKind::Timeout,
-                        message: format!(
-                            "execution deadline reached ({ms}ms); retained variables were cleared"
-                        ),
-                    }),
-                    None,
-                    true,
-                );
+                let ready = self.lock().ready;
+                let failure = LedgerFailure {
+                    kind: LedgerFailureKind::Timeout,
+                    message: format!(
+                        "execution timed out {} ({ms}ms)",
+                        if ready {
+                            "during execution"
+                        } else {
+                            "before code started"
+                        }
+                    ),
+                };
+                if session.ownerless {
+                    session.finish(Some(failure), None, true);
+                } else {
+                    self.begin_interrupt(session, faces, failure);
+                }
+            }
+            DriverEvent::StopGraceExpired { id } => {
+                if session.id != id {
+                    return;
+                }
+                if let Some(mut failure) = session.interrupt.take() {
+                    failure
+                        .message
+                        .push_str("; retained variables were cleared");
+                    session.finish(Some(failure), None, true);
+                }
             }
         }
     }
@@ -1151,7 +1236,7 @@ impl Kernel {
     fn handle_reply(
         id: u64,
         bytes: u64,
-        result: Result<Value, String>,
+        result: Result<crate::runtime::BindingValue, String>,
         session: &mut Evaluation,
         faces: &mut ProcessFaces,
     ) {
@@ -1161,31 +1246,93 @@ impl Kernel {
             return;
         }
         let reply = match result {
-            Ok(value) => crate::wire::encode_wire(&value).map_or_else(
-                || {
-                    json!({
-                        "type": "reply",
-                        "id": id,
-                        "ok": false,
-                        "message": "binding resolution must be lossless JSON",
-                    })
-                },
-                |tokens| {
-                    json!({ "type": "reply", "id": id, "ok": true, "value": Value::Array(tokens) })
-                },
-            ),
-            Err(message) => {
-                json!({ "type": "reply", "id": id, "ok": false, "message": message })
+            Ok(binding) => {
+                crate::wire::collect_image_markers(&binding.value, &mut session.image_refs);
+                crate::wire::encode_wire(&binding.value).map_or_else(
+                    || {
+                        json!({
+                            "type": "reply",
+                            "id": id,
+                            "ok": false,
+                            "message": "binding resolution must be lossless JSON",
+                        })
+                    },
+                    |tokens| {
+                        let mut reply = json!({
+                            "type": "reply",
+                            "id": id,
+                            "ok": true,
+                            "value": Value::Array(tokens),
+                        });
+                        if let Some(inspection) = binding.inspection {
+                            reply["inspection"] = json!(inspection);
+                        }
+                        reply
+                    },
+                )
             }
+            Err(message) => json!({ "type": "reply", "id": id, "ok": false, "message": message }),
         };
         if let Err(error) = send_frame(faces.control_write.as_mut(), &reply, &faces.write_queue) {
             session.fail(LedgerFailureKind::Protocol, error.to_string());
         }
     }
 
+    /// Sends the one-way discard-output notification after the ledger
+    /// truncates, so the child stops producing captured output.
+    fn notify_discard(session: &mut Evaluation, faces: &mut ProcessFaces) {
+        if !session.discard_sent || session.discard_notified {
+            return;
+        }
+        session.discard_notified = true;
+        let frame = json!({ "type": "discard-output" });
+        if let Err(error) = send_frame(faces.control_write.as_mut(), &frame, &faces.write_queue) {
+            session.fail(LedgerFailureKind::Protocol, error.to_string());
+        }
+    }
+
+    /// Requests cooperative revocation for a retained evaluation and arms
+    /// the stop-grace timer; a timely `done` preserves retained state.
+    fn begin_interrupt(
+        &self,
+        session: &mut Evaluation,
+        faces: &mut ProcessFaces,
+        failure: LedgerFailure,
+    ) {
+        if session.interrupt.is_some() || session.settled.is_some() {
+            return;
+        }
+        session.interrupt = Some(failure);
+        let session_id = session.id;
+        let frame = json!({ "type": "revoke", "id": session.id });
+        if let Err(error) = send_frame(faces.control_write.as_mut(), &frame, &faces.write_queue) {
+            if let Some(mut failure) = session.interrupt.take() {
+                failure
+                    .message
+                    .push_str("; retained variables were cleared");
+                session.finish(Some(failure), None, true);
+            }
+            let _ = error;
+            return;
+        }
+        let tx = faces.tx.clone();
+        let grace = self.config.stop_grace_ms.max(1.0);
+        let _spawned = std::thread::Builder::new()
+            .name("fr-ptc-stop-grace".to_owned())
+            .spawn(move || {
+                let _outcome =
+                    fr_timeout::WaitToken::new().wait_for(Duration::from_millis(config_u64(grace)));
+                let _ignored = tx.send(DriverEvent::StopGraceExpired { id: session_id });
+            });
+    }
+
     /// Handles one control frame (dsh `receive`, persistent.ts lines
     /// 222-279): the ready handshake once, then the `{id, payload}`
     /// envelope of the active evaluation.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the ready handshake, evaluation envelope, and interrupt settlement share one frame router"
+    )]
     fn handle_frame(&self, frame: &Frame, session: &mut Evaluation, faces: &mut ProcessFaces) {
         if !frame.value.is_object() {
             session.fail(LedgerFailureKind::Protocol, "invalid persistent PTC frame");
@@ -1204,11 +1351,26 @@ impl Kernel {
                     );
                     return;
                 }
+                if frame.value.get("version").and_then(Value::as_u64) != Some(6) {
+                    drop(inner);
+                    session.fail(
+                        LedgerFailureKind::Protocol,
+                        "bootstrap protocol mismatch; upgrade launch.bootstrapPath with the host",
+                    );
+                    return;
+                }
                 inner.ready = true;
                 true
             }
         };
         if became_ready {
+            if let Some(mut failure) = session.interrupt.take() {
+                failure
+                    .message
+                    .push_str("; retained variables were cleared");
+                session.finish(Some(failure), None, true);
+                return;
+            }
             dispatch(session, faces);
             return;
         }
@@ -1236,18 +1398,39 @@ impl Kernel {
             .unwrap_or_default()
         {
             "log" => match payload.get("text").and_then(Value::as_str) {
-                Some(text) => session.admit(text.to_owned()),
+                Some(text) => {
+                    session.admit(text);
+                    Self::notify_discard(session, faces);
+                }
                 None => session.fail(LedgerFailureKind::Protocol, "invalid persistent PTC log"),
             },
-            "output-limit" => session.finish(
-                Some(LedgerFailure {
-                    kind: LedgerFailureKind::OutputLimit,
-                    message: "output limit exceeded".to_owned(),
-                }),
-                None,
-                true,
-            ),
-            "done" => handle_done(payload, session),
+            "output-limit" => {
+                session.output_truncated = true;
+                session.ledger.mark_truncated();
+                session.discard_sent = true;
+                Self::notify_discard(session, faces);
+            }
+            "image" => {
+                let id = payload.get("id").and_then(Value::as_str);
+                let attachment = id.and_then(|id| session.image_refs.get(id).cloned());
+                match attachment {
+                    Some(attachment) => session.admit_image(attachment),
+                    None => {
+                        session.fail(LedgerFailureKind::Protocol, "invalid persistent PTC image");
+                    }
+                }
+                Self::notify_discard(session, faces);
+            }
+            "done" => {
+                if let Some(mut failure) = session.interrupt.take() {
+                    failure
+                        .message
+                        .push_str("; retained variables were preserved");
+                    session.finish(Some(failure), None, false);
+                } else {
+                    handle_done(payload, session);
+                }
+            }
             "call" => self.handle_call(frame, payload, session, faces),
             _ => session.fail(
                 LedgerFailureKind::Protocol,
@@ -1261,12 +1444,16 @@ impl Kernel {
     /// host reply on its helper thread. An undeclared binding answers
     /// with the dsh reply refusal (unlike the per-call arm, which
     /// settles the whole run protocol).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "binding identity, interrupt refusal, caps, and helper-thread dispatch stay together"
+    )]
     fn handle_call(
         &self,
         frame: &Frame,
         payload: &Value,
         session: &mut Evaluation,
-        faces: &ProcessFaces,
+        faces: &mut ProcessFaces,
     ) {
         let identity = {
             let mut inner = self.lock();
@@ -1300,6 +1487,23 @@ impl Kernel {
             .get(&global)
             .and_then(|namespace| namespace.functions.get(&name))
             .map(Arc::clone);
+        if session.interrupt.is_some() {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_u64)
+                .unwrap_or_default();
+            let reply = json!({
+                "type": "reply",
+                "id": id,
+                "ok": false,
+                "message": "PTC evaluation canceled",
+            });
+            if let Err(error) = send_frame(faces.control_write.as_mut(), &reply, &faces.write_queue)
+            {
+                session.fail(LedgerFailureKind::Protocol, error.to_string());
+            }
+            return;
+        }
         let Some(args) = payload.get("args").and_then(crate::wire::decode_wire) else {
             session.fail(
                 LedgerFailureKind::Protocol,
@@ -1324,6 +1528,7 @@ impl Kernel {
             .unwrap_or_default();
         let bytes = frame.bytes;
         let sender = faces.tx.clone();
+        let session_id = session.id;
         let spawned = std::thread::Builder::new()
             .name("fr-ptc-persistent-binding-call".to_owned())
             .spawn(move || {
@@ -1336,7 +1541,12 @@ impl Kernel {
                     },
                     |function| (function)(id, args),
                 );
-                let _ignored = sender.send(DriverEvent::BindingReply { id, bytes, result });
+                let _ignored = sender.send(DriverEvent::BindingReply {
+                    evaluation_id: session_id,
+                    id,
+                    bytes,
+                    result,
+                });
             });
         if spawned.is_err() {
             session.pending_calls = session.pending_calls.saturating_sub(1);
@@ -1359,20 +1569,24 @@ impl Kernel {
             value: None,
             discard: true,
         });
-        let logs = std::mem::take(&mut session.logs);
+        let output = std::mem::take(&mut session.outputs);
         let outcome: LedgerOutcome = if let Some(failure) = settlement.failure {
-            if failure.kind == LedgerFailureKind::OutputLimit {
-                session.ledger.limit(&logs)
-            } else {
-                session.ledger.failure(logs, failure)
-            }
+            session.ledger.failure(&output, failure)
         } else {
             let measure = settlement
                 .value
                 .as_ref()
                 .and_then(|value| json_value_bytes_up_to(value, u64::MAX));
-            session.ledger.success(logs, measure)
+            session.ledger.success(&output, measure)
         };
+        let logs: Vec<String> = outcome
+            .output
+            .iter()
+            .filter_map(|entry| match entry {
+                OutputEntry::Text(text) => Some(text.clone()),
+                OutputEntry::Image(_) => None,
+            })
+            .collect();
         let confined = self.lock().confined.clone();
         let mut sandbox = RunSandbox {
             mode: spec.policy.mode.clone(),
@@ -1391,7 +1605,9 @@ impl Kernel {
             }
         }
         RunOutcome {
-            logs: outcome.logs,
+            logs,
+            output: outcome.output,
+            output_truncated: outcome.output_truncated,
             value: if outcome.error.is_none() {
                 settlement.value
             } else {
@@ -1421,6 +1637,13 @@ fn dispatch(session: &mut Evaluation, faces: &mut ProcessFaces) {
 /// Handles the terminal done payload (dsh `receive`'s done arm): the
 /// validated failure record or the lossless completion decode.
 fn handle_done(payload: &Value, session: &mut Evaluation) {
+    if payload
+        .get("outputTruncated")
+        .is_some_and(|value| value.as_bool() == Some(true))
+    {
+        session.output_truncated = true;
+        session.ledger.mark_truncated();
+    }
     if let Some(error) = payload.get("error") {
         let valid = error
             .as_object()
@@ -1445,8 +1668,7 @@ fn handle_done(payload: &Value, session: &mut Evaluation) {
             );
             return;
         };
-        let discard = failure.kind == LedgerFailureKind::OutputLimit;
-        session.finish(Some(failure), None, discard);
+        session.finish(Some(failure), None, false);
         return;
     }
     let Some(raw) = payload.get("value") else {
@@ -1463,193 +1685,6 @@ fn handle_done(payload: &Value, session: &mut Evaluation) {
             None,
             false,
         ),
-    }
-}
-
-/// The per-session retained kernel table (dsh `InMemoryExecution`,
-/// persistent.ts lines 283-375).
-pub struct InMemoryExecution {
-    config: PtcConfig,
-    seams: Arc<dyn ExecSeams>,
-    watch: Arc<PolicyWatch>,
-    inner: Mutex<TableInner>,
-}
-
-impl std::fmt::Debug for InMemoryExecution {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InMemoryExecution").finish_non_exhaustive()
-    }
-}
-
-/// The table state.
-#[derive(Debug, Default)]
-struct TableInner {
-    /// The retained kernels by owner id.
-    owners: HashMap<String, Arc<Kernel>>,
-    /// Every live kernel (owner-bound and in-flight ownerless).
-    kernels: Vec<Arc<Kernel>>,
-    /// The disposal flag: no new runs, everything disposed.
-    disposed: bool,
-}
-
-impl InMemoryExecution {
-    /// Opens one empty table.
-    #[must_use]
-    pub fn new(config: PtcConfig, seams: Arc<dyn ExecSeams>, watch: Arc<PolicyWatch>) -> Self {
-        Self {
-            config,
-            seams,
-            watch,
-            inner: Mutex::new(TableInner::default()),
-        }
-    }
-
-    /// The policy watch (the bridge's per-call prologue waits on it).
-    #[must_use]
-    pub fn watch(&self) -> Arc<PolicyWatch> {
-        Arc::clone(&self.watch)
-    }
-
-    /// Evaluates one resolved program, retaining state per owner (dsh
-    /// `InMemoryExecution.run` plus the fr M1 agent-liveness release).
-    ///
-    /// # Errors
-    ///
-    /// The persistent refusal family: disposal, unresolved inputs, the
-    /// release-before-policy-switch rule, and the single-concurrency
-    /// gate.
-    pub fn run(
-        &self,
-        spec: &RunSpec,
-        owner: Option<&str>,
-        agent_live: Option<&dyn Fn(&str) -> bool>,
-    ) -> Result<RunOutcome, PersistentRunError> {
-        {
-            let disposed = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .disposed;
-            if disposed {
-                return Err(PersistentRunError::RunAfterDisposal);
-            }
-        }
-        if !spec.cwd.is_absolute()
-            || spec
-                .timeout_ms
-                .is_some_and(|timeout| !crate::config::is_safe_integer(timeout) || timeout <= 0.0)
-        {
-            return Err(PersistentRunError::UnresolvedInputs);
-        }
-        let mut kernel: Option<Arc<Kernel>> = owner.and_then(|owner| {
-            self.inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .owners
-                .get(owner)
-                .cloned()
-        });
-        if let Some(kernel) = &kernel {
-            kernel.assert_idle()?;
-            if !kernel.is_closed() && !kernel.policy_matches(&spec.policy) {
-                return Err(PersistentRunError::ReleaseBeforeSwitch);
-            }
-        }
-        // The M1 agent-disposal equivalent: no event exists, so
-        // admission checks liveness lazily and releases dead owners.
-        if let Some(agent) = owner.filter(|_| kernel.is_some())
-            && let Some(live) = agent_live
-            && !live(agent)
-        {
-            self.release(agent);
-            kernel = None;
-        }
-        let kernel = match kernel {
-            Some(kernel) if !kernel.is_closed() => kernel,
-            _ => {
-                let kernel = Arc::new(Kernel::new(
-                    self.config.clone(),
-                    spec.policy.clone(),
-                    Arc::clone(&self.seams),
-                ));
-                let registration = {
-                    let kernel = Arc::clone(&kernel);
-                    self.watch.register(
-                        spec.policy.session_id.as_deref(),
-                        &spec.policy.mode,
-                        Box::new(move || kernel.dispose()),
-                    )
-                };
-                kernel.attach_registration(registration);
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(owner) = owner {
-                    inner.owners.insert(owner.to_owned(), Arc::clone(&kernel));
-                }
-                inner.kernels.push(Arc::clone(&kernel));
-                kernel
-            }
-        };
-        let outcome = kernel.run(spec, owner.is_none());
-        if owner.is_none() {
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.kernels.retain(|live| !Arc::ptr_eq(live, &kernel));
-        }
-        Ok(outcome)
-    }
-
-    /// The owner's kernel, when one is retained (test inspection).
-    #[cfg(test)]
-    fn kernel_of(&self, owner: &str) -> Option<Arc<Kernel>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .owners
-            .get(owner)
-            .cloned()
-    }
-
-    /// Releases one owner's retained process and awaits its cleanup
-    /// (dsh `InMemoryExecution.release`).
-    pub fn release(&self, owner: &str) {
-        let kernel = {
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.owners.remove(owner)
-        };
-        if let Some(kernel) = kernel {
-            kernel.dispose();
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.kernels.retain(|live| !Arc::ptr_eq(live, &kernel));
-        }
-    }
-
-    /// Disposes every retained kernel and refuses future runs (dsh
-    /// `InMemoryExecution`'s disposal effect).
-    pub fn dispose(&self) {
-        let kernels: Vec<Arc<Kernel>> = {
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.disposed = true;
-            inner.owners.clear();
-            std::mem::take(&mut inner.kernels)
-        };
-        for kernel in kernels {
-            kernel.dispose();
-        }
-        self.watch.dispose();
     }
 }
 
@@ -1996,510 +2031,8 @@ impl Terminator for NoopTerminator {
     fn terminate(&self) {}
 }
 
+mod table;
+pub use table::InMemoryExecution;
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testutil::{ChildDouble, HostHalves, ScriptedExit, ScriptedReader, ScriptedSeams};
-    use serde_json::json;
-    use std::collections::BTreeMap;
-
-    /// One connected scripted child with immediately-clean streams and
-    /// an exit on termination.
-    fn scripted_child() -> (ChildDouble, HostHalves) {
-        ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        )
-    }
-
-    /// The standing policy under one session.
-    fn policy(mode: &str) -> PolicyRequest {
-        PolicyRequest {
-            mode: mode.to_owned(),
-            workspace_root: "/ws".to_owned(),
-            session_id: Some("s1".to_owned()),
-        }
-    }
-
-    /// One resolved run spec over the given policy.
-    fn run_spec(mode: &str, timeout_ms: Option<f64>) -> RunSpec {
-        RunSpec {
-            program: "return 1".to_owned(),
-            bindings: Vec::new(),
-            cwd: std::path::PathBuf::from("/ws"),
-            timeout_ms,
-            policy: policy(mode),
-            cancel: Cancellation::new(),
-        }
-    }
-
-    /// The happy-path table over one queued child.
-    fn table(halves: HostHalves) -> (InMemoryExecution, Arc<ScriptedSeams>) {
-        let seams = ScriptedSeams::with_child(halves);
-        (
-            InMemoryExecution::new(
-                PtcConfig::default(),
-                dyn_seams(&seams),
-                Arc::new(PolicyWatch::new()),
-            ),
-            seams,
-        )
-    }
-
-    /// The trait-object seams for the table construction (the
-    /// concrete clone is pinned first so the unsize coercion applies
-    /// at the return, where inference cannot unify the target).
-    fn dyn_seams(seams: &Arc<ScriptedSeams>) -> Arc<dyn ExecSeams> {
-        let concrete: Arc<ScriptedSeams> = Arc::clone(seams);
-        concrete
-    }
-
-    /// Reads the run frame and asserts the envelope dispatch protocol.
-    fn expect_run_frame(child: &ChildDouble, id: u64) -> Value {
-        let frame = child.recv();
-        assert_eq!(frame["type"], json!("run"), "the run frame: {frame}");
-        assert_eq!(frame["id"], json!(id), "the evaluation id: {frame}");
-        frame
-    }
-
-    /// Sends the ready handshake.
-    fn ready(child: &ChildDouble) {
-        child.send(&json!({ "type": "ready" }));
-    }
-
-    /// Sends one done envelope for the evaluation.
-    fn done(child: &ChildDouble, id: u64, tokens: &Value) {
-        child.send(&json!({ "id": id, "payload": { "type": "done", "value": tokens } }));
-    }
-
-    #[test]
-    fn release_before_policy_switch() {
-        // First run retains the process under the standing policy.
-        let (child, halves) = scripted_child();
-        let (table, seams) = table(halves);
-        let table = Arc::new(table);
-        ready(&child);
-        done(&child, 1, &json!(["first"]));
-        let first = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect("the first run");
-        assert!(first.error.is_none(), "clean run: {first:?}");
-        expect_run_frame(&child, 1);
-        assert_eq!(seams.spawn_calls().len(), 1, "one process spawned");
-
-        // While the process lives, a second concurrent run for the same
-        // owner is refused (the first evaluation is parked on a silent
-        // child riding the retained process).
-        let parked_spec = run_spec("workspace-write", None);
-        let parked_table = Arc::clone(&table);
-        let parked = std::thread::Builder::new()
-            .name("fr-ptc-parked-run".to_owned())
-            .spawn(move || parked_table.run(&parked_spec, Some("agent-1"), None))
-            .expect("the parked run spawns");
-        expect_run_frame(&child, 2);
-        let second = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect_err("the concurrent run refuses");
-        assert_eq!(second, PersistentRunError::ConcurrentRuns);
-        done(&child, 2, &json!(["parked"]));
-        let parked_outcome = parked.join().expect("the parked run joins");
-        let parked_outcome = parked_outcome.expect("the parked outcome");
-        assert!(
-            parked_outcome.error.is_none(),
-            "parked run settles cleanly: {parked_outcome:?}"
-        );
-
-        // A different policy for the live owner refuses verbatim until
-        // the environment is released.
-        let switch = table
-            .run(&run_spec("danger-full-access", None), Some("agent-1"), None)
-            .expect_err("the policy switch refuses");
-        assert_eq!(switch, PersistentRunError::ReleaseBeforeSwitch);
-
-        // After the release the new policy starts a fresh process.
-        table.release("agent-1");
-        let (child_three, halves_three) = scripted_child();
-        seams.queue_child(halves_three);
-        ready(&child_three);
-        done(&child_three, 1, &json!(["third"]));
-        let third = table
-            .run(&run_spec("danger-full-access", None), Some("agent-1"), None)
-            .expect("the post-release run");
-        assert!(third.error.is_none(), "clean run: {third:?}");
-        assert_eq!(
-            seams.spawn_calls().len(),
-            2,
-            "the release frees the process"
-        );
-        table.dispose();
-    }
-    #[test]
-    fn retained_process_serves_sequential_evaluations() {
-        let (child, halves) = scripted_child();
-        let (table, seams) = table(halves);
-        let table = Arc::new(table);
-        // The pipe buffers the first exchange: the ready handshake and
-        // the first done envelope precede the run.
-        ready(&child);
-        done(&child, 1, &json!(["one"]));
-        let first = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect("the first run");
-        assert!(first.error.is_none(), "clean run: {first:?}");
-        let frame = expect_run_frame(&child, 1);
-        assert_eq!(frame["data"]["code"], json!("return 1"));
-        // The second evaluation answers its own run frame: a scripted
-        // envelope may only cross after the dispatch (a done frame
-        // arriving while idle is the dsh protocol violation the drain
-        // poisons).
-        let second_spec = run_spec("workspace-write", None);
-        let thread_table = Arc::clone(&table);
-        let second_worker = std::thread::Builder::new()
-            .name("fr-ptc-second-run".to_owned())
-            .spawn(move || thread_table.run(&second_spec, Some("agent-1"), None))
-            .expect("the second run spawns");
-        expect_run_frame(&child, 2);
-        done(&child, 2, &json!(["two"]));
-        let second = second_worker.join().expect("the second run joins");
-        let second = second.expect("the second outcome");
-        assert!(second.error.is_none(), "clean run: {second:?}");
-        assert_eq!(second.value, Some(json!("two")));
-        assert_eq!(
-            seams.spawn_calls().len(),
-            1,
-            "no respawn between evaluations"
-        );
-        table.dispose();
-    }
-    #[test]
-    fn retained_cleared_after_worker_exit() {
-        let (child, halves) = scripted_child();
-        let exit = Arc::clone(&halves.exit);
-        let (table, seams) = table(halves);
-        let table = Arc::new(table);
-        ready(&child);
-        done(&child, 1, &json!(["kept"]));
-        let first = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect("the first run");
-        assert!(first.error.is_none(), "clean run: {first:?}");
-        expect_run_frame(&child, 1);
-        drop(first);
-
-        // The process dies around the next admission: whether the exit
-        // observation arms the pre-arm or settles the in-flight
-        // evaluation, the verbatim outcome is identical.
-        exit.observe_terminated();
-        let second = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect("the post-exit run settles");
-        let error = second.error.expect("the retained-cleared outcome");
-        assert_eq!(error.kind, LedgerFailureKind::WorkerExit);
-        assert_eq!(
-            error.message,
-            "Node process exited (0, signal null); retained variables were cleared"
-        );
-        assert_eq!(seams.spawn_calls().len(), 1, "the pre-arm never respawns");
-        table.dispose();
-    }
-    #[test]
-    fn timeout_discards_the_retained_environment() {
-        let config = PtcConfig {
-            timeout_ms: 50.0,
-            grace_ms: 200.0,
-            ..PtcConfig::default()
-        };
-        let (child, halves) = scripted_child();
-        let seams = ScriptedSeams::with_child(halves);
-        let table = Arc::new(InMemoryExecution::new(
-            config,
-            dyn_seams(&seams),
-            Arc::new(PolicyWatch::new()),
-        ));
-        // Only the ready handshake is scripted: the deadline arms the
-        // timeout while the child stays silent.
-        ready(&child);
-        let run = run_spec("workspace-write", Some(50.0));
-        let thread_table = Arc::clone(&table);
-        let worker = std::thread::Builder::new()
-            .name("fr-ptc-timeout-run".to_owned())
-            .spawn(move || thread_table.run(&run, Some("agent-1"), None))
-            .expect("the run spawns");
-        expect_run_frame(&child, 1);
-        let outcome = worker.join().expect("the timed-out run joins");
-        let outcome = outcome.expect("the outcome");
-        let error = outcome.error.expect("the timeout outcome");
-        assert_eq!(error.kind, LedgerFailureKind::Timeout);
-        assert_eq!(
-            error.message,
-            "execution deadline reached (50ms); retained variables were cleared"
-        );
-        // The discard stopped the process: the next run respawns.
-        let (child_two, halves_two) = scripted_child();
-        seams.queue_child(halves_two);
-        ready(&child_two);
-        done(&child_two, 1, &json!(["again"]));
-        let again = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect("the post-timeout run");
-        assert!(again.error.is_none(), "clean run: {again:?}");
-        expect_run_frame(&child_two, 1);
-        assert_eq!(seams.spawn_calls().len(), 2, "the discard respawns");
-        table.dispose();
-    }
-    #[test]
-    fn dispose_during_evaluation_settles_verbatim() {
-        let (child, halves) = scripted_child();
-        let (table, _seams) = table(halves);
-        let table = Arc::new(table);
-        ready(&child);
-        let run = run_spec("workspace-write", None);
-        let thread_table = Arc::clone(&table);
-        let worker = std::thread::Builder::new()
-            .name("fr-ptc-dispose-run".to_owned())
-            .spawn(move || thread_table.run(&run, Some("agent-1"), None))
-            .expect("the run spawns");
-        expect_run_frame(&child, 1);
-        let kernel = table.kernel_of("agent-1").expect("the retained kernel");
-        kernel.dispose();
-        let outcome = worker.join().expect("the disposed run joins");
-        let outcome = outcome.expect("the outcome");
-        let error = outcome.error.expect("the dispose outcome");
-        assert_eq!(error.kind, LedgerFailureKind::Abort);
-        assert_eq!(
-            error.message,
-            "PTC environment disposed; retained variables were cleared"
-        );
-        assert!(kernel.is_closed());
-        table.dispose();
-    }
-
-    #[test]
-    fn ownerless_runs_stop_the_process() {
-        let (child, halves) = scripted_child();
-        let (table, seams) = table(halves);
-        let table = Arc::new(table);
-        ready(&child);
-        done(&child, 1, &json!(["one"]));
-        let first = table
-            .run(&run_spec("workspace-write", None), None, None)
-            .expect("the first ownerless run");
-        assert!(first.error.is_none(), "clean run: {first:?}");
-        expect_run_frame(&child, 1);
-        let (child_two, halves_two) = scripted_child();
-        seams.queue_child(halves_two);
-        ready(&child_two);
-        done(&child_two, 1, &json!(["two"]));
-        let second = table
-            .run(&run_spec("workspace-write", None), None, None)
-            .expect("the second ownerless run");
-        assert!(second.error.is_none(), "clean run: {second:?}");
-        expect_run_frame(&child_two, 1);
-        assert_eq!(seams.spawn_calls().len(), 2, "each one-shot run respawns");
-        table.dispose();
-    }
-    #[test]
-    fn output_limit_rebuilds_the_retained_message() {
-        let config = PtcConfig {
-            max_output_bytes: 1024.0,
-            ..PtcConfig::default()
-        };
-        let (child, halves) = scripted_child();
-        let seams = ScriptedSeams::with_child(halves);
-        let table = Arc::new(InMemoryExecution::new(
-            config,
-            dyn_seams(&seams),
-            Arc::new(PolicyWatch::new()),
-        ));
-        ready(&child);
-        let run = run_spec("workspace-write", None);
-        let thread_table = Arc::clone(&table);
-        let worker = std::thread::Builder::new()
-            .name("fr-ptc-output-limit-run".to_owned())
-            .spawn(move || thread_table.run(&run, Some("agent-1"), None))
-            .expect("the run spawns");
-        expect_run_frame(&child, 1);
-        child.send(&json!({ "id": 1, "payload": { "type": "log", "text": "x".repeat(2000) } }));
-        let outcome = worker.join().expect("the run joins");
-        let outcome = outcome.expect("the outcome");
-        let error = outcome.error.expect("the output-limit outcome");
-        assert_eq!(error.kind, LedgerFailureKind::OutputLimit);
-        // The cap fits the full override diagnostic with a fitting log
-        // prefix, exactly the dsh limit() accounting.
-        assert_eq!(
-            error.message,
-            "retained variables were cleared; outer output exceeded 1024 bytes"
-        );
-        table.dispose();
-    }
-
-    #[test]
-    fn undeclared_binding_replies_and_continues() {
-        let (child, halves) = scripted_child();
-        let (table, _seams) = table(halves);
-        let table = Arc::new(table);
-        ready(&child);
-        let binding = BindingNamespace {
-            decl: NamespaceDecl {
-                global: "tools".to_owned(),
-                names: vec!["echo".to_owned()],
-                error_class: None,
-            },
-            functions: BTreeMap::from([(
-                "echo".to_owned(),
-                Arc::new(|_id, args| Ok::<Value, String>(args)) as crate::runtime::BindingFn,
-            )]),
-        };
-        let mut spec = run_spec("workspace-write", None);
-        spec.bindings = vec![binding];
-        let run = spec;
-        let thread_table = Arc::clone(&table);
-        let worker = std::thread::Builder::new()
-            .name("fr-ptc-binding-run".to_owned())
-            .spawn(move || thread_table.run(&run, Some("agent-1"), None))
-            .expect("the run spawns");
-        expect_run_frame(&child, 1);
-        child.send(&json!({
-            "id": 1,
-            "payload": { "type": "call", "id": 1, "global": "tools", "name": "ghost", "args": [1] },
-        }));
-        let reply = child.recv();
-        assert_eq!(reply["type"], json!("reply"));
-        assert_eq!(reply["id"], json!(1));
-        assert_eq!(reply["ok"], json!(false));
-        assert_eq!(
-            reply["message"],
-            json!("binding is unavailable in this evaluation; reacquire the current tool")
-        );
-        done(&child, 1, &json!(["settled"]));
-        let outcome = worker.join().expect("the run joins");
-        let outcome = outcome.expect("the outcome");
-        assert!(
-            outcome.error.is_none(),
-            "the program continues: {outcome:?}"
-        );
-        assert_eq!(outcome.value, Some(json!("settled")));
-        table.dispose();
-    }
-
-    #[test]
-    fn run_after_disposal_refuses_verbatim() {
-        let (_child, halves) = scripted_child();
-        let (table, _seams) = table(halves);
-        let table = Arc::new(table);
-        table.dispose();
-        let refused = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect_err("the disposed table refuses");
-        assert_eq!(refused, PersistentRunError::RunAfterDisposal);
-    }
-
-    #[test]
-    fn policy_watch_releases_on_mode_change() {
-        let (child, halves) = scripted_child();
-        let (table, seams) = table(halves);
-        let table = Arc::new(table);
-        ready(&child);
-        done(&child, 1, &json!(["kept"]));
-        let first = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect("the first run");
-        assert!(first.error.is_none(), "clean run: {first:?}");
-        expect_run_frame(&child, 1);
-        drop(first);
-        let kernel = table.kernel_of("agent-1").expect("the retained kernel");
-        let watch = table.watch();
-        watch.on_mode_event("s1", "danger-full-access");
-        watch.wait(Some("s1"));
-        assert!(kernel.is_closed(), "the invalidation disposed the kernel");
-        let (child_two, halves_two) = scripted_child();
-        seams.queue_child(halves_two);
-        ready(&child_two);
-        done(&child_two, 1, &json!(["fresh"]));
-        let second = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect("the post-invalidation run");
-        assert!(second.error.is_none(), "clean run: {second:?}");
-        expect_run_frame(&child_two, 1);
-        assert_eq!(seams.spawn_calls().len(), 2, "the invalidation respawns");
-        table.dispose();
-    }
-    #[test]
-    fn resolve_persistent_verbatim_messages() {
-        let config = PtcConfig::default();
-        let refused = resolve_persistent(
-            "return 1".to_owned(),
-            Vec::new(),
-            Some(std::path::PathBuf::from("relative/dir")),
-            None,
-            policy("workspace-write"),
-            Cancellation::new(),
-            &config,
-        )
-        .expect_err("the relative cwd refuses");
-        assert_eq!(refused, "persistent PTC: cwd must be absolute");
-
-        let clamp = resolve_persistent(
-            "return 1".to_owned(),
-            Vec::new(),
-            None,
-            Some(700_000.0),
-            policy("workspace-write"),
-            Cancellation::new(),
-            &config,
-        )
-        .expect("the clamped deadline resolves");
-        assert_eq!(
-            clamp.timeout_ms,
-            Some(600_000.0),
-            "the hint clamps to the maximum"
-        );
-    }
-
-    #[test]
-    fn stray_frame_between_evaluations_fails_closed() {
-        let (child, halves) = scripted_child();
-        let (table, seams) = table(halves);
-        let table = Arc::new(table);
-        ready(&child);
-        done(&child, 1, &json!(["kept"]));
-        let first = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect("the first run");
-        assert!(first.error.is_none(), "clean run: {first:?}");
-        expect_run_frame(&child, 1);
-        drop(first);
-        // A protocol-violating stray envelope arrives while no
-        // evaluation runs: the next admission fails closed and the
-        // retained environment is discarded. Which dsh-verbatim text
-        // fires is an ordering fact (the pump may deliver the stray
-        // before the drain runs or after the next dispatch); both arms
-        // settle protocol with the retained-cleared suffix.
-        child.send(&json!({ "id": 99, "payload": { "type": "log", "text": "late" } }));
-        let second = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect("the poisoned run settles");
-        let error = second.error.expect("the protocol outcome");
-        assert_eq!(error.kind, LedgerFailureKind::Protocol);
-        assert!(
-            error.message.contains("active PTC evaluation"),
-            "the dsh verbatim family: {error:?}"
-        );
-        assert!(
-            error.message.ends_with("; retained variables were cleared"),
-            "the retained-cleared suffix: {error:?}"
-        );
-        // The poison discarded the environment: the next run respawns.
-        let (child_two, halves_two) = scripted_child();
-        seams.queue_child(halves_two);
-        ready(&child_two);
-        done(&child_two, 1, &json!(["fresh"]));
-        let third = table
-            .run(&run_spec("workspace-write", None), Some("agent-1"), None)
-            .expect("the post-poison run");
-        assert!(third.error.is_none(), "clean run: {third:?}");
-        assert_eq!(seams.spawn_calls().len(), 2, "the poison respawns");
-        table.dispose();
-    }
-}
+mod tests;

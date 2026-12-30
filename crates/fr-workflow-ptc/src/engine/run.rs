@@ -122,10 +122,10 @@ pub(super) fn execute_run(engine: &Engine, run: &Run) -> WorkflowResult {
             ),
         );
     }
-    let program = if run.program_format == "repl" {
-        format!("await (async () => {{\n{}\n}})()", engine.program)
-    } else {
+    let program = if run.program_format == "function-body" {
         engine.program.clone()
+    } else {
+        format!("await (async () => {{\n{}\n}})()", engine.program)
     };
     let start_request = json!({
         "runTag": run.id,

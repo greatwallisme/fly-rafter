@@ -22,15 +22,21 @@ fn ptc_config_pins_the_dsh_runtime_defaults() {
     assert_eq!(
         names,
         vec![
-            "execution-mode",
+            "disable-node-api",
             "timeout-ms",
             "max-timeout-ms",
             "max-output-bytes",
             "max-old-generation-size-mb",
             "max-message-bytes",
             "max-pending-calls",
+            "stop-grace-ms",
             "grace-ms",
             "launch",
+            "max-sub-calls-per-minute",
+            "max-parallel-sub-calls",
+            "execution-mode",
+            "script-persistence",
+            "repl-scoped",
         ]
     );
     let default_of = |name: &str| {
@@ -48,7 +54,10 @@ fn ptc_config_pins_the_dsh_runtime_defaults() {
     assert_eq!(default_of("max-old-generation-size-mb"), Some(512));
     assert_eq!(default_of("max-message-bytes"), Some(134_217_728));
     assert_eq!(default_of("max-pending-calls"), Some(128));
+    assert_eq!(default_of("stop-grace-ms"), Some(3_000));
     assert_eq!(default_of("grace-ms"), Some(3_000));
+    assert_eq!(default_of("max-sub-calls-per-minute"), Some(1_024));
+    assert_eq!(default_of("max-parallel-sub-calls"), Some(10));
     let mode = properties
         .iter()
         .find(|property| property.name == "execution-mode")
@@ -61,9 +70,6 @@ fn ptc_config_pins_the_dsh_runtime_defaults() {
     else {
         panic!("the execution-mode property is a string enum");
     };
-    assert_eq!(
-        candidates,
-        &vec!["per-call".to_owned(), "persistent-in-memory".to_owned()]
-    );
-    assert_eq!(default.as_deref(), Some("per-call"));
+    assert_eq!(candidates, &vec!["persistent-in-memory".to_owned()]);
+    assert_eq!(default.as_deref(), Some("persistent-in-memory"));
 }

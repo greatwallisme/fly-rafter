@@ -1698,9 +1698,11 @@ impl ToolsService {
         match method {
             METHOD_SET_PTC_TRANSPORT => self.serve_set_ptc_transport_arm(payload),
             METHOD_LIST_ALL => {
-                let agent = scoped_agent_field(payload)?;
+                let (agent, tool_step) = step::list_all_scope(payload)?;
                 encode(&serde_json::json!({
-                    "schemas": self.registry.listed_tools_for(agent.as_deref()),
+                    "schemas": self
+                        .registry
+                        .listed_tools_for_step(agent.as_deref(), tool_step),
                 }))
             }
             METHOD_DEFER_CONTEXTS => {
@@ -1874,6 +1876,7 @@ impl ToolsService {
             fr_wire::services::tools::METHOD_RELEASE_BY_OWNER => self.serve_release(payload),
             fr_wire::services::tools::METHOD_RESTRICT => self.serve_restrict(payload),
             fr_wire::services::tools::METHOD_PRESENT_AS => self.serve_present_as(payload),
+            fr_wire::services::tools::METHOD_SET_ROOT => self.serve_set_root(payload),
             fr_wire::services::tools::METHOD_CAPTURE_STEP => self.serve_capture_step(payload),
             fr_wire::services::tools::METHOD_RELEASE_STEP => self.serve_release_step(payload),
             fr_wire::services::tools::METHOD_SET_AGENT_TOOLS => self.serve_set_agent_tools(payload),
@@ -1990,51 +1993,6 @@ impl ToolsService {
     ///
     /// The missing agent, an unknown mode word, and the conflicting
     /// re-declaration.
-    fn serve_present_as(&mut self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
-        let request: PresentAsRequest = decode(payload, "present-as")?;
-        let agent = request
-            .agent
-            .filter(|agent| !agent.is_empty())
-            .ok_or_else(|| ServiceError("tools present-as payload requires agent".to_owned()))?;
-        let mode = match request.mode.as_str() {
-            "native" => ToolPresentationMode::Native,
-            "ptc" => ToolPresentationMode::Ptc,
-            other => {
-                return Err(ServiceError(format!(
-                    "tools present-as mode \"{other}\" is not a presentation mode (native | ptc)"
-                )));
-            }
-        };
-        if let Some(bound) = self.modes.get(&agent)
-            && bound.mode == mode
-        {
-            return encode(&serde_json::json!({ "agent": agent, "idempotent": true }));
-        }
-        if self.modes.contains_key(&agent) && !request.replace {
-            return Err(ServiceError(format!(
-                "tools.presentAs(\"{}\") conflicts with the mode already declared for this scope; one composition selects one presentation",
-                request.mode
-            )));
-        }
-        let registration = if request.replace {
-            self.registry
-                .present_as_replace(&agent, mode)
-                .map_err(|error| ServiceError(error.to_string()))?
-        } else {
-            self.registry
-                .present_as(&agent, mode)
-                .map_err(|error| ServiceError(error.to_string()))?
-        };
-        self.modes.insert(
-            agent.clone(),
-            BoundMode {
-                _registration: registration,
-                mode,
-            },
-        );
-        encode(&serde_json::json!({ "agent": agent, "idempotent": false }))
-    }
-
     /// Stage 1: mint the execution, track it under its token, and answer
     /// the public identity (the live caller signal stays registry-side).
     ///

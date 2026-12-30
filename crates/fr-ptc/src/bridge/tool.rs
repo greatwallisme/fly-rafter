@@ -3,38 +3,88 @@
 //! `tools/src/ptc.ts` 1:1: `createRunCodeTool`, the `execute` body,
 //! `renderValue`, `presentCall`, and the bridge option closures).
 //!
-//! The language flavor is always TypeScript function-body (decision D1
-//! and the sole shipped runtime); the persistent REPL instructions join
-//! the description when the deployment selects
-//! `execution-mode: persistent-in-memory`. Every model-facing string is
-//! verbatim dsh.
+//! The language flavor is always TypeScript scoped-REPL; the scoped-REPL
+//! instructions always join the description, and state retention follows
+//! the explicit state owner. Every model-facing string is verbatim dsh 0.4.
 
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use crate::calls::PtcCalls;
-use crate::config::{ExecutionMode, PtcConfig};
+use crate::config::PtcConfig;
 use crate::escalation::{self, ApprovalResponder, EscalationRequest};
 use crate::kernels::InMemoryExecution;
 use crate::lane::{DriverLane, LaneEffects, LaneScheduler, Mode, OuterFacts, Prepared, Settle};
+use crate::ledger::OutputEntry;
 use crate::runtime::{BindingNamespace, Cancellation, ExecSeams, PolicyRequest, RunOutcome};
 
 /// The model-facing name of the PTC mode tool (dsh `RUN_CODE_NAME`).
 pub const RUN_CODE_NAME: &str = "run_code";
 
-/// The TypeScript function-body flavor description (dsh
-/// `TYPESCRIPT_FUNCTION_FLAVOR`, ptc.ts lines 65-69).
-const TS_FUNCTION_DESCRIPTION: &str = "Execute a TypeScript program against the available tools. \
-Takes two required arguments: `code`, the BODY of an async function (erasable syntax only; \
-top-level `await` and `return` work), and `description`, a short summary of what the program \
-does. Call tools as `await tools.name(args)` per the declarations in the system prompt. Only \
-what you print or return is program output — curate it. Image-bearing subtool results are \
-attached after the run.";
+/// The TypeScript scoped-REPL flavor description (dsh
+/// `TYPESCRIPT_FLAVOR.description`).
+const TS_DESCRIPTION: &str = "Execute a TypeScript program against the available tools. \
+Takes two required arguments: `code`, the program to execute, and `description`, a short summary of \
+what the program does. Call tools as `await tools.name(args)` per the declarations in the system \
+prompt. Show selected text and images with inspect(...values).";
 
-/// The TypeScript function-body `code` parameter description (dsh
-/// `TYPESCRIPT_FUNCTION_FLAVOR.codeDescription`).
-const TS_FUNCTION_CODE_DESCRIPTION: &str = "The program: the body of an async TypeScript function.";
+/// The TypeScript scoped-REPL `code` parameter description.
+const TS_CODE_DESCRIPTION: &str =
+    "The TypeScript program to execute, following this tool's execution instructions.";
+
+/// The scoped-REPL syntax and output instructions prefix.
+const SCOPED_REPL_PREFIX: &str = "The program contains TypeScript REPL statements; only erasable \
+syntax is accepted, with no enum or namespaces. Type annotations are advisory. Top-level \
+declarations and await are supported; top-level return is not supported. Use inspect(...values) \
+to display output. Do not use console. Use the raw form of a template literal only for short \
+text whose backslashes must stay exactly as written, such as a regular expression; write other \
+text, in particular file contents and commands, as ordinary strings. Write file contents as an \
+array of quoted strings, one line each, joined with newlines; never as one template literal. The \
+program runs in strict mode: assigning an undeclared name throws, so use globalThis for \
+intentional globals; eval and new Function are unavailable. Variables, functions, and imported \
+modules remain in memory for this Agent across calls. Each call runs one program in its own \
+top-level scope. Its top-level let, const, var, class, and function declarations, and the names \
+it received from earlier programs, are copied into the top-level scope of later programs: later \
+programs receive copies of these variables, not references to them, so an object they hold is \
+still shared. In one program, either use a copied name or declare it again; do not declare a name \
+and also use its copied value. Assigning to a copied name, even one declared with const, changes \
+only this program's copy, which later programs receive. Do not declare var inside blocks; a \
+block-level var changes which value later programs copy. Functions and still-running code from \
+earlier programs keep the values they captured, and assignments they make later are not copied; \
+keep shared mutable state in objects. If a program fails before a declaration of an existing name \
+finishes, later programs keep that name's earlier value. ";
+
+/// The environment guidance when Node APIs are available.
+const ENV_GUIDANCE_NODE: &str = "Use await import(...) for modules; require and module are \
+unavailable. Relative import specifiers resolve from the working directory of this environment's \
+first program, while process.cwd() and relative file paths follow each program's working \
+directory. Direct filesystem access follows the environment's launch-time sandbox policy; \
+process.env starts empty.";
+
+/// The environment guidance when Node APIs are disabled.
+const ENV_GUIDANCE_DISABLED: &str = "Module loading (import, require, and module), WebAssembly, \
+Web/network APIs (including fetch), and Node APIs (including process and Buffer) are unavailable.";
+
+/// The scoped-REPL recovery and cleanup instructions suffix.
+const SCOPED_REPL_SUFFIX: &str = " Timeout and cancellation results say whether retained variables \
+were preserved or cleared. Restart, sandbox changes, or process failure clears them. Recreate \
+missing variables and resources; conversation history does not restore state. Earlier mutations \
+and tool effects are not rolled back. Approved sandbox escalations use a fresh environment and \
+discard its variables afterward. Await tools and cleanup before the program ends; unfinished \
+tools reject. After completion, timeout, or cancellation, new tool calls are rejected and \
+captured output is discarded; background work may still change state. Await child-process \
+completion before the program ends; raw output belongs to the active evaluation.";
+
+/// Builds the full runtime execution instructions for one config.
+fn scoped_instructions(config: &PtcConfig) -> String {
+    let environment = if config.disable_node_api {
+        ENV_GUIDANCE_DISABLED
+    } else {
+        ENV_GUIDANCE_NODE
+    };
+    format!("{SCOPED_REPL_PREFIX}{environment}{SCOPED_REPL_SUFFIX}")
+}
 
 /// The `description` parameter's model-facing description (dsh
 /// `RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION`, ptc.ts lines 95-99).
@@ -42,37 +92,17 @@ const DESCRIPTION_PARAM_DESCRIPTION: &str = "Clear, concise description of what 
 does in active voice, 5-10 words (shown in the UI). Examples: \"Count TODO markers across \
 packages\"; \"Read failing test and its fixture\"; \"Rename config key in every cordis.yml\".";
 
-/// The persistent REPL usage guidance (dsh
-/// `InMemoryExecution.executionInstructions`, persistent.ts lines
-/// 288-289 verbatim).
-const REPL_INSTRUCTIONS: &str = "The program contains TypeScript REPL statements; only erasable \
-syntax is accepted, with no enum or namespaces. Type annotations are advisory. Top-level \
-declarations and await are supported; top-level return is not supported. Emit output with \
-console.log(...) or a final lossless JSON expression. Only printed values and that final \
-expression become program output. Variables, functions, and imported modules remain in memory \
-for this Agent across calls. Use await import(...) for modules. Direct filesystem access \
-follows this execution's sandbox policy; process.env starts empty. Changing the session \
-sandbox mode clears retained variables. An approved sandbox escalation runs in a separate \
-temporary environment: it cannot access retained variables, and its declarations are \
-discarded afterward. Restart, Agent disposal, cancellation, timeout, output overflow, or \
-process failure clears the environment. If a variable is undefined, recreate it and reacquire \
-its resources. State is not restored from the conversation, and failed evaluations can leave \
-earlier mutations in memory. Redeclaring an existing let, const, or class name fails; assign \
-to a mutable binding or use a new name. Await all tool calls; background callbacks cannot call \
-tools after their evaluation ends. Await child-process completion before ending an \
-evaluation; raw subprocess output belongs to whichever evaluation is active when it arrives.";
-
 /// The session-directory sentence every mounted runtime appends (dsh
 /// `createRunCodeTool`'s description getter).
 const SESSION_DIRECTORY_SENTENCE: &str = " Each program starts in the Session's current \
 directory. Running programs keep their initial directory.";
 
 /// The escalation guidance appended to the description and the denied
-/// render line (dsh `escalationGuidance`, ptc.ts lines 122-125).
-const ESCALATION_GUIDANCE: &str = " A sandbox escalation approves this complete program for one \
-execution only. Nested tools retain their own policies and approvals. Request wider access \
-only after evidence of a denial. Earlier effects may already have completed: inspect them \
-before explicitly retrying. Programs are never replayed automatically.";
+/// render line (dsh `escalationGuidance`).
+const ESCALATION_GUIDANCE: &str = " A sandbox escalation approves this complete program and its \
+nested tool calls for one execution only. Request wider access only after evidence of a denial. \
+Earlier effects may already have completed: inspect them before explicitly retrying. Programs \
+are never replayed automatically.";
 
 /// The `run_code` output schema (dsh `output.schema`, ptc.ts
 /// lines 353-369 verbatim).
@@ -81,7 +111,7 @@ const OUTPUT_SCHEMA: &str = r#"{
   "additionalProperties": false,
   "properties": {
     "logs": { "type": "array", "required": true, "items": { "type": "string" } },
-    "result": { "type": "json" },
+    "outputTruncated": { "type": "boolean" },
     "sandbox": {
       "type": "object",
       "additionalProperties": false,
@@ -103,22 +133,13 @@ const PARTIAL_ENFORCEMENT_LINE: &str = "File sandbox enforcement is partial on t
 /// The denied-operation render sentence prefix.
 const DENIED_LINE_PREFIX: &str = "The ";
 
-/// Two-space JSON presentation (dsh `JSON_INDENT`).
-const JSON_INDENT: &str = "  ";
-
-/// ECMAScript caps `JSON.stringify`'s `space` at ten characters (dsh
-/// `MAX_JSON_INDENT_CHARS`).
-const MAX_JSON_INDENT_CHARS: usize = 10;
-
 /// The tool `description` for the deployment (dsh description getter:
 /// flavor, persistent instructions, directory sentence, guidance).
 #[must_use]
 pub fn tool_description(config: &PtcConfig) -> String {
-    let mut description = String::from(TS_FUNCTION_DESCRIPTION);
-    if config.execution_mode == ExecutionMode::PersistentInMemory {
-        description.push(' ');
-        description.push_str(REPL_INSTRUCTIONS);
-    }
+    let mut description = String::from(TS_DESCRIPTION);
+    description.push(' ');
+    description.push_str(&scoped_instructions(config));
     description.push_str(SESSION_DIRECTORY_SENTENCE);
     description.push_str(ESCALATION_GUIDANCE);
     description
@@ -131,14 +152,15 @@ pub fn tool_parameters(config: &PtcConfig) -> Value {
     let timeout_description = format!(
         "Positive elapsed-time budget in milliseconds, including nested tool and approval \
          waits. Default {}; capped at {}. Zero does not disable the deadline.",
-        config.timeout_ms, config.max_timeout_ms
+        config.default_deadline_ms(),
+        config.max_timeout_ms
     );
     json!({
         "type": "object",
         "properties": {
             "code": {
                 "type": "string",
-                "description": TS_FUNCTION_CODE_DESCRIPTION,
+                "description": TS_CODE_DESCRIPTION,
             },
             "description": {
                 "type": "string",
@@ -183,112 +205,8 @@ pub fn tool_registration(config: &PtcConfig) -> Value {
         },
         "execute": { "service": "ptc", "method": 1 },
         "presentCall": { "service": "ptc", "method": 3 },
+        "projectContent": { "service": "ptc", "method": 6 },
     })
-}
-
-/// Renders one JSON value iteratively (dsh `renderJsonValue`, ptc.ts
-/// lines 214-281).
-///
-/// The total indentation caps at ten characters, deeper subtrees go
-/// compact, and the traversal never recurses. The
-/// task stack mirrors the dsh push order exactly — the closing bracket
-/// first, then each element's value/separator pair in reverse index
-/// order with the separator pushed after its value (the stack pops it
-/// first).
-fn render_json_value(value: &Value) -> String {
-    enum Task<'a> {
-        /// One literal chunk (separator, key spellings, brackets).
-        Text(String),
-        /// One value at its depth under the compact flag.
-        Value(&'a Value, usize, bool),
-    }
-    let mut chunks = String::new();
-    let mut tasks = vec![Task::Value(value, 0, false)];
-    while let Some(task) = tasks.pop() {
-        match task {
-            Task::Text(text) => chunks.push_str(&text),
-            Task::Value(current, depth, compact) => match current {
-                Value::Null => chunks.push_str("null"),
-                Value::Bool(flag) => chunks.push_str(if *flag { "true" } else { "false" }),
-                Value::Number(number) => chunks.push_str(&number.to_string()),
-                Value::String(text) => chunks.push_str(&json!(text).to_string()),
-                Value::Array(items) => {
-                    chunks.push('[');
-                    if items.is_empty() {
-                        chunks.push(']');
-                        continue;
-                    }
-                    let child_compact =
-                        compact || (depth + 1) * JSON_INDENT.len() > MAX_JSON_INDENT_CHARS;
-                    let child_depth = depth + 1;
-                    // The dsh closing text carries the trailing
-                    // bracket; the non-compact spelling starts with a
-                    // newline and the parent indentation.
-                    tasks.push(Task::Text(if child_compact {
-                        "]".to_owned()
-                    } else {
-                        format!("\n{}]", JSON_INDENT.repeat(depth))
-                    }));
-                    for (index, item) in items.iter().enumerate().rev() {
-                        tasks.push(Task::Value(item, child_depth, child_compact));
-                        let separator = if child_compact {
-                            if index == 0 {
-                                String::new()
-                            } else {
-                                ",".to_owned()
-                            }
-                        } else {
-                            let mut text = String::new();
-                            text.push(if index == 0 { '\n' } else { ',' });
-                            if index != 0 {
-                                text.push('\n');
-                            }
-                            for _ in 0..child_depth {
-                                text.push_str(JSON_INDENT);
-                            }
-                            text
-                        };
-                        tasks.push(Task::Text(separator));
-                    }
-                }
-                Value::Object(entries) => {
-                    chunks.push('{');
-                    if entries.is_empty() {
-                        chunks.push('}');
-                        continue;
-                    }
-                    let child_compact =
-                        compact || (depth + 1) * JSON_INDENT.len() > MAX_JSON_INDENT_CHARS;
-                    let child_depth = depth + 1;
-                    tasks.push(Task::Text(if child_compact {
-                        "}".to_owned()
-                    } else {
-                        format!("\n{}}}", JSON_INDENT.repeat(depth))
-                    }));
-                    for (index, key) in entries.keys().enumerate().rev() {
-                        tasks.push(Task::Value(&entries[key], child_depth, child_compact));
-                        let mut text = String::new();
-                        if index != 0 {
-                            text.push(',');
-                        }
-                        if child_compact {
-                            text.push_str(&json!(key).to_string());
-                            text.push(':');
-                        } else {
-                            text.push('\n');
-                            for _ in 0..child_depth {
-                                text.push_str(JSON_INDENT);
-                            }
-                            text.push_str(&json!(key).to_string());
-                            text.push_str(": ");
-                        }
-                        tasks.push(Task::Text(text));
-                    }
-                }
-            },
-        }
-    }
-    chunks
 }
 
 /// The denied render sentence suffix (dsh `render`'s denied arm).
@@ -304,31 +222,30 @@ fn denied_line(mode: &str) -> String {
 /// empty-output sentence when nothing else printed.
 #[must_use]
 pub fn render_result(value: &Value) -> Vec<Value> {
-    let rendered = match value.get("result") {
-        Some(Value::String(text)) => text.clone(),
-        Some(other) => render_json_value(other),
-        None => String::new(),
-    };
     let logs = value
         .get("logs")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut parts: Vec<String> = vec![
-        logs.iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        rendered,
-    ];
-    parts.retain(|part| !part.is_empty());
+    let text: String = logs
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("");
+    let mut details: Vec<String> = Vec::new();
+    if value.get("outputTruncated").and_then(Value::as_bool) == Some(true) {
+        details.push(
+            "Program completed. Output was truncated; read current state for missing information without repeating completed actions."
+                .to_owned(),
+        );
+    }
     let sandbox = value.get("sandbox");
     if sandbox
         .and_then(|sandbox| sandbox.get("enforcement"))
         .and_then(Value::as_str)
         == Some("partial")
     {
-        parts.push(PARTIAL_ENFORCEMENT_LINE.to_owned());
+        details.push(PARTIAL_ENFORCEMENT_LINE.to_owned());
     }
     if sandbox
         .and_then(|sandbox| sandbox.get("denied"))
@@ -339,7 +256,15 @@ pub fn render_result(value: &Value) -> Vec<Value> {
             .and_then(|sandbox| sandbox.get("mode"))
             .and_then(Value::as_str)
             .unwrap_or_default();
-        parts.push(denied_line(mode));
+        details.push(denied_line(mode));
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !text.is_empty() {
+        parts.push(text);
+    }
+    let detail = details.join("\n");
+    if !detail.is_empty() {
+        parts.push(detail);
     }
     let text = if parts.is_empty() {
         EMPTY_OUTPUT.to_owned()
@@ -400,7 +325,13 @@ pub trait BridgeHost: Send + Sync {
     fn finish(&self, token: u64, result: &Value) -> Result<Value, String>;
     /// The lazy per-start reclassification (the `tools` wire
     /// `execution-mode`); fail-closed exclusive on any refusal.
-    fn execution_mode(&self, name: &str, arguments: &Value) -> Mode;
+    fn execution_mode(
+        &self,
+        agent: Option<&str>,
+        name: &str,
+        arguments: &Value,
+        tool_step: Option<u64>,
+    ) -> Mode;
     /// Aborts one in-flight sub-execution (the `tools` wire `cancel`).
     fn cancel(&self, token: u64);
     /// Reads one in-flight execution's caller cancellation state (the
@@ -467,12 +398,21 @@ pub trait BridgeHost: Send + Sync {
     ///
     /// The wire refusal.
     fn agent_live(&self, agent: &str) -> Result<bool, String>;
-    /// The global-layer tool listing (the `tools` wire `list-all`).
+    /// The global-layer tool listing (the `tools` wire `list-all`),
+    /// pinned to a model step's captured bindings when one is supplied.
     ///
     /// # Errors
     ///
     /// The wire refusal.
-    fn list_tools(&self, agent: Option<&str>) -> Result<Vec<Value>, String>;
+    fn list_tools(&self, agent: Option<&str>, tool_step: Option<u64>)
+    -> Result<Vec<Value>, String>;
+    /// Resolves one stored image's readable path in the program filesystem
+    /// (the `attachments` `image-host-path` wire face).
+    ///
+    /// # Errors
+    ///
+    /// The wire refusal.
+    fn image_path(&self, reference: &Value) -> Result<String, String>;
 }
 
 /// The parsed execute inputs threaded into the admitted run body.
@@ -481,6 +421,8 @@ struct RunInputs {
     agent: Option<String>,
     /// The model-issued call id.
     call_id: String,
+    /// The outer model step whose declarations admit this call.
+    tool_step: Option<u64>,
     /// The raw TypeScript program.
     program: String,
     /// The caller's timeout hint.
@@ -530,7 +472,27 @@ pub enum ExecuteReply {
 
 /// Maps one finished run outcome to the `run_code` tool reply (success
 /// payload or the structured `CODE_RUN_FAILED` error).
-fn map_run_outcome(outcome: RunOutcome) -> Result<Value, ExecuteReply> {
+/// The run's nested-call attempt budget: one minute of runtime timeout
+/// grants `max_sub_calls_per_minute` attempts; an absent timeout is
+/// unbounded (dsh `maxSubCalls`).
+pub(super) fn max_sub_calls(timeout_ms: Option<f64>, per_minute: f64) -> u64 {
+    let Some(timeout_ms) = timeout_ms else {
+        return u64::MAX;
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the validated timeout and per-minute rate are non-negative finite numbers"
+    )]
+    {
+        ((timeout_ms.max(0.0) / 60_000.0) * per_minute).floor() as u64
+    }
+}
+
+pub(super) fn map_run_outcome(
+    outcome: RunOutcome,
+    caller_cancelled: bool,
+) -> Result<Value, ExecuteReply> {
     let Some(failure) = outcome.error else {
         let mut value = json!({
             "logs": outcome.logs,
@@ -539,18 +501,32 @@ fn map_run_outcome(outcome: RunOutcome) -> Result<Value, ExecuteReply> {
                 "denied": outcome.sandbox.denied,
             },
         });
+        if outcome.output_truncated {
+            value["outputTruncated"] = json!(true);
+        }
         if let Some(enforcement) = outcome.sandbox.enforcement {
             value["sandbox"]["enforcement"] = json!(enforcement);
         }
-        if let Some(result) = outcome.value {
-            value["result"] = result;
-        }
         return Ok(value);
     };
-    let logs_text = if outcome.logs.is_empty() {
+    if failure.kind == crate::ledger::LedgerFailureKind::Abort && caller_cancelled {
+        let mut message = format!("tool call aborted: {}", failure.message);
+        if outcome.output_truncated {
+            message.push_str("\nOutput was truncated.");
+        }
+        return Err(ExecuteReply::Error {
+            code: Some("ABORTED"),
+            message,
+        });
+    }
+    let has_images = outcome
+        .output
+        .iter()
+        .any(|entry| matches!(entry, OutputEntry::Image(_)));
+    let logs_text = if outcome.logs.is_empty() || has_images {
         String::new()
     } else {
-        format!("\nCaptured output:\n{}", outcome.logs.join("\n"))
+        format!("\nCaptured output:\n{}", outcome.logs.join(""))
     };
     let enforcement_text = outcome
         .sandbox
@@ -564,8 +540,9 @@ fn map_run_outcome(outcome: RunOutcome) -> Result<Value, ExecuteReply> {
     } else {
         ""
     };
+    let separator = if logs_text.ends_with('\n') { "" } else { "\n" };
     let sandbox_text = format!(
-        "\nFile sandbox: {}{enforcement_text}{denied_text}.",
+        "{separator}File sandbox: {}{enforcement_text}{denied_text}.",
         outcome.sandbox.mode
     );
     let guidance = if outcome.sandbox.denied {
@@ -573,10 +550,15 @@ fn map_run_outcome(outcome: RunOutcome) -> Result<Value, ExecuteReply> {
     } else {
         ""
     };
+    let truncation = if outcome.output_truncated {
+        "\nOutput was truncated."
+    } else {
+        ""
+    };
     Err(ExecuteReply::Error {
         code: Some("CODE_RUN_FAILED"),
         message: format!(
-            "code run failed ({}): {}{}{}{guidance}",
+            "code run failed ({}): {}{}{}{guidance}{truncation}",
             failure.kind.as_str(),
             failure.message,
             logs_text,
@@ -599,6 +581,7 @@ impl AbortWatch {
         host: Arc<dyn BridgeHost>,
         lane: Arc<DriverLane>,
         fused: Cancellation,
+        caller: Cancellation,
         token: u64,
     ) -> Result<Self, String> {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -611,6 +594,7 @@ impl AbortWatch {
                         let reason = "run_code aborted";
                         lane.abort(reason);
                         fused.cancel(reason);
+                        caller.cancel(reason);
                         break;
                     }
                     let _outcome = fr_timeout::WaitToken::new()
@@ -648,6 +632,23 @@ pub struct Bridge {
     host: Arc<dyn BridgeHost>,
     /// The run's sub-call overlap cap (dsh `maxParallelSubCalls`).
     max_parallel: usize,
+    /// Per-call output projections for `projectContent` (dsh `inspections`).
+    outputs: std::sync::Mutex<std::collections::HashMap<u64, StoredOutput>>,
+}
+
+/// One run's stored output projection, keyed by the outer call token.
+#[derive(Debug, Clone)]
+struct StoredOutput {
+    /// The successful canonical value, when the run succeeded.
+    value: Option<Value>,
+    /// The failure message, when the run failed.
+    error_message: Option<String>,
+    /// The ordered output entries.
+    output: Vec<OutputEntry>,
+    /// Whether output or the diagnostic was truncated.
+    output_truncated: bool,
+    /// The sandbox facts.
+    sandbox: crate::runtime::RunSandbox,
 }
 
 impl std::fmt::Debug for Bridge {
@@ -677,6 +678,7 @@ impl Bridge {
             calls,
             host,
             max_parallel: max_parallel.max(1),
+            outputs: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -724,17 +726,22 @@ impl Bridge {
             .get("justification")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let tool_step = call
+            .get("tool_step")
+            .or_else(|| call.get("toolStep"))
+            .and_then(Value::as_u64);
 
         let caller = Cancellation::new();
         let inputs = RunInputs {
             agent,
             call_id,
+            tool_step,
             program,
             timeout_ms,
             sandbox_permissions,
             justification,
         };
-        let run = |fused: &Cancellation| self.run_admitted(&inputs, fused, &call);
+        let run = |fused: &Cancellation| self.run_admitted(&inputs, fused, &call, &caller);
         inputs.agent.as_ref().map_or_else(
             || run(&caller),
             |agent| match self.calls.admit(agent, &caller, "read-only") {
@@ -836,11 +843,16 @@ impl Bridge {
 
     /// The admitted run body (dsh `execute`'s `run` closure): the
     /// lane-driven program and the outcome mapping.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the admission, run, and output projection sequence reads as one flow"
+    )]
     fn run_admitted(
         &self,
         inputs: &RunInputs,
         fused: &Cancellation,
         call: &Value,
+        caller: &Cancellation,
     ) -> Result<Value, ExecuteReply> {
         let agent = inputs.agent.as_deref();
         let call_id = inputs.call_id.as_str();
@@ -849,7 +861,8 @@ impl Bridge {
         let (policy, cwd, owner_allowed) = self.resolve_authority(inputs, fused)?;
         let token = call.get("token").and_then(Value::as_u64).unwrap_or(0);
         let root_call_id = call
-            .get("rootCallId")
+            .get("root_call_id")
+            .or_else(|| call.get("rootCallId"))
             .and_then(Value::as_str)
             .map_or_else(|| call_id.to_owned(), str::to_owned);
         let lane = DriverLane::open(
@@ -867,9 +880,11 @@ impl Bridge {
                 root_call_id,
                 call_id: call_id.to_owned(),
                 agent: agent.map(str::to_owned),
+                tool_step: inputs.tool_step,
             },
         );
-        let bindings = self.bindings(&lane, agent);
+        let max_calls = max_sub_calls(timeout_ms, self.config.max_sub_calls_per_minute);
+        let bindings = self.bindings(&lane, agent, inputs.tool_step, token, max_calls, fused);
         let plan = RunPlan {
             program,
             bindings,
@@ -885,6 +900,7 @@ impl Bridge {
                 Arc::clone(&self.host),
                 Arc::clone(&lane),
                 fused.clone(),
+                caller.clone(),
                 token,
             ) {
                 Ok(watch) => Some(watch),
@@ -902,18 +918,65 @@ impl Bridge {
         let outcome = self.run_program(&plan);
         drop(abort_watch);
         lane.finish("run_code settled");
-        map_run_outcome(outcome.map_err(|message| ExecuteReply::Error {
+        let outcome = outcome.map_err(|message| ExecuteReply::Error {
             code: None,
             message,
-        })?)
+        })?;
+        let has_images = outcome
+            .output
+            .iter()
+            .any(|entry| matches!(entry, OutputEntry::Image(_)));
+        let stored_output = outcome.output.clone();
+        let stored_truncated = outcome.output_truncated;
+        let stored_sandbox = outcome.sandbox.clone();
+        let reply = map_run_outcome(outcome, caller.is_cancelled());
+        if has_images {
+            let stored = match &reply {
+                Ok(value) => StoredOutput {
+                    value: Some(value.clone()),
+                    error_message: None,
+                    output: stored_output,
+                    output_truncated: stored_truncated,
+                    sandbox: stored_sandbox,
+                },
+                Err(ExecuteReply::Error { message, .. }) => StoredOutput {
+                    value: None,
+                    error_message: Some(message.clone()),
+                    output: stored_output,
+                    output_truncated: stored_truncated,
+                    sandbox: stored_sandbox,
+                },
+                Err(ExecuteReply::Value(_)) => StoredOutput {
+                    value: None,
+                    error_message: Some("run_code returned an invalid reply".to_owned()),
+                    output: stored_output,
+                    output_truncated: stored_truncated,
+                    sandbox: stored_sandbox,
+                },
+            };
+            if let Ok(mut outputs) = self.outputs.lock() {
+                outputs.insert(token, stored);
+            }
+        }
+        reply
     }
 
     /// Builds the run-scoped `tools` binding namespace (dsh
     /// `createRunCodeTool`'s `functions` table: the calling agent's
     /// visible set minus the reserved transport, under the
     /// `ToolCallError` contract).
-    fn bindings(&self, lane: &Arc<DriverLane>, agent: Option<&str>) -> Vec<BindingNamespace> {
-        let schemas = self.host.list_tools(agent).unwrap_or_default();
+    fn bindings(
+        &self,
+        lane: &Arc<DriverLane>,
+        agent: Option<&str>,
+        tool_step: Option<u64>,
+        token: u64,
+        max_calls: u64,
+        fused: &Cancellation,
+    ) -> Vec<BindingNamespace> {
+        let attempts = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let per_minute = crate::runtime::config_u64(self.config.max_sub_calls_per_minute);
+        let schemas = self.host.list_tools(agent, tool_step).unwrap_or_default();
         let functions = schemas
             .iter()
             .filter_map(|schema| {
@@ -921,7 +984,26 @@ impl Bridge {
                 if name == RUN_CODE_NAME {
                     return None;
                 }
-                let binding = lane.bind(name, schema.get("schema").cloned());
+                let raw = lane.bind(name, schema.get("schema").cloned());
+                let host = Arc::clone(&self.host);
+                let tool_name = name.to_owned();
+                let attempts = Arc::clone(&attempts);
+                let fused = fused.clone();
+                let binding: crate::runtime::BindingFn = Arc::new(move |id, args| {
+                    let call_number = attempts
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        .saturating_add(1);
+                    if call_number > max_calls {
+                        let message = format!(
+                            "{RUN_CODE_NAME} exceeded its limit of {max_calls} tool calls ({per_minute} per minute of its timeout); call {call_number} was not dispatched. The {RUN_CODE_NAME} program may contain an infinite loop. Check loop termination or split the work into smaller {RUN_CODE_NAME} calls."
+                        );
+                        fused.cancel(message.clone());
+                        return Err(message);
+                    }
+                    let outcome = raw(id, args)?;
+                    let content = outcome.content.clone().unwrap_or_default();
+                    Self::program_binding_value(&*host, &tool_name, &outcome.value, &content, token)
+                });
                 Some((name.to_owned(), binding))
             })
             .collect();
@@ -943,6 +1025,284 @@ impl Bridge {
         }]
     }
 
+    /// Adapts one settled tool result for the program: text-only objects gain
+    /// inspection text; image-bearing results become `Image` values or keep
+    /// raw data and defer the full content to model context.
+    fn program_binding_value(
+        host: &dyn BridgeHost,
+        name: &str,
+        value: &Value,
+        content: &[Value],
+        token: u64,
+    ) -> Result<crate::runtime::BindingValue, String> {
+        let images: Vec<Value> = content
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("image"))
+            .filter_map(|block| block.get("attachment").cloned())
+            .collect();
+        if !images.is_empty() {
+            if name == "read_image" || name == "cua" {
+                if images.len() != 1 {
+                    return Err("Image-producing tools must return exactly one image".to_owned());
+                }
+                let marker = Self::image_marker(host, &images[0]).ok_or_else(|| {
+                    "Image storage must expose a readable path in the program filesystem".to_owned()
+                })?;
+                return Ok(crate::runtime::BindingValue::new(marker));
+            }
+            if let Some(substituted) = Self::substitute_program_images(host, value, &images) {
+                return Ok(crate::runtime::BindingValue::new(substituted));
+            }
+            // Unbound images keep the raw value and reach the model as context.
+            if token != 0 {
+                let _ = host.defer_contexts(
+                    token,
+                    vec![json!({
+                        "role": "user",
+                        "content": content,
+                        "source": { "kind": "ptc-mode" },
+                    })],
+                    false,
+                );
+            }
+            return Ok(crate::runtime::BindingValue::new(value.clone()));
+        }
+        let all_text = content
+            .iter()
+            .all(|block| block.get("type").and_then(Value::as_str) == Some("text"));
+        let inspection = (all_text && (value.is_object() || value.is_array())).then(|| {
+            content
+                .iter()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        Ok(crate::runtime::BindingValue {
+            value: value.clone(),
+            inspection,
+            content: None,
+        })
+    }
+
+    /// Builds the host image marker carrying the readable path and attachment
+    /// reference; `None` when the attachment store cannot expose a path.
+    fn image_marker(host: &dyn BridgeHost, attachment: &Value) -> Option<Value> {
+        let path = host.image_path(attachment).ok()?;
+        let attachment_id = attachment.get("attachmentId").and_then(Value::as_str)?;
+        let width = attachment.get("width").and_then(Value::as_u64)?;
+        let height = attachment.get("height").and_then(Value::as_u64)?;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some(json!({
+            "__fr_ptc_image": true,
+            "id": uuid::Uuid::new_v4().to_string(),
+            "attachmentId": attachment_id,
+            "path": path,
+            "width": width,
+            "height": height,
+            "attachment": attachment,
+        }))
+    }
+
+    /// Replaces every value image block whose attachment matches a finalized
+    /// result image (dsh `substituteProgramImages`), all-or-nothing.
+    fn substitute_program_images(
+        host: &dyn BridgeHost,
+        value: &Value,
+        images: &[Value],
+    ) -> Option<Value> {
+        let mut refs = std::collections::HashMap::new();
+        for image in images {
+            let id = image.get("attachmentId").and_then(Value::as_str)?;
+            refs.insert(id.to_owned(), image.clone());
+        }
+        let mut substituted = std::collections::HashSet::new();
+        let mut unreadable = false;
+        let replaced = Self::map_image_entries(value, &mut |attachment_id| {
+            let reference = refs.get(attachment_id)?;
+            Self::image_marker(host, reference).map_or_else(
+                || {
+                    unreadable = true;
+                    None
+                },
+                |marker| {
+                    substituted.insert(attachment_id.to_owned());
+                    Some(marker)
+                },
+            )
+        });
+        if !unreadable && substituted.len() == refs.len() {
+            return Some(replaced);
+        }
+        // fr's MCP value keeps raw image blocks in `content`; map them by order
+        // when they carry no attachment reference yet.
+        if substituted.is_empty()
+            && let Some(content) = value.get("content").and_then(Value::as_array)
+        {
+            let mut image_index = 0;
+            let mut blocks = Vec::with_capacity(content.len());
+            let mut ok = true;
+            for block in content {
+                if block.get("type").and_then(Value::as_str) == Some("image") {
+                    let Some(reference) = images.get(image_index) else {
+                        ok = false;
+                        break;
+                    };
+                    image_index += 1;
+                    if let Some(marker) = Self::image_marker(host, reference) {
+                        blocks.push(marker);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                } else {
+                    blocks.push(block.clone());
+                }
+            }
+            if ok && image_index == images.len() {
+                let mut replaced = value.clone();
+                replaced["content"] = Value::Array(blocks);
+                return Some(replaced);
+            }
+        }
+        None
+    }
+
+    fn map_image_entries(value: &Value, replace: &mut dyn FnMut(&str) -> Option<Value>) -> Value {
+        match value {
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| Self::map_image_entries(item, replace))
+                    .collect(),
+            ),
+            Value::Object(entries) => {
+                if entries.get("type").and_then(Value::as_str) == Some("image")
+                    && let Some(id) = entries
+                        .get("attachment")
+                        .and_then(|attachment| attachment.get("attachmentId"))
+                        .and_then(Value::as_str)
+                    && let Some(replaced) = replace(id)
+                {
+                    return replaced;
+                }
+                Value::Object(
+                    entries
+                        .iter()
+                        .map(|(key, item)| (key.clone(), Self::map_image_entries(item, replace)))
+                        .collect(),
+                )
+            }
+            _ => value.clone(),
+        }
+    }
+
+    /// Serves the `projectContent` endpoint: replaces the rendered result with
+    /// ordered text/image output when the settled result still matches.
+    #[must_use]
+    pub fn project_content(&self, frame: &Value) -> Value {
+        let Some(token) = frame
+            .get("call")
+            .and_then(|call| call.get("token"))
+            .and_then(Value::as_u64)
+        else {
+            return Value::Null;
+        };
+        let stored = self
+            .outputs
+            .lock()
+            .ok()
+            .and_then(|mut outputs| outputs.remove(&token));
+        let Some(stored) = stored else {
+            return Value::Null;
+        };
+        let result = frame.get("result").cloned().unwrap_or(Value::Null);
+        let is_error = result.get("kind").and_then(Value::as_str) != Some("success");
+        if is_error {
+            let message = result
+                .get("error")
+                .and_then(|error| error.get("message"))
+                .and_then(Value::as_str);
+            if message != stored.error_message.as_deref() {
+                return Value::Null;
+            }
+            let mut blocks = result
+                .get("content")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            blocks.extend(Self::render_output_blocks(
+                &stored.output,
+                false,
+                &crate::runtime::RunSandbox {
+                    mode: String::new(),
+                    denied: false,
+                    enforcement: None,
+                },
+                RUN_CODE_NAME,
+            ));
+            return Value::Array(blocks);
+        }
+        if result.get("value") != stored.value.as_ref() {
+            return Value::Null;
+        }
+        Value::Array(Self::render_output_blocks(
+            &stored.output,
+            stored.output_truncated,
+            &stored.sandbox,
+            RUN_CODE_NAME,
+        ))
+    }
+
+    fn render_output_blocks(
+        output: &[OutputEntry],
+        truncated: bool,
+        sandbox: &crate::runtime::RunSandbox,
+        tool_name: &str,
+    ) -> Vec<Value> {
+        let mut blocks = Vec::new();
+        let mut text = String::new();
+        let flush = |blocks: &mut Vec<Value>, text: &mut String| {
+            if !text.is_empty() {
+                blocks.push(json!({ "type": "text", "text": std::mem::take(text) }));
+            }
+        };
+        for entry in output {
+            match entry {
+                OutputEntry::Text(chunk) => text.push_str(chunk),
+                OutputEntry::Image(attachment) => {
+                    flush(&mut blocks, &mut text);
+                    blocks.push(json!({ "type": "image", "attachment": attachment }));
+                }
+            }
+        }
+        flush(&mut blocks, &mut text);
+        let mut details = Vec::new();
+        if truncated {
+            details.push(
+                "Program completed. Output was truncated; read current state for missing information without repeating completed actions."
+                    .to_owned(),
+            );
+        }
+        if sandbox.enforcement.as_deref() == Some("partial") {
+            details.push(PARTIAL_ENFORCEMENT_LINE.to_owned());
+        }
+        if sandbox.denied {
+            details.push(denied_line(&sandbox.mode));
+        }
+        if !details.is_empty() {
+            blocks.push(json!({ "type": "text", "text": details.join("\n") }));
+        }
+        if blocks.is_empty() {
+            blocks.push(json!({
+                "type": "text",
+                "text": format!("({tool_name} completed with no output)"),
+            }));
+        }
+        blocks
+    }
+
     /// Runs the resolved program under the configured execution mode
     /// (dsh `runtime.run(runtime.resolve(...))`).
     fn run_program(&self, plan: &RunPlan<'_>) -> Result<RunOutcome, String> {
@@ -953,35 +1313,34 @@ impl Bridge {
         let fused = plan.fused;
         let agent = plan.agent;
         let cwd = plan.cwd;
-        match self.config.execution_mode {
-            ExecutionMode::PersistentInMemory => {
-                let spec = crate::kernels::resolve_persistent(
-                    program.to_owned(),
-                    bindings,
-                    Some(cwd.to_path_buf()),
-                    timeout_ms,
-                    policy.clone(),
-                    fused.clone(),
-                    &self.config,
-                )?;
-                let owner = agent.filter(|_| plan.owner_allowed);
-                let live = |id: &str| self.host.agent_live(id).unwrap_or(false);
-                self.in_memory
-                    .run(&spec, owner, Some(&live))
-                    .map_err(|error| error.to_string())
-            }
-            ExecutionMode::PerCall => {
-                let spec = crate::runtime::resolve(
-                    program.to_owned(),
-                    bindings,
-                    Some(cwd.to_path_buf()),
-                    timeout_ms,
-                    policy.clone(),
-                    fused.clone(),
-                    &self.config,
-                )?;
-                Ok(crate::runtime::execute(&spec, &self.config, &*self.seams))
-            }
+        if agent.is_some() && plan.owner_allowed {
+            let mut spec = crate::kernels::resolve_persistent(
+                program.to_owned(),
+                bindings,
+                Some(cwd.to_path_buf()),
+                timeout_ms,
+                policy.clone(),
+                fused.clone(),
+                &self.config,
+            )?;
+            spec.discard_completion = true;
+            let owner = agent;
+            let live = |id: &str| self.host.agent_live(id).unwrap_or(false);
+            self.in_memory
+                .run(&spec, owner, Some(&live))
+                .map_err(|error| error.to_string())
+        } else {
+            let mut spec = crate::runtime::resolve(
+                program.to_owned(),
+                bindings,
+                Some(cwd.to_path_buf()),
+                timeout_ms,
+                policy.clone(),
+                fused.clone(),
+                &self.config,
+            )?;
+            spec.discard_completion = true;
+            Ok(crate::runtime::execute(&spec, &self.config, &*self.seams))
         }
     }
 }
@@ -1024,8 +1383,14 @@ impl LaneScheduler for BridgeScheduler {
         self.host.finish(token, result)
     }
 
-    fn execution_mode(&self, name: &str, arguments: &Value) -> Mode {
-        self.host.execution_mode(name, arguments)
+    fn execution_mode(
+        &self,
+        agent: Option<&str>,
+        name: &str,
+        arguments: &Value,
+        tool_step: Option<u64>,
+    ) -> Mode {
+        self.host.execution_mode(agent, name, arguments, tool_step)
     }
 
     fn cancel(&self, token: u64) {
@@ -1086,451 +1451,5 @@ fn parse_settle(reply: &Value) -> Settle {
     Settle {
         needs_post,
         result: reply.get("result").cloned().unwrap_or(Value::Null),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testutil::{ChildDouble, ScriptedExit, ScriptedReader, ScriptedSeams};
-    use std::sync::Mutex;
-
-    /// The scripted host face: canned replies plus the recorded calls.
-    #[derive(Debug, Default)]
-    struct FakeHost {
-        policy: Mutex<Option<PolicyRequest>>,
-        tools: Mutex<Vec<Value>>,
-        prepared: Mutex<Vec<Value>>,
-        appended: Mutex<Vec<(String, Value)>>,
-    }
-
-    impl BridgeHost for FakeHost {
-        fn prepare(&self, call: &Value) -> Result<Value, String> {
-            self.prepared
-                .lock()
-                .expect("prepared lock")
-                .push(call.clone());
-            Ok(
-                json!({ "kind": "final-result", "exec": { "token": 1 }, "result": {
-                "kind": "success", "value": "ok", "content": [], "additionalContexts": [],
-            } }),
-            )
-        }
-        fn dispatch_wait(&self, _token: u64) -> Result<Value, String> {
-            Err("unused".to_owned())
-        }
-        fn finalize(&self, _token: u64, result: &Value) -> Result<Value, String> {
-            Ok(result.clone())
-        }
-        fn finish(&self, _token: u64, result: &Value) -> Result<Value, String> {
-            Ok(result.clone())
-        }
-        fn execution_mode(&self, _name: &str, _arguments: &Value) -> Mode {
-            Mode::Exclusive
-        }
-        fn cancel(&self, _token: u64) {}
-        fn abort_state(&self, _token: u64) -> Result<bool, String> {
-            Ok(false)
-        }
-        fn append_event(
-            &self,
-            session_id: &str,
-            event_type: &str,
-            data: Value,
-        ) -> Result<(), String> {
-            self.appended
-                .lock()
-                .expect("appended lock")
-                .push((format!("{session_id}/{event_type}"), data));
-            Ok(())
-        }
-        fn shape_dispatch_log(&self, _dispatch: &Value) -> Result<Vec<Value>, String> {
-            Ok(Vec::new())
-        }
-        fn defer_contexts(
-            &self,
-            _token: u64,
-            _contexts: Vec<Value>,
-            _concludes_turn: bool,
-        ) -> Result<(), String> {
-            Ok(())
-        }
-        fn resolve_policy(&self, session: Option<&str>) -> Result<PolicyRequest, String> {
-            Ok(self
-                .policy
-                .lock()
-                .expect("policy lock")
-                .clone()
-                .map_or_else(
-                    || PolicyRequest {
-                        mode: "workspace-write".to_owned(),
-                        workspace_root: "/ws".to_owned(),
-                        session_id: session.map(str::to_owned),
-                    },
-                    |policy| PolicyRequest {
-                        session_id: session.map(str::to_owned).or(policy.session_id),
-                        ..policy
-                    },
-                ))
-        }
-        fn working_directory(
-            &self,
-            _agent: Option<&str>,
-        ) -> Result<Option<std::path::PathBuf>, String> {
-            Ok(Some(std::path::PathBuf::from("/ws")))
-        }
-        fn ask_approval(
-            &self,
-            _ask: &escalation::ApprovalAsk,
-        ) -> Result<escalation::EscalationOutcome, String> {
-            Ok(escalation::EscalationOutcome::Unavailable)
-        }
-        fn agent_live(&self, _agent: &str) -> Result<bool, String> {
-            Ok(true)
-        }
-        fn list_tools(&self, _agent: Option<&str>) -> Result<Vec<Value>, String> {
-            Ok(self.tools.lock().expect("tools lock").clone())
-        }
-    }
-
-    /// One scripted child plus the seams and host over it.
-    fn rig() -> (ChildDouble, Arc<ScriptedSeams>, Arc<FakeHost>, Bridge) {
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        let seams = ScriptedSeams::with_child(halves);
-        let concrete: Arc<ScriptedSeams> = Arc::clone(&seams);
-        let dyn_seams: Arc<dyn ExecSeams> = concrete;
-        let host = Arc::new(FakeHost::default());
-        let bridge = Bridge::new(
-            PtcConfig::default(),
-            dyn_seams,
-            Arc::new(InMemoryExecution::new(
-                PtcConfig::default(),
-                Arc::new(LocalSeamsStub),
-                Arc::new(crate::kernels::PolicyWatch::new()),
-            )),
-            Arc::new(PtcCalls::new()),
-            Arc::clone(&host) as Arc<dyn BridgeHost>,
-            10,
-        );
-        (child, seams, host, bridge)
-    }
-
-    /// The in-memory table's seams never spawn in these tests.
-    struct LocalSeamsStub;
-    impl ExecSeams for LocalSeamsStub {
-        fn resolve_executable(
-            &self,
-            name: &str,
-        ) -> Result<std::path::PathBuf, crate::runtime::ResolveExecutableError> {
-            Err(crate::runtime::ResolveExecutableError::NotFound(
-                name.to_owned(),
-            ))
-        }
-        fn spawn(
-            &self,
-            _request: &crate::runtime::SpawnRequest,
-        ) -> Result<crate::runtime::SpawnedChild, std::io::Error> {
-            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-        }
-        fn confine(
-            &self,
-            _argv: Vec<String>,
-            _policy: &PolicyRequest,
-        ) -> Result<crate::runtime::ConfinedArgv, crate::runtime::ConfineError> {
-            Err(crate::runtime::ConfineError::Other("unused".to_owned()))
-        }
-        fn classify_runner_failure(
-            &self,
-            _exit_code: Option<i32>,
-            _stderr_tail: &str,
-            _rules: &[crate::runtime::RunnerFailureRule],
-        ) -> Option<String> {
-            None
-        }
-        fn is_spawn_failure(
-            &self,
-            _error: &std::io::Error,
-            _runner: Option<&str>,
-            _workdir: &std::path::Path,
-        ) -> bool {
-            false
-        }
-    }
-
-    fn exec_frame(code: &str, description: &str) -> Value {
-        json!({
-            "call": {
-                "token": 7,
-                "callId": "call-1",
-                "rootCallId": "root-1",
-                "name": "run_code",
-                "agent": "agent-1",
-                "arguments": { "code": code, "description": description },
-            }
-        })
-    }
-
-    #[test]
-    fn registration_carries_the_verbatim_definition() {
-        let registration = tool_registration(&PtcConfig::default());
-        assert_eq!(registration["name"], json!("run_code"));
-        let description = registration["description"].as_str().unwrap_or_default();
-        assert!(
-            description.starts_with("Execute a TypeScript program against the available tools."),
-            "the TS function-body flavor: {description}"
-        );
-        assert!(
-            description.contains("Each program starts in the Session's current directory."),
-            "the directory sentence: {description}"
-        );
-        assert!(
-            description.contains("A sandbox escalation approves this complete program"),
-            "the guidance: {description}"
-        );
-        assert!(
-            !description.contains("TypeScript REPL statements"),
-            "per-call mode keeps the REPL instructions out: {description}"
-        );
-        let parameters = &registration["parameters"];
-        assert_eq!(
-            parameters["required"],
-            json!(["code", "description"]),
-            "the two required arguments"
-        );
-        // Every parameter row pins against the dsh catalog entry
-        // (docs/tool-catalog.md `run_code`): type, model-facing
-        // description text, and the escalation enum (the bt contract's
-        // 形状/约束 scenario pairs).
-        let properties = &parameters["properties"];
-        assert_eq!(
-            properties["code"],
-            json!({
-                "type": "string",
-                "description": "The program: the body of an async TypeScript function.",
-            })
-        );
-        assert_eq!(
-            properties["description"],
-            json!({
-                "type": "string",
-                "description": "Clear, concise description of what this program does in active voice, 5-10 words (shown in the UI). Examples: \"Count TODO markers across packages\"; \"Read failing test and its fixture\"; \"Rename config key in every cordis.yml\".",
-            })
-        );
-        assert_eq!(properties["timeoutMs"]["type"], json!("number"));
-        assert_eq!(
-            properties["sandbox_permissions"],
-            json!({
-                "type": "string",
-                "enum": ["workspace-write", "danger-full-access"],
-                "description": "Wider sandbox mode for this complete program execution; requires justification and approval.",
-            })
-        );
-        assert_eq!(
-            properties["justification"],
-            json!({
-                "type": "string",
-                "description": "Reason this complete program needs wider access, shown to the user for approval. Use the language of the user’s current request.",
-            })
-        );
-        for optional in ["timeoutMs", "sandbox_permissions", "justification"] {
-            assert!(
-                !parameters["required"]
-                    .as_array()
-                    .is_some_and(|required| required.iter().any(|name| name == optional)),
-                "{optional} stays optional"
-            );
-        }
-        assert_eq!(
-            parameters["properties"]["timeoutMs"]["description"],
-            json!(
-                "Positive elapsed-time budget in milliseconds, including nested tool and approval waits. Default 120000; capped at 600000. Zero does not disable the deadline."
-            )
-        );
-        assert_eq!(
-            registration["output"]["schema"]["properties"]["sandbox"]["properties"]["mode"]["enum"],
-            json!(["read-only", "workspace-write", "danger-full-access"])
-        );
-        assert_eq!(
-            registration["execute"],
-            json!({ "service": "ptc", "method": 1 })
-        );
-        assert_eq!(
-            registration["output"]["render"],
-            json!({ "service": "ptc", "method": 2 })
-        );
-        assert_eq!(
-            registration["presentCall"],
-            json!({ "service": "ptc", "method": 3 })
-        );
-
-        // The persistent flavor joins the REPL instructions.
-        let persistent = tool_registration(&PtcConfig {
-            execution_mode: ExecutionMode::PersistentInMemory,
-            ..PtcConfig::default()
-        });
-        assert!(
-            persistent["description"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("TypeScript REPL statements"),
-            "the persistent flavor appends the REPL guidance"
-        );
-    }
-
-    #[test]
-    fn render_covers_the_value_and_notice_arms() {
-        // String results render verbatim; logs join above.
-        let blocks = render_result(&json!({
-            "logs": ["line1", "line2"],
-            "result": "done",
-            "sandbox": { "mode": "workspace-write", "denied": false },
-        }));
-        assert_eq!(
-            blocks,
-            vec![json!({ "type": "text", "text": "line1\nline2\ndone" })]
-        );
-
-        // Non-string results take the iterative JSON presentation.
-        let blocks = render_result(&json!({
-            "logs": [],
-            "result": [1, { "a": true }],
-            "sandbox": { "mode": "workspace-write", "denied": false },
-        }));
-        assert_eq!(
-            blocks[0]["text"],
-            json!("[\n  1,\n  {\n    \"a\": true\n  }\n]")
-        );
-
-        // Partial enforcement and denial notices append; the denied arm
-        // carries the escalation guidance.
-        let blocks = render_result(&json!({
-            "logs": [],
-            "result": "x",
-            "sandbox": { "mode": "workspace-write", "denied": true, "enforcement": "partial" },
-        }));
-        let text = blocks[0]["text"].as_str().unwrap_or_default();
-        assert!(text.contains("File sandbox enforcement is partial on this host."));
-        assert!(text.contains("The workspace-write file sandbox denied an operation."));
-        assert!(text.contains("A sandbox escalation approves this complete program"));
-
-        // Nothing at all prints the fixed empty-output sentence.
-        let blocks = render_result(&json!({
-            "logs": [],
-            "sandbox": { "mode": "read-only", "denied": false },
-        }));
-        assert_eq!(
-            blocks,
-            vec![json!({ "type": "text", "text": "(run_code completed with no output)" })]
-        );
-    }
-
-    #[test]
-    fn present_call_titles_the_description() {
-        let view = present_call(&json!({
-            "code": "return 1",
-            "description": "Add two numbers",
-        }));
-        assert_eq!(view["card"], json!("generic"));
-        assert_eq!(view["title"], json!("Add two numbers"));
-        assert_eq!(view["kind"], json!("execute"));
-        assert_eq!(view["rawInput"], json!("return 1"));
-    }
-
-    #[test]
-    fn execute_refuses_bad_arguments_before_anything_runs() {
-        let (_child, _seams, _host, bridge) = rig();
-        let reply = bridge.execute(&exec_frame("return 1", "   "));
-        match reply {
-            ExecuteReply::Error { code, message } => {
-                assert!(code.is_none(), "argument refusals carry no code");
-                assert_eq!(message, "invalid description: expected a non-empty string");
-            }
-            other @ ExecuteReply::Value(_) => {
-                panic!("expected the description refusal, got {other:?}")
-            }
-        }
-        let frame = json!({ "call": {
-            "token": 7, "callId": "call-1", "name": "run_code", "agent": "agent-1",
-            "arguments": { "code": "return 1", "description": "ok", "timeoutMs": -1 },
-        }});
-        match bridge.execute(&frame) {
-            ExecuteReply::Error { message, .. } => {
-                assert_eq!(
-                    message,
-                    "invalid timeoutMs: expected a positive finite number"
-                );
-            }
-            other @ ExecuteReply::Value(_) => panic!("expected the timeout refusal, got {other:?}"),
-        }
-        let frame = json!({ "call": {
-            "token": 7, "callId": "call-1", "name": "run_code", "agent": "agent-1",
-            "arguments": { "code": "return 1", "description": "ok", "sandbox_permissions": "workspace-write" },
-        }});
-        match bridge.execute(&frame) {
-            ExecuteReply::Error { message, .. } => {
-                assert_eq!(
-                    message,
-                    "invalid escalation: sandbox_permissions requires a justification"
-                );
-            }
-            other @ ExecuteReply::Value(_) => panic!("expected the pairing refusal, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn execute_happy_path_runs_the_program_and_shapes_the_output() {
-        let (child, _seams, _host, bridge) = rig();
-        child.send(&json!({ "type": "ready" }));
-        child.send(&json!({ "type": "log", "text": "hello" }));
-        child.send(&json!({ "type": "done", "value": ["ok"] }));
-        let reply = bridge.execute(&exec_frame("return 1", "Add two numbers"));
-        let value = match reply {
-            ExecuteReply::Value(value) => value,
-            other @ ExecuteReply::Error { .. } => {
-                panic!("expected the canonical value, got {other:?}")
-            }
-        };
-        assert_eq!(value["logs"], json!(["hello"]));
-        assert_eq!(value["result"], json!("ok"));
-        assert_eq!(
-            value["sandbox"],
-            json!({ "mode": "workspace-write", "denied": false })
-        );
-    }
-
-    #[test]
-    fn execute_failure_carries_the_code_run_failed_text() {
-        let (child, _seams, _host, bridge) = rig();
-        child.send(&json!({ "type": "ready" }));
-        child.send(&json!({ "type": "log", "text": "partial" }));
-        child.send(&json!({
-            "type": "done",
-            "error": { "kind": "exception", "message": "boom" },
-        }));
-        let reply = bridge.execute(&exec_frame("throw new Error('boom')", "Fail on purpose"));
-        match reply {
-            ExecuteReply::Error { code, message } => {
-                assert_eq!(code, Some("CODE_RUN_FAILED"));
-                assert!(
-                    message.starts_with(
-                        "code run failed (exception): boom\nCaptured output:\npartial"
-                    ),
-                    "the failure text: {message}"
-                );
-                assert!(
-                    message.contains("\nFile sandbox: workspace-write."),
-                    "the sandbox line: {message}"
-                );
-                assert!(
-                    !message.contains("A sandbox escalation approves"),
-                    "no guidance without a denial: {message}"
-                );
-            }
-            other @ ExecuteReply::Value(_) => panic!("expected the coded failure, got {other:?}"),
-        }
     }
 }

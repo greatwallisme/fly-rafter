@@ -1654,11 +1654,11 @@ fn run_code_survives_filtering() {
     // refusal (the RUN_CODE_NAME guard only covers the global layer).
     let transport = registry.get("run_code").expect("the transport resolves");
     assert_eq!(transport.name(), "run_code");
-    // The visible set keeps every registered tool plus the transport
-    // last; the collapsed model-facing projection names run_code alone.
+    // The PTC root offers only its program entry; registrations are
+    // bindings, not model-facing entries.
     let tools = registry.visible_tools();
     let visible: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
-    assert_eq!(visible, ["echo", "run_code"]);
+    assert_eq!(visible, ["run_code"]);
     let (schemas, known) = registry.wire_schemas().expect("ptc wire");
     assert_eq!(schemas.len(), 1);
     assert_eq!(known, vec!["run_code".to_owned()]);
@@ -1714,10 +1714,21 @@ fn model_direct_call_collapses() {
         "the collapse terminates before the guard stage"
     );
 
-    // A nested (parented) call bypasses the collapse and reaches the
-    // real definition — the bridge's sub-dispatch path.
-    let nested = registry.get("echo").expect("nested resolution");
-    assert_eq!(nested.name(), "echo");
+    // The PTC root never exposes the binding directly; a nested
+    // (parented) call still reaches the real definition.
+    assert!(
+        registry.get("echo").is_none(),
+        "the root offers run_code only"
+    );
+    let mut nested = input_for("echo", json!({"value": "x"}));
+    nested.parent = Some(crate::types::ToolCallParent {
+        token: 1,
+        host: None,
+    });
+    assert!(
+        !registry.execute(&nested).is_error(),
+        "a nested call resolves the binding"
+    );
 }
 
 /// Session-scoped registrations: visible and executable only for the
@@ -1910,4 +1921,77 @@ fn execution_mode_for_step_undeclared_is_exclusive() {
         registry.execution_mode_for(None, "late", &json!({"value": "x"}), false, None),
         ToolExecutionMode::Parallel
     );
+}
+
+#[test]
+fn ptc_root_pins_bindings_by_step_and_switches_scopes() {
+    let registry = ToolRegistry::new(ToolPresentationMode::Native, Arc::new(Recorder::default()));
+    let first = registry.register(echo_tool("echo")).expect("register");
+    registry.set_ptc_transport(Some(echo_transport()));
+    let root = registry
+        .set_root("a", ToolPresentationMode::Ptc, None, true)
+        .expect("ptc root");
+    assert!(registry.get_for(Some("a"), "echo").is_none());
+    assert!(registry.get_for(Some("a"), "run_code").is_some());
+
+    let step = registry.capture_step(Some("a"));
+    let pinned = registry.listed_tools_for_step(Some("a"), Some(step));
+    assert_eq!(pinned.len(), 1);
+    assert_eq!(pinned[0].name, "echo");
+
+    // A nested call pinned to the step resolves the captured definition.
+    let mut nested = input_for("echo", json!({"value": "old"}));
+    nested.agent = Some("a".to_owned());
+    nested.parent = Some(crate::types::ToolCallParent {
+        token: 1,
+        host: None,
+    });
+    nested.tool_step = Some(step);
+    assert!(!registry.execute(&nested).is_error());
+
+    // Replacing the registration does not change the step's pinned binding.
+    drop(first);
+    let _replacement = registry.register(echo_tool("echo")).expect("replace");
+    let pinned_after = registry.listed_tools_for_step(Some("a"), Some(step));
+    assert_eq!(pinned_after.len(), 1);
+    assert_eq!(pinned_after[0].name, "echo");
+    let mut stale = input_for("echo", json!({"value": "new"}));
+    stale.agent = Some("a".to_owned());
+    stale.parent = Some(crate::types::ToolCallParent {
+        token: 1,
+        host: None,
+    });
+    stale.tool_step = Some(step);
+    let result = registry.execute(&stale);
+    let ToolExecutionResult::Failure(failure) = &result else {
+        panic!("the replaced binding must fail the step: {result:?}");
+    };
+    assert_eq!(failure.error.message, "unknown tool \"echo\"");
+
+    // A new step pins the replacement, and switching back to native exposes
+    // the registration directly.
+    let next = registry.capture_step(Some("a"));
+    let mut fresh = input_for("echo", json!({"value": "new"}));
+    fresh.agent = Some("a".to_owned());
+    fresh.parent = Some(crate::types::ToolCallParent {
+        token: 1,
+        host: None,
+    });
+    fresh.tool_step = Some(next);
+    assert!(!registry.execute(&fresh).is_error());
+    let native = registry
+        .set_root(
+            "a",
+            ToolPresentationMode::Native,
+            Some(vec!["echo".to_owned()]),
+            true,
+        )
+        .expect("native root");
+    assert!(registry.get_for(Some("a"), "echo").is_some());
+    assert!(registry.get_for(Some("a"), "run_code").is_none());
+    // Dropping the replaced PTC disposer must not clear the new native root.
+    drop(root);
+    assert_eq!(registry.mode_for(Some("a")), ToolPresentationMode::Native);
+    drop(native);
+    assert_eq!(registry.mode_for(Some("a")), ToolPresentationMode::Native);
 }

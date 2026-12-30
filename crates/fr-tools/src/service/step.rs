@@ -5,8 +5,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ServiceError, ToolsService, WireRegistration, decode, encode, scoped_agent_field};
-use crate::types::ToolExecutionToken;
+use super::{
+    BoundMode, PresentAsRequest, ServiceError, ToolsService, WireRegistration, decode, encode,
+    scoped_agent_field,
+};
+use crate::types::{ToolExecutionToken, ToolPresentationMode};
 
 /// The wire form of one enclosing execution reference: a bare token (the
 /// legacy fr-ptc frame) or the dsh `{token, host}` object.
@@ -295,4 +298,139 @@ pub(super) fn settled_agent_filter(payload: &[u8]) -> Result<Option<String>, Ser
         .and_then(Value::as_str)
         .map(str::to_owned);
     Ok(agent)
+}
+
+/// Decodes the optional `{agent?, toolStep?}` scope of `list-all`.
+pub(super) fn list_all_scope(
+    payload: &[u8],
+) -> Result<(Option<String>, Option<u64>), ServiceError> {
+    if payload.is_empty() {
+        return Ok((None, None));
+    }
+    let value: Value = serde_json::from_slice(payload)
+        .map_err(|error| ServiceError(format!("scope payload decode failed: {error}")))?;
+    let agent = value
+        .get("agent")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("sessionId").and_then(Value::as_str))
+        .map(str::to_owned);
+    let tool_step = value
+        .get("toolStep")
+        .or_else(|| value.get("tool_step"))
+        .and_then(Value::as_u64);
+    Ok((agent, tool_step))
+}
+
+impl ToolsService {
+    /// Serves `set-root`: selects one agent's native or PTC root registry
+    /// (dsh `tools.setRoot()`).
+    pub(super) fn serve_set_root(&mut self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        let request: Value = decode(payload, "set-root")?;
+        let agent = request
+            .get("agent")
+            .and_then(Value::as_str)
+            .filter(|agent| !agent.is_empty())
+            .ok_or_else(|| ServiceError("tools set-root payload requires agent".to_owned()))?
+            .to_owned();
+        let kind = match request.get("kind").and_then(Value::as_str) {
+            Some("native") => ToolPresentationMode::Native,
+            Some("ptc") => ToolPresentationMode::Ptc,
+            Some(other) => {
+                return Err(ServiceError(format!(
+                    "tools set-root kind \"{other}\" is not a root registry (native | ptc)"
+                )));
+            }
+            None => {
+                return Err(ServiceError(
+                    "tools set-root payload requires kind".to_owned(),
+                ));
+            }
+        };
+        let allow = match request.get("allow") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(names)) => {
+                let mut parsed = Vec::with_capacity(names.len());
+                for name in names {
+                    let Some(name) = name.as_str() else {
+                        return Err(ServiceError(
+                            "tools set-root allow entries must be strings".to_owned(),
+                        ));
+                    };
+                    parsed.push(name.to_owned());
+                }
+                Some(parsed)
+            }
+            Some(_) => {
+                return Err(ServiceError(
+                    "tools set-root allow must be an array of strings".to_owned(),
+                ));
+            }
+        };
+        let replace = request
+            .get("replace")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let registration = self
+            .registry
+            .set_root(&agent, kind, allow, replace)
+            .map_err(|error| ServiceError(error.0))?;
+        self.modes.insert(
+            agent.clone(),
+            BoundMode {
+                _registration: registration,
+                mode: kind,
+            },
+        );
+        encode(&serde_json::json!({
+            "agent": agent,
+            "kind": match kind {
+                ToolPresentationMode::Native => "native",
+                ToolPresentationMode::Ptc => "ptc",
+            },
+        }))
+    }
+    pub(super) fn serve_present_as(&mut self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        let request: PresentAsRequest = decode(payload, "present-as")?;
+        let agent = request
+            .agent
+            .filter(|agent| !agent.is_empty())
+            .ok_or_else(|| ServiceError("tools present-as payload requires agent".to_owned()))?;
+        let mode = match request.mode.as_str() {
+            "native" => ToolPresentationMode::Native,
+            "ptc" => ToolPresentationMode::Ptc,
+            other => {
+                return Err(ServiceError(format!(
+                    "tools present-as mode \"{other}\" is not a presentation mode (native | ptc)"
+                )));
+            }
+        };
+        if let Some(bound) = self.modes.get(&agent)
+            && bound.mode == mode
+        {
+            return encode(&serde_json::json!({ "agent": agent, "idempotent": true }));
+        }
+        if self.modes.contains_key(&agent) && !request.replace {
+            return Err(ServiceError(format!(
+                "tools.presentAs(\"{}\") conflicts with the mode already declared for this scope; one composition selects one presentation",
+                request.mode
+            )));
+        }
+        let registration = if request.replace {
+            self.registry
+                .present_as_replace(&agent, mode)
+                .map_err(|error| ServiceError(error.to_string()))?
+        } else {
+            self.registry
+                .present_as(&agent, mode)
+                .map_err(|error| ServiceError(error.to_string()))?
+        };
+        self.modes.insert(
+            agent.clone(),
+            BoundMode {
+                _registration: registration,
+                mode,
+            },
+        );
+        encode(&serde_json::json!({ "agent": agent, "idempotent": false }))
+    }
 }

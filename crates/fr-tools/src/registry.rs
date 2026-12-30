@@ -34,7 +34,9 @@ use crate::types::{
     unknown_tool_error,
 };
 
+mod root;
 mod step;
+pub use root::{IncludeRegistration, ToolSource};
 use step::CapturedStep;
 
 /// One failed registration (dsh `register` throws).
@@ -296,15 +298,26 @@ struct RegistryState {
     /// Names registered in the Agent tool registry (dsh the included
     /// `AgentToolRegistry`): only these are filtered by `agent_tools`.
     agent_registry: HashSet<String>,
-    /// Session-scoped presentation modes, overriding the deployment default
-    /// for that agent only (dsh `presentAs`).
-    modes: HashMap<String, ToolPresentationMode>,
+    /// Session-scoped root kinds, keyed by the registration id so a
+    /// replaced disposer never clears its successor.
+    modes: HashMap<String, (u64, ToolPresentationMode)>,
+    /// The next mode registration id.
+    next_mode: u64,
+    /// Optional native-root allow list per scope (dsh `tool-registry-native`
+    /// `allow`).
+    root_allow: HashMap<String, Option<HashSet<String>>>,
+    /// Optional unscoped native-root allow list.
+    default_root_allow: Option<HashSet<String>>,
     guards: Vec<ToolGuard>,
     executions: HashMap<u64, CallState>,
     next_token: u64,
     /// Captured model steps by id (dsh `ToolStep`).
     steps: HashMap<u64, CapturedStep>,
     next_step: u64,
+    /// Included registry sources (dsh `include`), in inclusion order.
+    includes: Vec<(u64, Arc<dyn ToolSource>)>,
+    /// The next inclusion id.
+    next_include: u64,
     /// The reserved PTC transport, installed by the Phase 17 runtime.
     ptc_transport: Option<Arc<dyn ToolDefinition>>,
     /// Monotonic schema-relevant mutation counter (cache invalidation key).
@@ -396,12 +409,19 @@ impl Drop for RestrictionRegistration {
 pub struct ModeRegistration {
     registry: Arc<ToolRegistry>,
     agent: String,
+    id: u64,
 }
 
 impl Drop for ModeRegistration {
     fn drop(&mut self) {
         let mut state = recover(&self.registry.state);
-        if state.modes.remove(&self.agent).is_some() {
+        if state
+            .modes
+            .get(&self.agent)
+            .is_some_and(|(id, _)| *id == self.id)
+        {
+            state.modes.remove(&self.agent);
+            state.root_allow.remove(&self.agent);
             state.revision = state.revision.wrapping_add(1);
         }
     }
@@ -495,11 +515,16 @@ impl ToolRegistry {
                 agent_tools: HashMap::new(),
                 agent_registry: HashSet::new(),
                 modes: HashMap::new(),
+                next_mode: 0,
+                root_allow: HashMap::new(),
+                default_root_allow: None,
                 guards: Vec::new(),
                 executions: HashMap::new(),
                 next_token: 0,
                 steps: HashMap::new(),
                 next_step: 0,
+                includes: Vec::new(),
+                next_include: 0,
                 ptc_transport: None,
                 revision: 0,
             }),
@@ -915,27 +940,6 @@ impl ToolRegistry {
         Self::get_for_in(&state, agent, name, self.default_mode)
     }
 
-    /// The presentation one agent sees: its own declaration, else the
-    /// deployment default (dsh `modeFor`).
-    #[must_use]
-    pub fn mode_for(&self, agent: Option<&str>) -> ToolPresentationMode {
-        let modes = recover(&self.state);
-        Self::mode_in(&modes, agent, self.default_mode)
-    }
-
-    /// The mode lookup against an already-held state guard (the query faces
-    /// run under the state lock; re-locking the same non-reentrant mutex
-    /// would deadlock).
-    fn mode_in(
-        state: &RegistryState,
-        agent: Option<&str>,
-        default_mode: ToolPresentationMode,
-    ) -> ToolPresentationMode {
-        agent
-            .and_then(|agent| state.modes.get(agent).copied())
-            .unwrap_or(default_mode)
-    }
-
     /// Whether the `ptc` mode collapse denies a model-direct call for one
     /// agent (nested sub-dispatches bypass the collapse; dsh `collapses`).
     #[must_use]
@@ -962,19 +966,22 @@ impl ToolRegistry {
             ));
         }
         let mut state = recover(&self.state);
-        if let Some(existing) = state.modes.get(agent) {
+        if let Some((_, existing)) = state.modes.get(agent) {
             return Err(RestrictError(format!(
                 "tools.presentAs(\"{}\") conflicts with \"{}\" already declared for this scope; one composition selects one presentation",
                 mode_name(mode),
                 mode_name(*existing)
             )));
         }
-        state.modes.insert(agent.to_owned(), mode);
+        state.next_mode += 1;
+        let id = state.next_mode;
+        state.modes.insert(agent.to_owned(), (id, mode));
         drop(state);
         self.note_tools_change();
         Ok(ModeRegistration {
             registry: Arc::clone(self),
             agent: agent.to_owned(),
+            id,
         })
     }
 
@@ -996,51 +1003,22 @@ impl ToolRegistry {
             ));
         }
         let mut state = recover(&self.state);
-        state.modes.insert(agent.to_owned(), mode);
+        state.next_mode += 1;
+        let id = state.next_mode;
+        state.modes.insert(agent.to_owned(), (id, mode));
         drop(state);
         self.note_tools_change();
         Ok(ModeRegistration {
             registry: Arc::clone(self),
             agent: agent.to_owned(),
+            id,
         })
-    }
-
-    /// Resolves the definition that may execute for a call (dsh
-    /// `resolveExecution`).
-    fn resolve_execution(
-        &self,
-        agent: Option<&str>,
-        name: &str,
-        nested: bool,
-    ) -> Result<Arc<dyn ToolDefinition>, ToolError> {
-        if self.get_for(agent, name).is_some() && self.collapses_for(agent, name, nested) {
-            return Err(unknown_tool_error(name, Some(&collapse_route(name))));
-        }
-        self.get_for(agent, name)
-            .ok_or_else(|| unknown_tool_error(name, None))
     }
 
     /// The visible definitions in registration order (global only).
     #[must_use]
     pub fn visible_tools(&self) -> Vec<Arc<dyn ToolDefinition>> {
         self.visible_tools_for(None)
-    }
-
-    /// The visible definitions for one calling agent: its session overlay
-    /// in registration order, then the unshadowed globals, then the
-    /// transport under a non-native mode.
-    #[must_use]
-    pub fn visible_tools_for(&self, agent: Option<&str>) -> Vec<Arc<dyn ToolDefinition>> {
-        let mut tools: Vec<Arc<dyn ToolDefinition>> = {
-            let state = recover(&self.state);
-            Self::visible_definitions_for(&state, agent)
-        };
-        if self.mode_for(agent) != ToolPresentationMode::Native
-            && let Some(transport) = recover(&self.state).ptc_transport.clone()
-        {
-            tools.push(transport);
-        }
-        tools
     }
 
     /// Projects the global definitions onto the model-facing schema
@@ -1351,24 +1329,12 @@ impl ToolRegistry {
         &self,
         input: &ToolExecutionInput,
     ) -> (ToolExecution, Option<ToolExecutionResult>) {
-        let current = self.get_for(input.agent.as_deref(), &input.name);
-        // A model step admits only the exact entries it declared: a call
-        // whose current entry differs from the declared one (or that the
-        // step never declared) resolves no definition, so it fails as
-        // UNKNOWN_TOOL at dispatch (dsh `source.get` with the step).
-        let (visible, step_rejected) = input.tool_step.map_or_else(
-            || (current.clone(), false),
-            |step| {
-                self.declared_definition(step, input.agent.as_deref(), &input.name)
-                    .map_or_else(|| (None, true), |declared| (Some(declared), false))
-            },
+        let (visible, collapsed) = self.resolve_for_input(
+            input.agent.as_deref(),
+            &input.name,
+            input.parent.is_some(),
+            input.tool_step,
         );
-        // A presentation collapse refuses a model-direct call before policy
-        // (dsh `reject`: the root does not offer the name directly while a
-        // registration exists). A step-undeclared call under the collapse
-        // takes the same refusal.
-        let collapsed = (visible.is_some() || (step_rejected && current.is_some()))
-            && self.collapses_for(input.agent.as_deref(), &input.name, input.parent.is_some());
         let mut state = recover(&self.state);
         state.next_token += 1;
         let token = state.next_token;

@@ -103,8 +103,15 @@ pub trait LaneScheduler: Send + Sync {
     ///
     /// The wire refusal.
     fn finish(&self, token: u64, result: &Value) -> Result<Value, String>;
-    /// The lazy per-start reclassification.
-    fn execution_mode(&self, name: &str, arguments: &Value) -> Mode;
+    /// The lazy per-start reclassification (dsh `executionMode(input)`
+    /// over the model step whose declarations admit the call).
+    fn execution_mode(
+        &self,
+        agent: Option<&str>,
+        name: &str,
+        arguments: &Value,
+        tool_step: Option<u64>,
+    ) -> Mode;
     /// Aborts one in-flight sub-execution (the wire `cancel` method).
     fn cancel(&self, token: u64);
 }
@@ -145,7 +152,7 @@ struct Dispatch {
     /// The detached arguments for the dispatch.
     arguments_dispatched: Value,
     /// The program's settle channel sender.
-    settle_tx: Mutex<Option<mpsc::Sender<Result<Value, String>>>>,
+    settle_tx: Mutex<Option<mpsc::Sender<Result<crate::runtime::BindingValue, String>>>>,
     // (the wire-id key lives in the pending map)
     /// The parked body outcome: (`needs_post`, `exec`, `result`).
     parked: Mutex<Option<(bool, Value, Value)>>,
@@ -159,9 +166,19 @@ impl Dispatch {
     /// Resolves the program's outcome: the canonical value on success,
     /// the dsh error message on failure (the worker wraps it in
     /// `ToolCallError` keyed by the tool name).
-    fn outcome(result: &Value) -> Result<Value, String> {
+    fn outcome(result: &Value) -> Result<crate::runtime::BindingValue, String> {
         if result.get("kind").and_then(Value::as_str) == Some("success") {
-            Ok(result.get("value").cloned().unwrap_or(Value::Null))
+            Ok(crate::runtime::BindingValue {
+                value: result.get("value").cloned().unwrap_or(Value::Null),
+                inspection: None,
+                content: Some(
+                    result
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+            })
         } else {
             let message = result
                 .get("error")
@@ -227,6 +244,8 @@ pub struct OuterFacts {
     pub token: u64,
     /// The root model-requested call id.
     pub root_call_id: String,
+    /// The outer model step whose declarations admit nested calls.
+    pub tool_step: Option<u64>,
     /// The outer `run_code` call id.
     pub call_id: String,
     /// The calling agent (the session identity), when bound.
@@ -301,7 +320,7 @@ impl DriverLane {
         name: &str,
         schema: Option<&Value>,
         args: Value,
-    ) -> Result<Value, String> {
+    ) -> Result<crate::runtime::BindingValue, String> {
         let (tx, rx) = mpsc::channel();
         {
             let mut state = self.lock();
@@ -472,9 +491,12 @@ impl DriverLane {
                 drop(state);
                 continue;
             }
-            let classified = self
-                .scheduler
-                .execution_mode(&dispatch.name, &dispatch.arguments_dispatched);
+            let classified = self.scheduler.execution_mode(
+                self.outer.agent.as_deref(),
+                &dispatch.name,
+                &dispatch.arguments_dispatched,
+                self.outer.tool_step,
+            );
             if self.admit_start(&dispatch, classified) {
                 self.start(&dispatch);
                 self.condvar.notify_all();
@@ -576,6 +598,9 @@ impl DriverLane {
         }
         if let Some(agent) = &self.outer.agent {
             call["agent"] = json!(agent);
+        }
+        if let Some(tool_step) = self.outer.tool_step {
+            call["tool_step"] = json!(tool_step);
         }
         let prepared = self.scheduler.prepare(&call);
         let prepared = match prepared {
@@ -790,29 +815,10 @@ impl DriverLane {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Defers one successful result's contexts: an image block rides a
-    /// user message marked `ptc-mode`, additional contexts pass
-    /// through, and the turn conclusion lands last (dsh `commit`'s
-    /// deferral arm).
+    /// Defers one successful result's additional contexts and turn
+    /// conclusion (dsh `commit`'s deferral arm; image context deferral is
+    /// decided by the bridge after program-image substitution).
     fn defer_result_contexts(&self, result: &Value) {
-        let content: Vec<Value> = result
-            .get("content")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if content
-            .iter()
-            .any(|block| block.get("type").and_then(Value::as_str) == Some("image"))
-        {
-            self.effects.defer_contexts(
-                vec![json!({
-                    "role": "user",
-                    "content": content,
-                    "source": { "kind": "ptc-mode" },
-                })],
-                false,
-            );
-        }
         let contexts: Vec<Value> = result
             .get("additionalContexts")
             .and_then(Value::as_array)
@@ -1103,7 +1109,13 @@ mod tests {
             Ok(result.clone())
         }
 
-        fn execution_mode(&self, name: &str, _arguments: &Value) -> Mode {
+        fn execution_mode(
+            &self,
+            _agent: Option<&str>,
+            name: &str,
+            _arguments: &Value,
+            _tool_step: Option<u64>,
+        ) -> Mode {
             self.modes
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1196,12 +1208,17 @@ mod tests {
         OuterFacts {
             token: 77,
             root_call_id: "root-1".to_owned(),
+            tool_step: None,
             call_id: "call-1".to_owned(),
             agent: Some("agent-1".to_owned()),
         }
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the queue-order scenario drives all eleven submissions in one scripted sequence"
+    )]
     fn queued_calls_start_in_order() {
         let scheduler = Arc::new(FakeScheduler::new());
         for index in 1..=11 {
@@ -1307,7 +1324,10 @@ mod tests {
             let outcome = handle.join().expect("the binding thread joins");
             assert_eq!(
                 outcome,
-                Ok(json!(format!("body-{}", index + 1))),
+                Ok(crate::runtime::BindingValue::new(json!(format!(
+                    "body-{}",
+                    index + 1
+                )))),
                 "the program receives each settled value"
             );
         }
@@ -1338,7 +1358,10 @@ mod tests {
         );
 
         let outcome = lane.bind("boom", None)(1, json!({ "x": 1 }));
-        assert_eq!(outcome, Ok(json!("final-boom")));
+        assert_eq!(
+            outcome,
+            Ok(crate::runtime::BindingValue::new(json!("final-boom")))
+        );
         lane.finish("run_code settled");
 
         let events = effects
@@ -1378,7 +1401,7 @@ mod tests {
         );
 
         let ok = lane.bind("pic", None)(1, json!({}));
-        assert_eq!(ok, Ok(json!("shot")));
+        assert_eq!(ok, Ok(crate::runtime::BindingValue::new(json!("shot"))));
         // A failing sub-call resolves the program with the error text
         // and defers nothing.
         let bad = lane.bind("fail", None)(2, json!({}));
@@ -1394,18 +1417,12 @@ mod tests {
         let defers = defers_snapshot;
         assert_eq!(
             defers.len(),
-            3,
-            "image + context + conclusion, and nothing from the failure: {defers:?}"
+            2,
+            "context + conclusion, and nothing from the failure: {defers:?}"
         );
-        assert_eq!(defers[0].0[0]["source"], json!({ "kind": "ptc-mode" }));
-        assert_eq!(
-            defers[0].0[0]["content"],
-            json!([{ "type": "text", "text": "see" }, { "type": "image", "data": "img" }])
-        );
+        assert_eq!(defers[0].0, vec![json!({ "note": "context" })]);
         assert!(!defers[0].1);
-        assert_eq!(defers[1].0, vec![json!({ "note": "context" })]);
-        assert!(!defers[1].1);
-        assert_eq!(defers[2].0, Vec::<Value>::new());
-        assert!(defers[2].1, "only a successful result concludes the turn");
+        assert_eq!(defers[1].0, Vec::<Value>::new());
+        assert!(defers[1].1, "only a successful result concludes the turn");
     }
 }

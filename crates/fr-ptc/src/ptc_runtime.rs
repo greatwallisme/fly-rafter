@@ -23,7 +23,7 @@ use fr_wire::services::ptc_runtime as wire;
 use serde_json::{Value, json};
 
 use crate::bindings::NamespaceDecl;
-use crate::config::{ExecutionMode, LaunchKind, PtcConfig};
+use crate::config::{LaunchKind, PtcConfig};
 use crate::kernels::InMemoryExecution;
 use crate::ledger::LedgerFailure;
 use crate::outbound::Outbound;
@@ -125,10 +125,7 @@ impl PtcRuntimeService {
 
     /// The runtime descriptor the workflow engine reads before starting.
     fn describe(&self) -> Value {
-        let program_format = match self.config.execution_mode {
-            ExecutionMode::PerCall => "function-body",
-            ExecutionMode::PersistentInMemory => "repl",
-        };
+        let program_format = "scoped-repl";
         let sandbox_mode = self
             .outbound
             .require_json(
@@ -142,6 +139,7 @@ impl PtcRuntimeService {
             "language": "typescript",
             "isolation": "process",
             "programFormat": program_format,
+            "retainsState": true,
             "sandboxMode": sandbox_mode,
         })
     }
@@ -184,26 +182,29 @@ impl PtcRuntimeService {
         let cancel = Cancellation::new();
         let bindings = self.parse_bindings(request, run_tag.as_deref(), &cancel)?;
         let run_id = uuid::Uuid::new_v4().to_string();
-        let spec = match self.config.execution_mode {
-            ExecutionMode::PersistentInMemory => crate::kernels::resolve_persistent(
-                program,
-                bindings,
-                cwd,
-                timeout_ms,
-                policy.clone(),
-                cancel.clone(),
-                &self.config,
-            )?,
-            ExecutionMode::PerCall => runtime::resolve(
-                program,
-                bindings,
-                cwd,
-                timeout_ms,
-                policy.clone(),
-                cancel.clone(),
-                &self.config,
-            )?,
+        let requested_format = request
+            .get("programFormat")
+            .and_then(Value::as_str)
+            .unwrap_or("scoped-repl");
+        let format = match requested_format {
+            "function-body" => crate::runtime::ProgramFormat::FunctionBody,
+            "scoped-repl" => crate::runtime::ProgramFormat::ScopedRepl,
+            other => {
+                return Err(format!(
+                    "ptc-runtime-node: unsupported program format {other:?}"
+                ));
+            }
         };
+        let mut spec = crate::kernels::resolve_persistent(
+            program,
+            bindings,
+            cwd,
+            timeout_ms,
+            policy.clone(),
+            cancel.clone(),
+            &self.config,
+        )?;
+        spec.program_format = format;
         let state = Arc::new(RunState::new(cancel, policy.session_id, policy.mode));
         self.runs
             .lock()
@@ -219,24 +220,24 @@ impl PtcRuntimeService {
                 in_memory.watch().wait(spec.policy.session_id.as_deref());
                 let outcome = if spec.cancel.is_cancelled() {
                     abort_outcome(&spec.policy.mode)
+                } else if spec.program_format == crate::runtime::ProgramFormat::FunctionBody {
+                    runtime::execute(&spec, &config, &*seams)
                 } else {
-                    match config.execution_mode {
-                        ExecutionMode::PerCall => runtime::execute(&spec, &config, &*seams),
-                        ExecutionMode::PersistentInMemory => match in_memory.run(&spec, None, None)
-                        {
-                            Ok(outcome) => outcome,
-                            Err(error) => RunOutcome {
-                                logs: Vec::new(),
-                                value: None,
-                                error: Some(LedgerFailure {
-                                    kind: crate::ledger::LedgerFailureKind::WorkerExit,
-                                    message: error.to_string(),
-                                }),
-                                sandbox: crate::runtime::RunSandbox {
-                                    mode: spec.policy.mode.clone(),
-                                    denied: false,
-                                    enforcement: None,
-                                },
+                    match in_memory.run(&spec, None, None) {
+                        Ok(outcome) => outcome,
+                        Err(error) => RunOutcome {
+                            logs: Vec::new(),
+                            output: Vec::new(),
+                            output_truncated: false,
+                            value: None,
+                            error: Some(LedgerFailure {
+                                kind: crate::ledger::LedgerFailureKind::WorkerExit,
+                                message: error.to_string(),
+                            }),
+                            sandbox: crate::runtime::RunSandbox {
+                                mode: spec.policy.mode.clone(),
+                                denied: false,
+                                enforcement: None,
                             },
                         },
                     }
@@ -574,7 +575,7 @@ fn endpoint_binding(
                 let _outcome = fr_timeout::WaitToken::new().wait_for(WAIT_POLL_INTERVAL);
                 continue;
             }
-            return Ok(reply);
+            return Ok(crate::runtime::BindingValue::new(reply));
         }
     })
 }
@@ -619,6 +620,8 @@ fn parse_policy(value: &Value) -> Result<PolicyRequest, String> {
 fn abort_outcome(mode: &str) -> RunOutcome {
     RunOutcome {
         logs: Vec::new(),
+        output: Vec::new(),
+        output_truncated: false,
         value: None,
         error: Some(LedgerFailure {
             kind: crate::ledger::LedgerFailureKind::Abort,
@@ -636,6 +639,9 @@ fn abort_outcome(mode: &str) -> RunOutcome {
 fn outcome_json(outcome: &RunOutcome) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("logs".to_owned(), json!(outcome.logs));
+    if outcome.output_truncated {
+        object.insert("outputTruncated".to_owned(), json!(true));
+    }
     if let Some(value) = &outcome.value {
         object.insert("value".to_owned(), value.clone());
     }
@@ -778,6 +784,8 @@ mod tests {
     fn outcome_json_preserves_error_and_sandbox() {
         let outcome = RunOutcome {
             logs: vec!["log".to_owned()],
+            output: vec![crate::ledger::OutputEntry::Text("log".to_owned())],
+            output_truncated: false,
             value: None,
             error: Some(LedgerFailure {
                 kind: crate::ledger::LedgerFailureKind::Timeout,

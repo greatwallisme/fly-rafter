@@ -17,6 +17,8 @@
 //! JSON text cannot carry cycles, prototypes, or `undefined`, and
 //! `serde_json` rejects non-finite literals at parse time.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 /// The safe-integer ceiling (the dsh `Number.isSafeInteger` bound).
@@ -47,6 +49,30 @@ pub fn is_lossless_json(value: &Value) -> bool {
     }
 }
 
+/// Builds the image wire token from a host marker object
+/// (`__fr_ptc_image: true` plus the wire fields and attachment reference).
+fn image_token(entries: &serde_json::Map<String, Value>) -> Option<Value> {
+    if entries.get("__fr_ptc_image").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let id = entries.get("id")?.as_str()?;
+    let attachment_id = entries.get("attachmentId")?.as_str()?;
+    let path = entries.get("path")?.as_str()?;
+    let width = entries.get("width")?.as_u64()?;
+    let height = entries.get("height")?.as_u64()?;
+    if id.is_empty() || attachment_id.is_empty() || path.is_empty() || width == 0 || height == 0 {
+        return None;
+    }
+    Some(json!({
+        "kind": "image",
+        "id": id,
+        "attachmentId": attachment_id,
+        "path": path,
+        "width": width,
+        "height": height,
+    }))
+}
+
 /// Flattens one validated value into the pre-order token stream.
 ///
 /// This is dsh `encodePtcJsonWire` (json-wire.ts lines 259-288):
@@ -73,6 +99,10 @@ pub fn encode_wire(value: &Value) -> Option<Vec<Value>> {
                 pending.extend(items.iter().rev());
             }
             Value::Object(entries) => {
+                if let Some(token) = image_token(entries) {
+                    wire.push(token);
+                    continue;
+                }
                 let keys: Vec<&String> = entries.keys().collect();
                 wire.push(json!({ "kind": "object", "keys": keys }));
                 pending.extend(entries.values().rev());
@@ -315,6 +345,33 @@ pub fn decode_wire(input: &Value) -> Option<Value> {
         return None;
     }
     root
+}
+
+/// Collects host-issued image marker objects from one binding value into the
+/// per-run attachment map (the child sees only the wire image token).
+pub(crate) fn collect_image_markers(value: &Value, images: &mut HashMap<String, Value>) {
+    match value {
+        Value::Object(object) => {
+            if object.get("__fr_ptc_image").and_then(Value::as_bool) == Some(true)
+                && let (Some(id), Some(attachment)) = (
+                    object.get("id").and_then(Value::as_str),
+                    object.get("attachment"),
+                )
+            {
+                images.insert(id.to_owned(), attachment.clone());
+                return;
+            }
+            for child in object.values() {
+                collect_image_markers(child, images);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_image_markers(child, images);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

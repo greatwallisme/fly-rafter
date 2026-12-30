@@ -253,10 +253,8 @@
               searchTimeoutMs: 60000
           - id: present
             name: fr-tools-builtin
-          - id: tool-presentation
-            name: fr-agent-preset/presentation
-            config:
-              mode: ptc
+          - id: tool-registry-ptc
+            name: fr-agent-preset/registry-ptc
 
 # ---- minimal (order 3) ----
 - insert:

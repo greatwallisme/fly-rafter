@@ -20,7 +20,7 @@
 //! locks. Cancellation and the deadline are channel events (the timer
 //! owns a cancel receiver, so no thread outlives the run).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,8 +36,8 @@ use crate::channel::{ByteTransport, ChannelError, Frame, FrameParser, WriteQueue
 use crate::child::bootstrap_args;
 use crate::config::{LaunchConfig, LaunchKind, PtcConfig};
 use crate::json_text::json_value_bytes_up_to;
-use crate::ledger::{LedgerFailure, LedgerFailureKind, OutputLedger};
-use crate::wire::{decode_wire, encode_wire};
+use crate::ledger::{LedgerFailure, LedgerFailureKind, OutputEntry, OutputLedger};
+use crate::wire::{collect_image_markers, decode_wire, encode_wire};
 
 /// The complete file-effect policy for one run (the dsh
 /// `SandboxExecutionPolicy` wire shape; the production hook bridges it
@@ -83,6 +83,26 @@ pub struct ConfinedArgv {
     pub denial_signatures: Vec<String>,
 }
 
+/// The program syntax selected for a run (dsh `PtcProgramFormat`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramFormat {
+    /// The scoped REPL (the only Node runtime syntax).
+    ScopedRepl,
+    /// The legacy async-function-body flavor (fr workflow extension).
+    FunctionBody,
+}
+
+impl ProgramFormat {
+    /// The wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ScopedRepl => "scoped-repl",
+            Self::FunctionBody => "function-body",
+        }
+    }
+}
+
 /// The sandbox facts attached to every outcome (dsh `PtcRunSandbox`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSandbox {
@@ -97,8 +117,12 @@ pub struct RunSandbox {
 /// The outcome of one settled run (dsh `PtcRunResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOutcome {
-    /// The retained program logs.
+    /// The retained text output entries (the `run_code` `logs` field).
     pub logs: Vec<String>,
+    /// The ordered text and image output entries.
+    pub output: Vec<OutputEntry>,
+    /// Whether output or the terminal diagnostic was truncated.
+    pub output_truncated: bool,
     /// The program completion value, on a clean success with one.
     pub value: Option<Value>,
     /// The failure, on any settle other than clean success.
@@ -187,9 +211,43 @@ pub const fn signal_name(number: i32) -> Option<&'static str> {
     }
 }
 
+/// One binding resolution: the lossless JSON value plus optional host-authored
+/// inspection text (dsh `BindingResult`).
+#[derive(Debug, Clone)]
+pub struct BindingValue {
+    /// The lossless JSON value returned to the program.
+    pub value: Value,
+    /// Host-authored text shown when the unchanged value is inspected.
+    pub inspection: Option<String>,
+    /// The settled model-facing content blocks (bridge-internal; ignored by
+    /// the wire driver).
+    pub content: Option<Vec<Value>>,
+}
+
+impl PartialEq for BindingValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value && self.inspection == other.inspection
+    }
+}
+
+impl Eq for BindingValue {}
+
+impl BindingValue {
+    /// A plain value with no inspection text.
+    #[must_use]
+    pub const fn new(value: Value) -> Self {
+        Self {
+            value,
+            inspection: None,
+            content: None,
+        }
+    }
+}
+
 /// One host binding function (dsh `PtcBindingFunction`): one lossless
 /// argument in, a lossless value or an error message out.
-pub type BindingFn = Arc<dyn Fn(u64, Value) -> Result<Value, String> + Send + Sync + 'static>;
+pub type BindingFn =
+    Arc<dyn Fn(u64, Value) -> Result<BindingValue, String> + Send + Sync + 'static>;
 
 /// One namespace's declaration plus its host function table (dsh
 /// `PtcBindingNamespace`).
@@ -235,6 +293,14 @@ pub struct RunSpec {
     pub policy: PolicyRequest,
     /// The caller's cancellation handle.
     pub cancel: Cancellation,
+    /// The selected program syntax.
+    pub program_format: ProgramFormat,
+    /// Whether the host will reuse this process after the evaluation.
+    pub retains_state: bool,
+    /// Discard the completion value without JSON validation.
+    pub discard_completion: bool,
+    /// Restrict the program-visible API surface.
+    pub disable_node_api: bool,
 }
 
 /// The cancellation handle fused into one run (dsh `AbortController`):
@@ -504,6 +570,10 @@ pub fn resolve(
         timeout_ms,
         policy,
         cancel,
+        program_format: ProgramFormat::ScopedRepl,
+        retains_state: false,
+        discard_completion: false,
+        disable_node_api: config.disable_node_api,
     })
 }
 
@@ -515,7 +585,15 @@ pub fn resolve(
 /// cross verbatim — `__proto__` and dunder spellings are ordinary array
 /// entries on the wire.
 #[must_use]
-pub fn boot_payload(program: &str, decls: &[NamespaceDecl], max_output_bytes: u64) -> Value {
+pub fn boot_payload(
+    program: &str,
+    decls: &[NamespaceDecl],
+    max_output_bytes: u64,
+    format: ProgramFormat,
+    retains_state: bool,
+    discard_completion: bool,
+    disable_node_api: bool,
+) -> Value {
     let namespaces: Vec<Value> = decls
         .iter()
         .map(|decl| {
@@ -537,11 +615,18 @@ pub fn boot_payload(program: &str, decls: &[NamespaceDecl], max_output_bytes: u6
             Value::Object(namespace)
         })
         .collect();
-    json!({
+    let mut payload = json!({
         "code": program,
+        "programFormat": format.as_str(),
+        "retainsState": retains_state,
+        "discardCompletion": discard_completion,
         "namespaces": namespaces,
         "maxOutputBytes": max_output_bytes,
-    })
+    });
+    if disable_node_api {
+        payload["disableNodeApi"] = json!(true);
+    }
+    payload
 }
 
 /// The dsh `messageOf` helper: an error's message, else the value's
@@ -581,17 +666,24 @@ pub(crate) enum DriverEvent {
     ChildExited(ExitOutcome),
     /// One binding call settled on its helper thread.
     BindingReply {
+        /// The evaluation that issued the call (0 for per-call runs).
+        evaluation_id: u64,
         /// The program-issued correlation id.
         id: u64,
         /// The frame byte count released from the pending budget.
         bytes: u64,
         /// The host function's result.
-        result: Result<Value, String>,
+        result: Result<BindingValue, String>,
     },
     /// Cancellation reached the loop.
     Abort(String),
     /// The wall-clock budget expired.
     Deadline,
+    /// The cooperative stop grace expired after an interrupt request.
+    StopGraceExpired {
+        /// The evaluation whose grace expired.
+        id: u64,
+    },
 }
 
 /// The incremental UTF-8 decoder for one output stream (the dsh
@@ -749,11 +841,12 @@ struct Settlement {
 struct RunDriver {
     config: PtcConfig,
     ledger: OutputLedger,
-    logs: Vec<String>,
+    outputs: Vec<OutputEntry>,
+    output_truncated: bool,
+    image_refs: HashMap<String, Value>,
+    discard_sent: bool,
     stderr_tail: String,
     sandbox: RunSandbox,
-    output_overflow: bool,
-    overflow_outcome: Option<crate::ledger::LedgerOutcome>,
     settled: Option<Settlement>,
     ready: bool,
     deadline_ms: Option<f64>,
@@ -805,7 +898,7 @@ impl RunDriver {
     /// Opens the driver state for one run (the control write half
     /// arrives with the spawned child).
     fn new(spec: &RunSpec, config: &PtcConfig) -> Self {
-        let ledger = OutputLedger::new(config_u64(config.max_output_bytes), None);
+        let ledger = OutputLedger::new(config_u64(config.max_output_bytes));
         let bindings = spec
             .bindings
             .iter()
@@ -816,19 +909,28 @@ impl RunDriver {
             .iter()
             .map(|binding| binding.decl.clone())
             .collect();
-        let boot_payload = boot_payload(&spec.program, &decls, config_u64(config.max_output_bytes));
+        let boot_payload = boot_payload(
+            &spec.program,
+            &decls,
+            config_u64(config.max_output_bytes),
+            spec.program_format,
+            spec.retains_state,
+            spec.discard_completion,
+            spec.disable_node_api,
+        );
         Self {
             config: config.clone(),
             ledger,
-            logs: Vec::new(),
+            outputs: Vec::new(),
+            output_truncated: false,
+            image_refs: HashMap::new(),
+            discard_sent: false,
             stderr_tail: String::new(),
             sandbox: RunSandbox {
                 mode: spec.policy.mode.clone(),
                 denied: false,
                 enforcement: None,
             },
-            output_overflow: false,
-            overflow_outcome: None,
             settled: None,
             ready: false,
             deadline_ms: spec.timeout_ms,
@@ -865,29 +967,40 @@ impl RunDriver {
         );
     }
 
-    /// Admits one program output chunk (dsh `admit`): overflow flips
-    /// the shared output-limit flag, stashes the fixed
-    /// already-includes-the-text outcome, and settles.
-    fn admit(&mut self, text: String) {
-        if self.output_overflow {
+    /// Admits one program output chunk (dsh `admit`): overflow truncates the
+    /// fitting prefix, marks the run truncated, and asks the child to discard
+    /// further output while execution continues.
+    fn admit(&mut self, text: &str) {
+        if self.output_truncated {
             return;
         }
-        if !self.ledger.admit(&text, &mut self.logs) {
-            self.output_overflow = true;
-            let mut with_text = self.logs.clone();
-            with_text.push(text);
-            self.overflow_outcome = Some(self.ledger.limit(&with_text));
-            self.finish(
-                Some(LedgerFailure {
-                    kind: LedgerFailureKind::OutputLimit,
-                    message: format!(
-                        "outer output exceeded {} bytes",
-                        self.config.max_output_bytes
-                    ),
-                }),
-                None,
-            );
+        if !self.ledger.admit_text(text, &mut self.outputs) {
+            self.truncate_output();
         }
+    }
+
+    /// Admits one inspected image attachment.
+    fn admit_image(&mut self, attachment: Value) {
+        if self.output_truncated {
+            return;
+        }
+        if !self
+            .ledger
+            .admit(&OutputEntry::Image(attachment), &mut self.outputs)
+        {
+            self.truncate_output();
+        }
+    }
+
+    /// Marks output truncated and asks the child to discard further output.
+    fn truncate_output(&mut self) {
+        self.output_truncated = true;
+        self.ledger.mark_truncated();
+        if self.discard_sent {
+            return;
+        }
+        self.discard_sent = true;
+        self.send_control(&json!({ "type": "discard-output" }));
     }
 
     /// Appends to the bounded stderr tail (the dsh running
@@ -923,7 +1036,7 @@ impl RunDriver {
                 if stderr {
                     self.push_stderr(&text);
                 }
-                self.admit(text);
+                self.admit(&text);
             }
             DriverEvent::OutputEnded { stderr, end } => {
                 let stream_end = if stderr {
@@ -970,7 +1083,9 @@ impl RunDriver {
                 // deferral the exit classification documents.
                 self.classify_exit(outcome, seams);
             }
-            DriverEvent::BindingReply { id, bytes, result } => self.handle_reply(id, bytes, result),
+            DriverEvent::BindingReply {
+                id, bytes, result, ..
+            } => self.handle_reply(id, bytes, result),
             DriverEvent::Abort(reason) => {
                 self.finish(
                     Some(LedgerFailure {
@@ -980,12 +1095,20 @@ impl RunDriver {
                     None,
                 );
             }
+            DriverEvent::StopGraceExpired { .. } => {}
             DriverEvent::Deadline => {
                 let ms = self.deadline_ms.unwrap_or_default();
                 self.finish(
                     Some(LedgerFailure {
                         kind: LedgerFailureKind::Timeout,
-                        message: format!("execution deadline reached ({ms}ms)"),
+                        message: format!(
+                            "execution timed out {} ({ms}ms)",
+                            if self.ready {
+                                "during execution"
+                            } else {
+                                "before code started"
+                            }
+                        ),
                     }),
                     None,
                 );
@@ -1012,6 +1135,13 @@ impl RunDriver {
                 );
                 return;
             }
+            if frame.value.get("version").and_then(Value::as_u64) != Some(6) {
+                self.protocol_failure(
+                    "bootstrap protocol mismatch; upgrade launch.bootstrapPath with the host"
+                        .to_owned(),
+                );
+                return;
+            }
             self.ready = true;
             // The dsh readiness handshake: answer with the boot
             // payload (the raw TypeScript program, the namespace
@@ -1028,12 +1158,17 @@ impl RunDriver {
                 self.protocol_failure("unknown control message".to_owned());
             }
             "log" => match frame.value.get("text").and_then(Value::as_str) {
-                Some(text) => self.admit(text.to_owned()),
+                Some(text) => self.admit(text),
                 None => self.protocol_failure("invalid log frame".to_owned()),
             },
-            "output-limit" => {
-                self.output_overflow = true;
-                self.finish(None, None);
+            "output-limit" => self.truncate_output(),
+            "image" => {
+                let id = frame.value.get("id").and_then(Value::as_str);
+                let attachment = id.and_then(|id| self.image_refs.get(id).cloned());
+                match attachment {
+                    Some(attachment) => self.admit_image(attachment),
+                    None => self.protocol_failure("invalid program image".to_owned()),
+                }
             }
             "done" => self.handle_done(&frame.value),
             "call" => self.handle_call(&frame.value, frame.bytes, tx),
@@ -1043,6 +1178,13 @@ impl RunDriver {
 
     /// Handles the terminal done frame (dsh index.ts lines 290-306).
     fn handle_done(&mut self, frame: &Value) {
+        if frame
+            .get("outputTruncated")
+            .is_some_and(|value| value.as_bool() == Some(true))
+        {
+            self.output_truncated = true;
+            self.ledger.mark_truncated();
+        }
         if let Some(error) = frame.get("error") {
             let Some(object) = error.as_object() else {
                 self.protocol_failure("invalid terminal error".to_owned());
@@ -1075,9 +1217,6 @@ impl RunDriver {
                     .denial_signatures
                     .iter()
                     .any(|signature| lowered.contains(&signature.to_lowercase()));
-            }
-            if kind == LedgerFailureKind::OutputLimit {
-                self.output_overflow = true;
             }
             self.finish(Some(failure), None);
             return;
@@ -1144,7 +1283,12 @@ impl RunDriver {
             .name("fr-ptc-binding-call".to_owned())
             .spawn(move || {
                 let result = function(id, args);
-                let _ignored = sender.send(DriverEvent::BindingReply { id, bytes, result });
+                let _ignored = sender.send(DriverEvent::BindingReply {
+                    evaluation_id: 0,
+                    id,
+                    bytes,
+                    result,
+                });
             });
         if spawned.is_err() {
             // A thread-spawn failure is a transport-class settlement
@@ -1156,26 +1300,38 @@ impl RunDriver {
     }
 
     /// Handles one settled binding call (dsh index.ts lines 317-324).
-    fn handle_reply(&mut self, id: u64, bytes: u64, result: Result<Value, String>) {
+    fn handle_reply(&mut self, id: u64, bytes: u64, result: Result<BindingValue, String>) {
         self.pending_calls -= 1;
         self.pending_bytes -= bytes;
         if self.settled.is_some() {
             return;
         }
         let reply = match result {
-            Ok(value) => encode_wire(&value).map_or_else(
-                || {
-                    json!({
-                        "type": "reply",
-                        "id": id,
-                        "ok": false,
-                        "message": "binding resolution must be lossless JSON",
-                    })
-                },
-                |tokens| {
-                    json!({ "type": "reply", "id": id, "ok": true, "value": Value::Array(tokens) })
-                },
-            ),
+            Ok(binding) => {
+                collect_image_markers(&binding.value, &mut self.image_refs);
+                encode_wire(&binding.value).map_or_else(
+                    || {
+                        json!({
+                            "type": "reply",
+                            "id": id,
+                            "ok": false,
+                            "message": "binding resolution must be lossless JSON",
+                        })
+                    },
+                    |tokens| {
+                        let mut reply = json!({
+                            "type": "reply",
+                            "id": id,
+                            "ok": true,
+                            "value": Value::Array(tokens),
+                        });
+                        if let Some(inspection) = binding.inspection {
+                            reply["inspection"] = json!(inspection);
+                        }
+                        reply
+                    },
+                )
+            }
             Err(message) => json!({ "type": "reply", "id": id, "ok": false, "message": message }),
         };
         self.send_control(&reply);
@@ -1537,672 +1693,43 @@ fn arm_wall_timer(spec: &RunSpec, tx: &Sender<DriverEvent>) -> Option<Sender<()>
 }
 
 /// Builds the final outcome from the settled driver (dsh `finish`'s
-/// outcome assembly, index.ts lines 171-184).
+/// outcome assembly).
 fn finish_outcome(mut driver: RunDriver) -> RunOutcome {
     let settlement = driver.settled.take().unwrap_or(Settlement {
         failure: Some(worker_exit("run ended without a settlement")),
         value: None,
     });
-    let logs = std::mem::take(&mut driver.logs);
-    let outcome = if driver.output_overflow {
-        driver
-            .overflow_outcome
-            .take()
-            .unwrap_or_else(|| driver.ledger.limit(&logs))
-    } else if let Some(failure) = settlement.failure {
-        driver.ledger.failure(logs, failure)
+    let output = std::mem::take(&mut driver.outputs);
+    let outcome = if let Some(failure) = settlement.failure {
+        driver.ledger.failure(&output, failure)
     } else {
         let measure = settlement
             .value
             .as_ref()
             .and_then(|value| json_value_bytes_up_to(value, u64::MAX));
-        driver.ledger.success(logs, measure)
+        driver.ledger.success(&output, measure)
     };
-    let value = if outcome.error.is_none() {
-        settlement.value
-    } else {
-        None
-    };
+    let logs: Vec<String> = outcome
+        .output
+        .iter()
+        .filter_map(|entry| match entry {
+            OutputEntry::Text(text) => Some(text.clone()),
+            OutputEntry::Image(_) => None,
+        })
+        .collect();
     RunOutcome {
-        logs: outcome.logs,
-        value,
+        logs,
+        output: outcome.output,
+        output_truncated: outcome.output_truncated,
+        value: if outcome.error.is_none() {
+            settlement.value
+        } else {
+            None
+        },
         error: outcome.error,
-        sandbox: driver.sandbox.clone(),
+        sandbox: driver.sandbox,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bindings::ErrorClassDecl;
-    use crate::testutil::{
-        BoolLatch, ChildDouble, CountLatch, ScriptedExit, ScriptedReader, ScriptedSeams,
-    };
-    use std::sync::Condvar;
-
-    /// One probe binding echoing its argument back.
-    fn echo_binding() -> BindingNamespace {
-        BindingNamespace {
-            decl: NamespaceDecl {
-                global: "tools".to_owned(),
-                names: vec!["probe".to_owned()],
-                error_class: None,
-            },
-            functions: BTreeMap::from([(
-                "probe".to_owned(),
-                Arc::new(|_id, args| Ok::<Value, String>(args)) as BindingFn,
-            )]),
-        }
-    }
-
-    /// A run spec over the workspace root with the given deadline.
-    fn spec(bindings: Vec<BindingNamespace>, timeout_ms: Option<f64>) -> RunSpec {
-        RunSpec {
-            program: "return 1".to_owned(),
-            bindings,
-            cwd: PathBuf::from("/ws"),
-            timeout_ms,
-            policy: PolicyRequest {
-                mode: "workspace-write".to_owned(),
-                workspace_root: "/ws".to_owned(),
-                session_id: Some("s1".to_owned()),
-            },
-            cancel: Cancellation::new(),
-        }
-    }
-
-    #[test]
-    fn deadline_expires_as_timeout() {
-        let config = PtcConfig {
-            timeout_ms: 50.0,
-            grace_ms: 200.0,
-            ..PtcConfig::default()
-        };
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::held(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        let seams = ScriptedSeams::with_child(halves);
-        let outcome = execute(&spec(vec![], Some(50.0)), &config, seams.as_ref());
-        let error = outcome.error.expect("timeout outcome");
-        assert_eq!(error.kind, LedgerFailureKind::Timeout);
-        assert_eq!(error.message, "execution deadline reached (50ms)");
-        let _ = child;
-    }
-
-    #[test]
-    fn premature_exit_is_worker_exit() {
-        // Arm one: the child exits before any frame, exit code 1.
-        let config = PtcConfig::default();
-        let (_child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::immediate(Some(1)),
-        );
-        let seams = ScriptedSeams::with_child(halves);
-        let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
-        let error = outcome.error.expect("worker-exit outcome");
-        assert_eq!(error.kind, LedgerFailureKind::WorkerExit);
-        assert_eq!(error.message, "Node process exited before completing (1)");
-
-        // Arm two: the stdout transport fails mid-run.
-        let (_child, halves) = ChildDouble::new(
-            ScriptedReader::failing("stdout boom"),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        let seams = ScriptedSeams::with_child(halves);
-        let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
-        let error = outcome.error.expect("worker-exit outcome");
-        assert_eq!(error.kind, LedgerFailureKind::WorkerExit);
-        assert_eq!(error.message, "stdout boom");
-
-        // Arm three: cleanup fails to drain the held stream.
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::failing_after_terminate("cleanup failed"),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        child.send(&json!({ "type": "ready" }));
-        child.send(&json!({ "type": "done" }));
-        let seams = ScriptedSeams::with_child(halves);
-        let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
-        let error = outcome.error.expect("cleanup outcome");
-        assert_eq!(error.kind, LedgerFailureKind::WorkerExit);
-        assert_eq!(error.message, "Node process output did not close cleanly");
-    }
-
-    #[test]
-    fn program_throw_is_exception() {
-        let config = PtcConfig::default();
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        child.send(&json!({ "type": "ready" }));
-        child.send(&json!({ "type": "log", "text": "line1" }));
-        child.send(&json!({ "type": "done", "error": { "kind": "exception", "message": "boom" } }));
-        let seams = ScriptedSeams::with_child(halves);
-        let run = spec(vec![echo_binding()], None);
-        let outcome = execute(&run, &config, seams.as_ref());
-        assert_eq!(outcome.logs, vec!["line1".to_owned()]);
-        let error = outcome.error.expect("exception outcome");
-        assert_eq!(error.kind, LedgerFailureKind::Exception);
-        assert_eq!(error.message, "boom");
-        assert_eq!(outcome.value, None);
-        assert_eq!(outcome.sandbox.mode, "workspace-write");
-        assert!(!outcome.sandbox.denied);
-        // The boot frame carries the raw TypeScript program (D1).
-        let boot = child.recv();
-        assert_eq!(boot["type"], "boot");
-        assert_eq!(boot["data"]["code"], "return 1");
-    }
-
-    #[test]
-    fn output_limit_frame_is_output_limit() {
-        // The program-side capture overflow arrives as its own frame;
-        // the host flips the shared overflow flag and settles through
-        // the ledger's fixed diagnostic (dsh index.ts line 289).
-        let config = PtcConfig::default();
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        child.send(&json!({ "type": "ready" }));
-        child.send(&json!({ "type": "log", "text": "prefix" }));
-        child.send(&json!({ "type": "output-limit" }));
-        let seams = ScriptedSeams::with_child(halves);
-        let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
-        let error = outcome.error.expect("output-limit outcome");
-        assert_eq!(error.kind, LedgerFailureKind::OutputLimit);
-        assert_eq!(
-            error.message,
-            format!("outer output exceeded {} bytes", config.max_output_bytes)
-        );
-        assert_eq!(outcome.logs, vec!["prefix".to_owned()]);
-    }
-
-    #[test]
-    fn cancel_is_abort() {
-        let config = PtcConfig::default();
-        let (_child, halves) = ChildDouble::new(
-            ScriptedReader::held(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        let seams = ScriptedSeams::with_child(halves);
-        let run = spec(vec![], None);
-        let cancel = run.cancel.clone();
-        let worker = std::thread::Builder::new()
-            .name("fr-ptc-cancel-test".to_owned())
-            .spawn(move || execute(&run, &config, seams.as_ref()))
-            .expect("execute worker spawns");
-        cancel.cancel("user stopped");
-        let outcome = worker.join().expect("execute worker joins");
-        let error = outcome.error.expect("abort outcome");
-        assert_eq!(error.kind, LedgerFailureKind::Abort);
-        assert_eq!(error.message, "user stopped");
-    }
-
-    #[test]
-    fn lossy_completion_is_invalid_output() {
-        let config = PtcConfig::default();
-        let done_value: Value = serde_json::from_str("[1,-0]").expect("lossy wire value");
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        child.send(&json!({ "type": "ready" }));
-        child.send(&json!({ "type": "done", "value": done_value }));
-        let seams = ScriptedSeams::with_child(halves);
-        let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
-        let error = outcome.error.expect("invalid-output outcome");
-        assert_eq!(error.kind, LedgerFailureKind::InvalidOutput);
-        assert_eq!(error.message, "program completion must be lossless JSON");
-    }
-
-    #[test]
-    fn bad_control_traffic_is_protocol() {
-        let config = PtcConfig::default();
-        let cases: Vec<(Vec<Value>, &str)> = vec![
-            (
-                vec![json!({ "type": "mystery" })],
-                "program frame arrived before bootstrap readiness",
-            ),
-            (
-                vec![json!({ "type": "ready" }), json!({ "type": "mystery" })],
-                "unknown control message",
-            ),
-            (
-                vec![
-                    json!({ "type": "ready" }),
-                    json!({ "type": "log", "text": 7 }),
-                ],
-                "invalid log frame",
-            ),
-            (
-                vec![
-                    json!({ "type": "ready" }),
-                    json!({ "type": "done", "error": { "kind": "weird", "message": "x" } }),
-                ],
-                "invalid terminal error",
-            ),
-            (
-                vec![
-                    json!({ "type": "ready" }),
-                    json!({ "type": "call", "id": 2, "global": "tools", "name": "probe", "args": [1] }),
-                ],
-                "invalid binding call identity",
-            ),
-            (
-                vec![
-                    json!({ "type": "ready" }),
-                    json!({ "type": "call", "id": 1, "global": "ghost", "name": "probe", "args": [1] }),
-                ],
-                "program requested an undeclared binding",
-            ),
-            (
-                vec![
-                    json!({ "type": "ready" }),
-                    json!({ "type": "call", "id": 1, "global": "tools", "name": "probe", "args": "not-wire" }),
-                ],
-                "binding arguments must be lossless JSON",
-            ),
-        ];
-        for (frames, message) in cases {
-            let (child, halves) = ChildDouble::new(
-                ScriptedReader::eof(),
-                ScriptedReader::eof(),
-                ScriptedExit::on_terminate(Some(0)),
-            );
-            for frame in &frames {
-                child.send(frame);
-            }
-            let seams = ScriptedSeams::with_child(halves);
-            let outcome = execute(&spec(vec![echo_binding()], None), &config, seams.as_ref());
-            let error = outcome.error.expect("protocol outcome");
-            assert_eq!(error.kind, LedgerFailureKind::Protocol, "{message}");
-            assert_eq!(error.message, message, "{message}");
-        }
-
-        // The over-limit frame arm needs a small frame cap.
-        let small = PtcConfig {
-            max_message_bytes: 32.0,
-            ..PtcConfig::default()
-        };
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        let mut frame = 33_u32.to_be_bytes().to_vec();
-        frame.extend(std::iter::repeat_n(b'x', 33));
-        child.to_host.push_bytes(&frame);
-        let seams = ScriptedSeams::with_child(halves);
-        let outcome = execute(&spec(vec![], None), &small, seams.as_ref());
-        let error = outcome.error.expect("protocol outcome");
-        assert_eq!(error.kind, LedgerFailureKind::Protocol);
-        assert_eq!(error.message, "control frame exceeds 32 bytes or is empty");
-    }
-
-    /// One probe binding that records each invocation and blocks until
-    /// the release latch flips — the deterministic pile-up behind the
-    /// pending double cap.
-    fn blocking_probe_binding(invoked: &CountLatch, release: &BoolLatch) -> BindingNamespace {
-        let invoked_fn = Arc::clone(invoked);
-        let release_fn = Arc::clone(release);
-        BindingNamespace {
-            decl: NamespaceDecl {
-                global: "tools".to_owned(),
-                names: vec!["probe".to_owned()],
-                error_class: None,
-            },
-            functions: BTreeMap::from([(
-                "probe".to_owned(),
-                Arc::new(move |_id, args| {
-                    {
-                        let (lock, condvar) = &*invoked_fn;
-                        let mut count = lock
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        *count += 1;
-                        drop(count);
-                        condvar.notify_all();
-                    }
-                    let (lock, condvar) = &*release_fn;
-                    let mut released = lock
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    while !*released {
-                        released = condvar
-                            .wait(released)
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    }
-                    drop(released);
-                    Ok(args)
-                }) as BindingFn,
-            )]),
-        }
-    }
-
-    #[test]
-    fn pending_caps_are_protocol() {
-        // The count arm: two calls hold their helper threads, the
-        // third crosses the cap.
-        let config = PtcConfig {
-            max_pending_calls: 2.0,
-            ..PtcConfig::default()
-        };
-        let invoked: CountLatch = Arc::new((Mutex::new(0_u32), Condvar::new()));
-        let release: BoolLatch = Arc::new((Mutex::new(false), Condvar::new()));
-        let binding = blocking_probe_binding(&invoked, &release);
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        child.send(&json!({ "type": "ready" }));
-        child.send(
-            &json!({ "type": "call", "id": 1, "global": "tools", "name": "probe", "args": [1] }),
-        );
-        child.send(
-            &json!({ "type": "call", "id": 2, "global": "tools", "name": "probe", "args": [2] }),
-        );
-        let seams = ScriptedSeams::with_child(halves);
-        let run = spec(vec![binding], None);
-        let worker = std::thread::Builder::new()
-            .name("fr-ptc-pending-test".to_owned())
-            .spawn(move || execute(&run, &config, seams.as_ref()))
-            .expect("execute worker spawns");
-        {
-            let (lock, condvar) = &*invoked;
-            let mut count = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while *count < 2 {
-                count = condvar
-                    .wait(count)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            drop(count);
-        }
-        child.send(
-            &json!({ "type": "call", "id": 3, "global": "tools", "name": "probe", "args": [3] }),
-        );
-        let outcome = worker.join().expect("execute worker joins");
-        {
-            let (lock, condvar) = &*release;
-            let mut released = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *released = true;
-            drop(released);
-            condvar.notify_all();
-        }
-        let error = outcome.error.expect("protocol outcome");
-        assert_eq!(error.kind, LedgerFailureKind::Protocol);
-        assert_eq!(
-            error.message,
-            "pending binding calls exceed configured limits"
-        );
-
-        // The identity arm: a non-consecutive id refuses before any
-        // dispatch.
-        let config = PtcConfig::default();
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        child.send(&json!({ "type": "ready" }));
-        child.send(
-            &json!({ "type": "call", "id": 1, "global": "tools", "name": "probe", "args": [1] }),
-        );
-        child.send(
-            &json!({ "type": "call", "id": 3, "global": "tools", "name": "probe", "args": [3] }),
-        );
-        let seams = ScriptedSeams::with_child(halves);
-        let outcome = execute(&spec(vec![echo_binding()], None), &config, seams.as_ref());
-        let error = outcome.error.expect("protocol outcome");
-        assert_eq!(error.kind, LedgerFailureKind::Protocol);
-        assert_eq!(error.message, "invalid binding call identity");
-    }
-
-    #[test]
-    fn confine_failure_is_sandbox_unavailable() {
-        let config = PtcConfig::default();
-        let (_child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::immediate(Some(0)),
-        );
-        let seams = Arc::new(ScriptedSeams {
-            node: Some(Ok(PathBuf::from("/usr/bin/node"))),
-            confined: Some(Err(ConfineError::Unavailable("backend gone".to_owned()))),
-            halves: Mutex::new(std::collections::VecDeque::from([halves])),
-            ..ScriptedSeams::default()
-        });
-        let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
-        let error = outcome.error.expect("sandbox-unavailable outcome");
-        assert_eq!(error.kind, LedgerFailureKind::SandboxUnavailable);
-        assert_eq!(error.message, "backend gone");
-        assert!(
-            seams.spawn_calls().is_empty(),
-            "no spawn after confine failure"
-        );
-
-        // The spawn ENOENT arm classifies through the runner rule.
-        let (_child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::immediate(Some(0)),
-        );
-        let seams = Arc::new(ScriptedSeams {
-            node: Some(Ok(PathBuf::from("/usr/bin/node"))),
-            confined: Some(Ok(ConfinedArgv {
-                argv: Vec::new(),
-                enforcement: None,
-                runner_failure_rules: Vec::new(),
-                denial_signatures: Vec::new(),
-            })),
-            spawn_error: Some(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "spawn node ENOENT",
-            )),
-            spawn_failure: true,
-            halves: Mutex::new(std::collections::VecDeque::from([halves])),
-            ..ScriptedSeams::default()
-        });
-        let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
-        let error = outcome.error.expect("sandbox-unavailable outcome");
-        assert_eq!(error.kind, LedgerFailureKind::SandboxUnavailable);
-        assert_eq!(error.message, "spawn node ENOENT");
-    }
-
-    #[test]
-    fn policy_reaches_confinement() {
-        let config = PtcConfig::default();
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        child.send(&json!({ "type": "ready" }));
-        child.send(&json!({ "type": "done" }));
-        let seams = ScriptedSeams::with_child(halves);
-        let run = spec(vec![], None);
-        let policy = run.policy.clone();
-        let outcome = execute(&run, &config, seams.as_ref());
-        assert!(outcome.error.is_none(), "clean run: {outcome:?}");
-        let calls = seams.confine_calls();
-        assert_eq!(calls.len(), 1);
-        let (argv, seen_policy) = &calls[0];
-        assert_eq!(
-            seen_policy, &policy,
-            "the resolved policy reaches confine verbatim"
-        );
-        assert_eq!(argv[0], "/usr/bin/node");
-        assert_eq!(argv[1], "--max-old-space-size=512");
-        assert_eq!(argv[2], "--input-type=module");
-        assert_eq!(argv[3], "--eval");
-        assert!(argv[4].contains("Ptc.runNodeMain"));
-        let spawn_calls = seams.spawn_calls();
-        assert_eq!(spawn_calls.len(), 1);
-        assert_eq!(
-            spawn_calls[0].argv, *argv,
-            "confined argv is the launch argv"
-        );
-        assert_eq!(spawn_calls[0].cwd, PathBuf::from("/ws"));
-
-        // danger-full-access skips confinement and launches the raw argv.
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        child.send(&json!({ "type": "ready" }));
-        child.send(&json!({ "type": "done" }));
-        let seams = ScriptedSeams::with_child(halves);
-        let mut run = spec(vec![], None);
-        run.policy.mode = "danger-full-access".to_owned();
-        let outcome = execute(&run, &config, seams.as_ref());
-        assert!(outcome.error.is_none(), "clean run: {outcome:?}");
-        assert!(
-            seams.confine_calls().is_empty(),
-            "danger-full-access is not confined"
-        );
-        let spawn_calls = seams.spawn_calls();
-        assert_eq!(spawn_calls[0].argv[0], "/usr/bin/node");
-        assert!(spawn_calls[0].argv[4].contains("Ptc.runNodeMain"));
-    }
-
-    #[test]
-    fn launch_variants_shape_the_spawn_argv_and_env() {
-        let run_case = |launch: crate::config::LaunchConfig| {
-            let config = PtcConfig {
-                launch,
-                ..PtcConfig::default()
-            };
-            let (child, halves) = ChildDouble::new(
-                ScriptedReader::eof(),
-                ScriptedReader::eof(),
-                ScriptedExit::on_terminate(Some(0)),
-            );
-            child.send(&json!({ "type": "ready" }));
-            child.send(&json!({ "type": "done" }));
-            let seams = ScriptedSeams::with_child(halves);
-            let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
-            assert!(outcome.error.is_none(), "clean run: {outcome:?}");
-            let mut calls = seams.spawn_calls();
-            let spawn = calls.remove(0);
-            (spawn.argv, spawn.env)
-        };
-
-        // node-script with an explicit preinstalled bootstrap: the heap
-        // flag stays in argv and the bootstrap path precedes the frame
-        // limit (dsh launch.ts:59 + index.ts:217).
-        let (argv, env) = run_case(crate::config::LaunchConfig {
-            kind: LaunchKind::NodeScript,
-            executable: "node".to_owned(),
-            bootstrap_path: Some("/opt/ptc/process.js".to_owned()),
-        });
-        assert_eq!(
-            argv,
-            vec![
-                "/usr/bin/node",
-                "--max-old-space-size=512",
-                "/opt/ptc/process.js",
-                "134217728",
-            ]
-        );
-        assert!(
-            env.iter().all(|(key, _)| key != "DSH_PTC_RUNTIME_NODE"),
-            "the script carrier does not select the embedded worker"
-        );
-
-        // embedded: one argv carrying the frame limit; the heap flag and
-        // the worker selector ride the environment.
-        let (argv, env) = run_case(crate::config::LaunchConfig {
-            kind: LaunchKind::Embedded,
-            executable: "node".to_owned(),
-            bootstrap_path: None,
-        });
-        assert_eq!(argv, vec!["/usr/bin/node", "134217728"]);
-        assert!(env.contains(&("DSH_PTC_RUNTIME_NODE".to_owned(), "1".to_owned())));
-        assert!(env.contains(&(
-            "NODE_OPTIONS".to_owned(),
-            "--max-old-space-size=512".to_owned()
-        )));
-    }
-
-    #[test]
-    fn missing_node_fails_call() {
-        let config = PtcConfig::default();
-        let (_child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::immediate(Some(0)),
-        );
-        let seams = Arc::new(ScriptedSeams {
-            node: Some(Err(ResolveExecutableError::NotFound("node".to_owned()))),
-            halves: Mutex::new(std::collections::VecDeque::from([halves])),
-            ..ScriptedSeams::default()
-        });
-        let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
-        let error = outcome.error.expect("missing-node outcome");
-        assert_eq!(error.kind, LedgerFailureKind::SandboxUnavailable);
-        assert_eq!(error.message, "executable \"node\" not found on PATH");
-        assert!(seams.spawn_calls().is_empty(), "fail-closed before spawn");
-    }
-
-    #[test]
-    fn proto_member_is_own_key() {
-        let decl = NamespaceDecl {
-            global: "tools".to_owned(),
-            names: vec!["__proto__".to_owned(), "constructor".to_owned()],
-            error_class: Some(ErrorClassDecl {
-                name: "ToolCallError".to_owned(),
-                member_name_property: "toolName".to_owned(),
-            }),
-        };
-        let payload = boot_payload("return 1", std::slice::from_ref(&decl), 67_108_864);
-        assert_eq!(
-            payload["namespaces"][0]["names"],
-            json!(["__proto__", "constructor"]),
-            "member names cross the boot payload verbatim"
-        );
-        assert_eq!(
-            payload["namespaces"][0]["errorClass"],
-            json!({ "name": "ToolCallError", "memberNameProperty": "toolName" })
-        );
-
-        // The live handshake carries the same payload shape; the done
-        // value crosses as the flat wire token array (the child's
-        // encodePtcJsonWire spelling).
-        let config = PtcConfig::default();
-        let binding = BindingNamespace {
-            decl,
-            functions: BTreeMap::new(),
-        };
-        let (child, halves) = ChildDouble::new(
-            ScriptedReader::eof(),
-            ScriptedReader::eof(),
-            ScriptedExit::on_terminate(Some(0)),
-        );
-        child.send(&json!({ "type": "ready" }));
-        child.send(&json!({ "type": "done", "value": ["ok"] }));
-        let seams = ScriptedSeams::with_child(halves);
-        let outcome = execute(&spec(vec![binding], None), &config, seams.as_ref());
-        assert!(outcome.error.is_none(), "clean run: {outcome:?}");
-        assert_eq!(outcome.value, Some(Value::String("ok".to_owned())));
-        let boot = child.recv();
-        assert_eq!(
-            boot["data"]["namespaces"][0]["names"],
-            json!(["__proto__", "constructor"])
-        );
-    }
-}
+mod tests;

@@ -8,27 +8,6 @@
 //! shared timer ceiling and clamp arithmetic in `f64`, so the byte and
 //! millisecond budgets keep one arithmetic domain end to end.
 
-/// The execution-mode vocabulary (dsh `Config.executionMode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ExecutionMode {
-    /// One fresh process per call (the dsh default).
-    PerCall,
-    /// One retained REPL process per state owner (opt-in).
-    PersistentInMemory,
-}
-
-impl ExecutionMode {
-    /// The wire spelling (the dsh kebab-case union member).
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PerCall => "per-call",
-            Self::PersistentInMemory => "persistent-in-memory",
-        }
-    }
-}
-
 /// The worker invocation kind (the dsh `LaunchConfig` discriminated
 /// union).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -80,14 +59,24 @@ impl Default for LaunchConfig {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub struct PtcConfig {
-    /// per-call starts fresh processes; persistent-in-memory retains a
-    /// REPL per owner under the same file policy.
-    pub execution_mode: ExecutionMode,
+    /// Removed; only the former default `persistent-in-memory` is accepted
+    /// as a no-op.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<LegacyExecutionMode>,
+    /// Removed; only the former default `false` is accepted as a no-op.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_persistence: Option<bool>,
+    /// Removed; only the former default `true` is accepted as a no-op.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repl_scoped: Option<bool>,
+    /// Restrict the program-visible API surface to ECMAScript built-ins,
+    /// standard timers, `console`, `inspect`, `Image`, and host bindings.
+    pub disable_node_api: bool,
     /// Default elapsed deadline, including nested tool and approval waits.
     pub timeout_ms: f64,
     /// Maximum numeric elapsed budget accepted by resolve.
     pub max_timeout_ms: f64,
-    /// Combined serialized logs, completion and diagnostic byte cap.
+    /// Combined serialized output and completion or diagnostic cap.
     pub max_output_bytes: f64,
     /// V8 old-generation heap limit in MiB; native allocations excluded.
     pub max_old_generation_size_mb: f64,
@@ -96,6 +85,13 @@ pub struct PtcConfig {
     pub max_message_bytes: f64,
     /// Maximum simultaneous host binding calls accepted from a program.
     pub max_pending_calls: f64,
+    /// Time to wait for cooperative stop acknowledgment before terminating
+    /// the process.
+    pub stop_grace_ms: f64,
+    /// Nested tool-call attempts per minute of resolved runtime timeout.
+    pub max_sub_calls_per_minute: f64,
+    /// Maximum overlapping concurrency-safe program sub-calls.
+    pub max_parallel_sub_calls: f64,
     /// Managed process termination and output-drain grace in milliseconds.
     pub grace_ms: f64,
     /// The worker invocation in the subprocess execution world; omission
@@ -103,19 +99,33 @@ pub struct PtcConfig {
     pub launch: LaunchConfig,
 }
 
+/// The only removed execution-mode value accepted as a no-op.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LegacyExecutionMode {
+    /// The former default.
+    #[serde(rename = "persistent-in-memory")]
+    PersistentInMemory,
+}
+
 impl Default for PtcConfig {
     /// The loader defaults, verbatim from dsh `NodeConfig` (config.ts
-    /// lines 31-44): `per-call`, 120s, 600s, 64MiB, 512MiB, 128MiB,
-    /// 128 pending calls, 3s grace, and the local launch carrier.
+    /// lines 45-62): scoped-repl, 120s, 600s, 64MiB, 512MiB, 128MiB,
+    /// 128 pending calls, 3s stop/grace, and the local launch carrier.
     fn default() -> Self {
         Self {
-            execution_mode: ExecutionMode::PerCall,
+            execution_mode: None,
+            script_persistence: None,
+            repl_scoped: None,
+            disable_node_api: false,
             timeout_ms: 120_000.0,
             max_timeout_ms: 600_000.0,
             max_output_bytes: 67_108_864.0,
             max_old_generation_size_mb: 512.0,
             max_message_bytes: 134_217_728.0,
             max_pending_calls: 128.0,
+            stop_grace_ms: 3_000.0,
+            max_sub_calls_per_minute: 1_024.0,
+            max_parallel_sub_calls: 10.0,
             grace_ms: 3_000.0,
             launch: LaunchConfig::default(),
         }
@@ -149,10 +159,9 @@ pub enum ConfigError {
     /// `resolveLaunch`).
     #[error("ptc-runtime-node: launch.bootstrapPath must be absolute")]
     LaunchBootstrapPath,
-    /// The persistent REPL mode cannot run on the embedded carrier (dsh
-    /// `InMemoryExecution` constructor).
-    #[error("Persistent PTC requires a node-script launch")]
-    PersistentLaunch,
+    /// A removed configuration key carried a non-default value.
+    #[error("ptc-runtime-node: {0} is removed and only its former default is accepted")]
+    RemovedOption(&'static str),
 }
 
 impl PtcConfig {
@@ -177,10 +186,11 @@ impl PtcConfig {
         {
             return Err(ConfigError::LaunchBootstrapPath);
         }
-        if self.execution_mode == ExecutionMode::PersistentInMemory
-            && self.launch.kind == LaunchKind::Embedded
-        {
-            return Err(ConfigError::PersistentLaunch);
+        if self.script_persistence == Some(true) {
+            return Err(ConfigError::RemovedOption("scriptPersistence"));
+        }
+        if self.repl_scoped == Some(false) {
+            return Err(ConfigError::RemovedOption("replScoped"));
         }
         for (key, value) in self.numeric_fields() {
             if !value.is_finite() || *value <= 0.0 {
@@ -191,6 +201,7 @@ impl PtcConfig {
             ("timeoutMs", self.timeout_ms),
             ("maxTimeoutMs", self.max_timeout_ms),
             ("graceMs", self.grace_ms),
+            ("stopGraceMs", self.stop_grace_ms),
         ] {
             if value > fr_timeout::MAX_TIMER_DELAY_MS {
                 return Err(ConfigError::TimerCeiling(key));
@@ -199,8 +210,8 @@ impl PtcConfig {
         if !is_safe_integer(self.max_output_bytes) || self.max_output_bytes < 4.0 {
             return Err(ConfigError::OutputBytes);
         }
-        if !is_safe_integer(self.max_message_bytes) || self.max_message_bytes > 4_294_967_295.0 {
-            return Err(ConfigError::MessageBytes);
+        if !is_safe_integer(self.max_message_bytes) {
+            return Err(ConfigError::SafeInteger("maxMessageBytes"));
         }
         if !is_safe_integer(self.max_pending_calls) {
             return Err(ConfigError::SafeInteger("maxPendingCalls"));
@@ -208,12 +219,18 @@ impl PtcConfig {
         if !is_safe_integer(self.max_old_generation_size_mb) {
             return Err(ConfigError::SafeInteger("maxOldGenerationSizeMb"));
         }
+        if !is_safe_integer(self.max_sub_calls_per_minute) || self.max_sub_calls_per_minute < 1.0 {
+            return Err(ConfigError::SafeInteger("maxSubCallsPerMinute"));
+        }
+        if !is_safe_integer(self.max_parallel_sub_calls) || self.max_parallel_sub_calls < 1.0 {
+            return Err(ConfigError::SafeInteger("maxParallelSubCalls"));
+        }
         Ok(())
     }
 
     /// The numeric fields in dsh declaration order (the positive-finite
     /// sweep of `validateConfig`).
-    const fn numeric_fields(&self) -> [(&'static str, &f64); 7] {
+    const fn numeric_fields(&self) -> [(&'static str, &f64); 10] {
         [
             ("timeoutMs", &self.timeout_ms),
             ("maxTimeoutMs", &self.max_timeout_ms),
@@ -221,7 +238,10 @@ impl PtcConfig {
             ("maxOldGenerationSizeMb", &self.max_old_generation_size_mb),
             ("maxMessageBytes", &self.max_message_bytes),
             ("maxPendingCalls", &self.max_pending_calls),
+            ("stopGraceMs", &self.stop_grace_ms),
             ("graceMs", &self.grace_ms),
+            ("maxSubCallsPerMinute", &self.max_sub_calls_per_minute),
+            ("maxParallelSubCalls", &self.max_parallel_sub_calls),
         ]
     }
 
@@ -272,18 +292,19 @@ mod tests {
     #[test]
     fn config_defaults_match_dsh() {
         let config = PtcConfig::default();
-        assert_eq!(config.execution_mode, ExecutionMode::PerCall);
-        assert_eq!(config.execution_mode.as_str(), "per-call");
-        assert_eq!(
-            ExecutionMode::PersistentInMemory.as_str(),
-            "persistent-in-memory"
-        );
+        assert_eq!(config.execution_mode, None);
+        assert_eq!(config.script_persistence, None);
+        assert_eq!(config.repl_scoped, None);
+        assert!(!config.disable_node_api);
         assert_eq!(config.timeout_ms, 120_000.0);
         assert_eq!(config.max_timeout_ms, 600_000.0);
         assert_eq!(config.max_output_bytes, 67_108_864.0);
         assert_eq!(config.max_old_generation_size_mb, 512.0);
         assert_eq!(config.max_message_bytes, 134_217_728.0);
         assert_eq!(config.max_pending_calls, 128.0);
+        assert_eq!(config.stop_grace_ms, 3_000.0);
+        assert_eq!(config.max_sub_calls_per_minute, 1_024.0);
+        assert_eq!(config.max_parallel_sub_calls, 10.0);
         assert_eq!(config.grace_ms, 3_000.0);
         assert_eq!(config.default_deadline_ms(), 120_000.0);
         config.validate().expect("default table validates");
@@ -315,6 +336,13 @@ mod tests {
         );
         assert_eq!(
             case(PtcConfig {
+                stop_grace_ms: fr_timeout::MAX_TIMER_DELAY_MS + 1.0,
+                ..Default::default()
+            }),
+            Err(ConfigError::TimerCeiling("stopGraceMs"))
+        );
+        assert_eq!(
+            case(PtcConfig {
                 max_output_bytes: 3.0,
                 ..Default::default()
             }),
@@ -329,13 +357,6 @@ mod tests {
         );
         assert_eq!(
             case(PtcConfig {
-                max_message_bytes: 4_294_967_296.0,
-                ..Default::default()
-            }),
-            Err(ConfigError::MessageBytes)
-        );
-        assert_eq!(
-            case(PtcConfig {
                 max_pending_calls: 128.5,
                 ..Default::default()
             }),
@@ -347,6 +368,20 @@ mod tests {
                 ..Default::default()
             }),
             Err(ConfigError::NotPositiveFinite("maxOldGenerationSizeMb"))
+        );
+        assert_eq!(
+            case(PtcConfig {
+                script_persistence: Some(true),
+                ..Default::default()
+            }),
+            Err(ConfigError::RemovedOption("scriptPersistence"))
+        );
+        assert_eq!(
+            case(PtcConfig {
+                repl_scoped: Some(false),
+                ..Default::default()
+            }),
+            Err(ConfigError::RemovedOption("replScoped"))
         );
     }
 
@@ -366,29 +401,26 @@ mod row_tests {
 
     #[test]
     fn row_config_parses_kebab_keys_and_defaults() {
-        // Absent and null configs yield the validated defaults.
         for bytes in [b"".as_slice(), b"null".as_slice()] {
             let config = PtcConfig::from_row_config(bytes).expect("the default table");
             assert_eq!(config, PtcConfig::default());
         }
-        // The rail vocabulary parses with overrides.
         let config = PtcConfig::from_row_config(
-            br#"{"execution-mode":"persistent-in-memory","timeout-ms":5000,"grace-ms":250}"#,
+            br#"{"disable-node-api":true,"timeout-ms":5000,"stop-grace-ms":250,"grace-ms":250}"#,
         )
         .expect("the kebab row");
-        assert_eq!(config.execution_mode, ExecutionMode::PersistentInMemory);
+        assert!(config.disable_node_api);
         assert_eq!(config.timeout_ms, 5000.0);
+        assert_eq!(config.stop_grace_ms, 250.0);
         assert_eq!(config.grace_ms, 250.0);
         assert_eq!(
             config.max_output_bytes, 67_108_864.0,
             "unspecified keys default"
         );
-        // Unknown keys refuse (the closed rail object).
         assert!(
             PtcConfig::from_row_config(br#"{"unknown-key":1}"#).is_err(),
             "unknown keys fail closed"
         );
-        // Invalid values refuse through the same validate gate.
         assert!(
             PtcConfig::from_row_config(br#"{"timeout-ms":-1}"#).is_err(),
             "invalid values fail closed"
@@ -396,15 +428,32 @@ mod row_tests {
     }
 
     #[test]
+    fn removed_options_accept_only_former_defaults() {
+        let bytes =
+            br#"{"execution-mode":"persistent-in-memory","script-persistence":false,"repl-scoped":true}"#;
+        let config = PtcConfig::from_row_config(bytes).expect("former defaults are no-ops");
+        assert_eq!(
+            config.execution_mode,
+            Some(LegacyExecutionMode::PersistentInMemory)
+        );
+        assert_eq!(config.script_persistence, Some(false));
+        assert_eq!(config.repl_scoped, Some(true));
+        for bytes in [
+            br#"{"execution-mode":"per-call"}"#.as_slice(),
+            br#"{"script-persistence":true}"#.as_slice(),
+            br#"{"repl-scoped":false}"#.as_slice(),
+        ] {
+            assert!(PtcConfig::from_row_config(bytes).is_err(), "{bytes:?}");
+        }
+    }
+
+    #[test]
     fn launch_config_parses_and_validates() {
-        // Omission selects the local carrier (node-script with the node
-        // name resolved on PATH).
         let config = PtcConfig::from_row_config(b"{}").expect("defaults");
         assert_eq!(config.launch.kind, LaunchKind::NodeScript);
         assert_eq!(config.launch.executable, "node");
         assert_eq!(config.launch.bootstrap_path, None);
 
-        // An explicit node-script bootstrap passes through verbatim.
         let config = PtcConfig::from_row_config(
             br#"{"launch":{"kind":"node-script","executable":"/opt/node","bootstrap-path":"/opt/process.js"}}"#,
         )
@@ -415,15 +464,12 @@ mod row_tests {
             Some("/opt/process.js")
         );
 
-        // The embedded carrier is accepted for per-call execution.
         let config = PtcConfig::from_row_config(
             br#"{"launch":{"kind":"embedded","executable":"/opt/worker"}}"#,
         )
         .expect("embedded");
         assert_eq!(config.launch.kind, LaunchKind::Embedded);
 
-        // Refusals: empty executable, relative bootstrap, the
-        // persistent-embedded combination, unknown kind and key.
         assert_eq!(
             PtcConfig::from_row_config(br#"{"launch":{"kind":"node-script","executable":""}}"#)
                 .unwrap_err(),
@@ -435,13 +481,6 @@ mod row_tests {
             )
             .unwrap_err(),
             "ptc-runtime-node: launch.bootstrapPath must be absolute"
-        );
-        assert_eq!(
-            PtcConfig::from_row_config(
-                br#"{"execution-mode":"persistent-in-memory","launch":{"kind":"embedded","executable":"/opt/worker"}}"#
-            )
-            .unwrap_err(),
-            "Persistent PTC requires a node-script launch"
         );
         for bytes in [
             br#"{"launch":{"kind":"bogus","executable":"node"}}"#.as_slice(),

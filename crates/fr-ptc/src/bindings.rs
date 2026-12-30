@@ -17,6 +17,9 @@
 
 use std::collections::BTreeSet;
 
+/// The scoped-REPL generated-name prefix (dsh `RESERVED_PREFIX`).
+const RESERVED_PREFIX: &str = "__$binding_";
+
 /// ASCII-letter or underscore, then alphanumerics or underscore
 /// (checked char-by-char; [`is_identifier`]).
 fn is_identifier(name: &str) -> bool {
@@ -24,8 +27,8 @@ fn is_identifier(name: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    let starts = first.is_ascii_alphabetic() || first == '_';
-    starts && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    let starts = first.is_ascii_alphabetic() || first == '_' || first == '$';
+    starts && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
 }
 
 /// Backend-owned global slots every backend refuses.
@@ -35,26 +38,13 @@ fn is_identifier(name: &str) -> bool {
 /// Python backend's wrapper and seeded globals; `__debug__` is a
 /// the `CPython` compile-time constant an injected global could never
 /// shadow.
-pub const RESERVED_BINDING_GLOBALS: [&str; 5] = [
-    "console",
-    "__dsh_main__",
-    "__builtins__",
-    "__name__",
-    "__debug__",
-];
+pub const RESERVED_BINDING_GLOBALS: [&str; 3] = ["console", "inspect", "Image"];
 
 /// Error-member names every backend refuses (dsh
 /// `RESERVED_ERROR_MEMBERS`): the JS `Error` exclusions plus Python's
 /// exception-protocol members; dunder forms are refused wholesale by
 /// [`is_dunder_member`].
-pub const RESERVED_ERROR_MEMBERS: [&str; 6] = [
-    "name",
-    "message",
-    "stack",
-    "args",
-    "with_traceback",
-    "add_note",
-];
+pub const RESERVED_ERROR_MEMBERS: [&str; 3] = ["name", "message", "stack"];
 
 /// Reserved words of every portable target language.
 ///
@@ -112,30 +102,6 @@ pub const PORTABLE_RESERVED_WORDS: &[&str] = &[
     "public",
     "arguments",
     "eval",
-    // Python 3.x keywords and soft keywords not already above.
-    "False",
-    "None",
-    "True",
-    "and",
-    "as",
-    "assert",
-    "async",
-    "def",
-    "del",
-    "elif",
-    "except",
-    "from",
-    "global",
-    "is",
-    "lambda",
-    "nonlocal",
-    "not",
-    "or",
-    "pass",
-    "raise",
-    "match",
-    "type",
-    "_",
 ];
 
 /// Whether one name has the dunder form (dsh `DUNDER_MEMBER`:
@@ -213,7 +179,10 @@ pub fn validate_namespace_decl(
     seen: &mut BTreeSet<String>,
 ) -> Result<(), BindingError> {
     let quoted = BindingError::quoted(&decl.global);
-    if !is_identifier(&decl.global) || PORTABLE_RESERVED_WORDS.contains(&decl.global.as_str()) {
+    if !is_identifier(&decl.global)
+        || PORTABLE_RESERVED_WORDS.contains(&decl.global.as_str())
+        || decl.global.contains(RESERVED_PREFIX)
+    {
         return Err(BindingError::NotUsableIdentifier(quoted));
     }
     if RESERVED_BINDING_GLOBALS.contains(&decl.global.as_str()) {
@@ -240,7 +209,10 @@ pub fn validate_error_class_decls(decls: &[NamespaceDecl]) -> Result<(), Binding
             continue;
         };
         let quoted = BindingError::quoted(&class.name);
-        if !is_identifier(&class.name) || PORTABLE_RESERVED_WORDS.contains(&class.name.as_str()) {
+        if !is_identifier(&class.name)
+            || PORTABLE_RESERVED_WORDS.contains(&class.name.as_str())
+            || class.name.contains(RESERVED_PREFIX)
+        {
             return Err(BindingError::NotUsableErrorClass(quoted));
         }
         if RESERVED_BINDING_GLOBALS.contains(&class.name.as_str()) {
@@ -300,20 +272,14 @@ mod tests {
 
     #[test]
     fn reserved_globals_are_rejected() {
-        for name in [
-            "console",
-            "__dsh_main__",
-            "__builtins__",
-            "__name__",
-            "__debug__",
-        ] {
+        for name in ["console", "inspect", "Image"] {
             assert_eq!(
                 validate_bindings(&[namespace(name)]),
                 Err(BindingError::ReservedGlobal(format!("\"{name}\""))),
                 "{name}"
             );
         }
-        for word in ["lambda", "await", "class", "eval", "match", "type", "_"] {
+        for word in ["await", "class", "eval", "return"] {
             assert!(
                 matches!(
                     validate_bindings(&[namespace(word)]),
@@ -322,6 +288,7 @@ mod tests {
                 "{word}"
             );
         }
+        validate_bindings(&[namespace("$dollar")]).expect("$ is a valid identifier character");
     }
 
     #[test]
@@ -376,14 +343,7 @@ mod tests {
 
     #[test]
     fn dunder_error_member_rejected() {
-        for member in [
-            "name",
-            "message",
-            "stack",
-            "args",
-            "with_traceback",
-            "add_note",
-        ] {
+        for member in ["name", "message", "stack"] {
             let class = ErrorClassDecl {
                 name: "ToolCallError".to_owned(),
                 member_name_property: member.to_owned(),
@@ -394,6 +354,11 @@ mod tests {
                 "{member}"
             );
         }
+        let allowed = ErrorClassDecl {
+            name: "ToolCallError".to_owned(),
+            member_name_property: "args".to_owned(),
+        };
+        validate_bindings(&[tools_with(Some(allowed))]).expect("args is usable in JS");
         for member in ["__x__", "__proto__"] {
             let class = ErrorClassDecl {
                 name: "ToolCallError".to_owned(),

@@ -12,12 +12,12 @@
 
 ## 关键文件
 
-- `src/registry.rs` — 工具注册表与五阶段执行管线（同步每调用 stage 模型）；`src/registry/step.rs` — `ToolStep` 捕获/声明/释放、`AgentToolRegistry` 条件工具可见集（`register_agent_tool`/`set_agent_tools`）、step 感知的 `execution_mode_for` 与 dispatch 重查。
+- `src/registry.rs` — 工具注册表与五阶段执行管线（同步每调用 stage 模型）；native/PTC 根选择（`set_root`/`set_default_root`）、`include` 源、`ToolStep` 固定 PTC binding（`listed_tools_for_step`）、`AgentToolRegistry` 条件工具可见集、step 感知的 `execution_mode_for` 与 dispatch 重查。
 - `src/schema.rs` — 作者侧 value-schema DSL → 强制 JSON Schema 子集 → 类型化参数校验。
 - `src/json_schema.rs` — 跨工具共享的强制 JSON Schema 子集。
 - `src/definition.rs` — 工具定义契约（schema 字段 + 执行/呈现端点 + `ToolGuidance` 系统提示段）。
 - `src/presentation.rs` — 与 UI 无关的 render-intent 词汇。
-- `src/service.rs` — `tools` 动态通道服务面（prepare → dispatch → settle pull → finalize/finish）；监听注册 DTO（`WireStage`/`WireEndpoint`/`RegisterListenerRequest` 等）从 `fr_wire::services::tools` re-export；`src/service/step.rs` — `capture-step`/`release-step`/`set-agent-tools`、step 声明的 `wire-schemas`、guidance section 注册/注销与 `WireToolCallParent`。
+- `src/service.rs` — `tools` 动态通道服务面（prepare → dispatch → settle pull → finalize/finish）；监听注册 DTO 从 `fr_wire::services::tools` re-export；`set-root`、step 感知的 `list-all`；`src/service/step.rs` — `capture-step`/`release-step`/`set-agent-tools`、step 声明的 `wire-schemas`、guidance section 注册/注销与 `WireToolCallParent`。
 - `src/signal.rs` — 调用取消信号融合（caller + wrapper）。
 - `src/plugin_shell.rs` — dylib 壳：激活期 grant `system-prompt` 读取 schema 的调用权（策略端点由各插件 setup 自行 install）、通知 mirror、teardown join dispatch worker。
 

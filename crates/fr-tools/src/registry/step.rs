@@ -21,8 +21,10 @@ use crate::types::{RUN_CODE_NAME, ToolExecutionMode, ToolPresentationMode, unkno
 /// `UNKNOWN_TOOL`.
 #[derive(Clone)]
 pub(super) struct CapturedStep {
-    /// Declared definitions in declaration order.
+    /// Declared definitions in declaration order (the root's entries).
     pub(super) definitions: Vec<Arc<dyn ToolDefinition>>,
+    /// Native registrations pinned for PTC program bindings at capture time.
+    pub(super) bindings: Vec<Arc<dyn ToolDefinition>>,
 }
 
 impl ToolRegistry {
@@ -72,6 +74,14 @@ impl ToolRegistry {
                 continue;
             }
             tools.push(Arc::clone(definition));
+        }
+        let mut seen: HashSet<String> = tools.iter().map(|tool| tool.name().to_owned()).collect();
+        for (_, source) in &state.includes {
+            for definition in source.get_all_source(agent) {
+                if seen.insert(definition.name().to_owned()) {
+                    tools.push(definition);
+                }
+            }
         }
         tools
     }
@@ -130,17 +140,28 @@ impl ToolRegistry {
     /// transport (dsh `PtcToolRegistry.getAll`).
     pub fn capture_step(&self, agent: Option<&str>) -> u64 {
         let mut state = recover(&self.state);
+        let bindings = Self::visible_definitions_for(&state, agent);
         let definitions =
-            if Self::mode_in(&state, agent, self.default_mode) == ToolPresentationMode::Native {
-                Self::visible_definitions_for(&state, agent)
-            } else {
+            if Self::mode_in(&state, agent, self.default_mode) == ToolPresentationMode::Ptc {
                 state.ptc_transport.clone().into_iter().collect()
+            } else {
+                bindings
+                    .iter()
+                    .filter(|definition| {
+                        Self::root_allows_in(&state, agent, self.default_mode, definition.name())
+                    })
+                    .cloned()
+                    .collect()
             };
         state.next_step += 1;
         let id = state.next_step;
-        state.steps.insert(id, CapturedStep { definitions });
-        // Bound the map: a step released by its loop is removed; a missed
-        // release keeps at most the newest 64 captures.
+        state.steps.insert(
+            id,
+            CapturedStep {
+                definitions,
+                bindings,
+            },
+        );
         if state.steps.len() > 64
             && let Some(oldest) = state.steps.keys().min().copied()
         {
@@ -164,19 +185,28 @@ impl ToolRegistry {
             .map(|captured| captured.definitions.clone())
     }
 
-    /// The definition a captured step declared under one name, if any.
-    pub(super) fn step_definition(
-        state: &RegistryState,
-        step: u64,
-        name: &str,
-    ) -> Option<Arc<dyn ToolDefinition>> {
-        state.steps.get(&step).and_then(|captured| {
-            captured
-                .definitions
-                .iter()
-                .find(|definition| definition.name() == name)
-                .cloned()
-        })
+    /// Lists one step's pinned program bindings with their canonical output
+    /// schemas (the `list-all` face).
+    #[must_use]
+    pub fn listed_tools_for_step(
+        &self,
+        agent: Option<&str>,
+        step: Option<u64>,
+    ) -> Vec<super::ListedTool> {
+        let state = recover(&self.state);
+        let definitions = step.and_then(|step| state.steps.get(&step)).map_or_else(
+            || Self::visible_definitions_for(&state, agent),
+            |captured| captured.bindings.clone(),
+        );
+        definitions
+            .into_iter()
+            .map(|definition| super::ListedTool {
+                name: definition.name().to_owned(),
+                description: definition.description_for(agent).into_owned(),
+                parameters: definition.parameters().clone(),
+                output: Some(definition.output().schema.clone()),
+            })
+            .collect()
     }
 
     /// The lookup against an already-held state guard (the step check and
@@ -187,9 +217,25 @@ impl ToolRegistry {
         name: &str,
         default_mode: ToolPresentationMode,
     ) -> Option<Arc<dyn ToolDefinition>> {
-        // The AgentToolRegistry per-Agent set: an Agent resolves a
-        // conditional tool only when its set names it (dsh
-        // `AgentToolRegistry.get`).
+        if !Self::root_allows_in(state, agent, default_mode, name) {
+            return None;
+        }
+        if Self::mode_in(state, agent, default_mode) == ToolPresentationMode::Ptc {
+            return if name == RUN_CODE_NAME {
+                state.ptc_transport.clone()
+            } else {
+                None
+            };
+        }
+        Self::native_get_for_in(state, agent, name)
+    }
+
+    /// Resolves one native registration (the PTC program binding source).
+    pub(super) fn native_get_for_in(
+        state: &RegistryState,
+        agent: Option<&str>,
+        name: &str,
+    ) -> Option<Arc<dyn ToolDefinition>> {
         if let Some(agent) = agent
             && state.agent_registry.contains(name)
             && !state
@@ -199,8 +245,6 @@ impl ToolRegistry {
         {
             return None;
         }
-        // A session's own registration is never filtered by its own
-        // restrictions (dsh `view`'s own-layer exemption).
         if let Some(agent) = agent
             && let Some(layer) = state.scoped.get(agent)
             && let Some(definition) = layer.get(name)
@@ -213,31 +257,12 @@ impl ToolRegistry {
             }
             return Some(Arc::clone(definition));
         }
-        if Self::mode_in(state, agent, default_mode) != ToolPresentationMode::Native
-            && name == RUN_CODE_NAME
-        {
-            return state.ptc_transport.clone();
+        for (_, source) in &state.includes {
+            if let Some(definition) = source.get_source(name, agent) {
+                return Some(definition);
+            }
         }
         None
-    }
-
-    /// The exact definition one model step declared under one name, while
-    /// the registry still offers that same definition (dsh
-    /// `ToolStep.declares`).
-    pub(super) fn declared_definition(
-        &self,
-        step: u64,
-        agent: Option<&str>,
-        name: &str,
-    ) -> Option<Arc<dyn ToolDefinition>> {
-        let state = recover(&self.state);
-        let declared = Self::step_definition(&state, step, name);
-        let current = Self::get_for_in(&state, agent, name, self.default_mode);
-        drop(state);
-        match (declared, current) {
-            (Some(declared), Some(current)) if Arc::ptr_eq(&declared, &current) => Some(declared),
-            _ => None,
-        }
     }
 
     /// Resolves the definition that may execute for one execution: a call
@@ -248,20 +273,81 @@ impl ToolRegistry {
         &self,
         exec: &crate::types::ToolExecution,
     ) -> Result<Arc<dyn ToolDefinition>, crate::types::ToolError> {
-        if let Some(step) = exec.tool_step {
-            let Some(declared) = self.declared_definition(step, exec.agent.as_deref(), &exec.name)
-            else {
-                return Err(unknown_tool_error(&exec.name, None));
-            };
-            if self.collapses_for(exec.agent.as_deref(), &exec.name, exec.nested()) {
+        let state = recover(&self.state);
+        let root = Self::mode_in(&state, exec.agent.as_deref(), self.default_mode);
+        if root == ToolPresentationMode::Ptc {
+            if exec.name == RUN_CODE_NAME {
+                if let Some(step) = exec.tool_step
+                    && !Self::step_declares_in(&state, step, &exec.name)
+                {
+                    drop(state);
+                    return Err(unknown_tool_error(&exec.name, None));
+                }
+                let transport = state.ptc_transport.clone();
+                drop(state);
+                return transport.ok_or_else(|| unknown_tool_error(&exec.name, None));
+            }
+            if !exec.nested() {
+                drop(state);
                 return Err(unknown_tool_error(
                     &exec.name,
                     Some(&super::collapse_route(&exec.name)),
                 ));
             }
-            return Ok(declared);
+            let current = Self::native_get_for_in(&state, exec.agent.as_deref(), &exec.name);
+            if let Some(step) = exec.tool_step {
+                let pinned = state.steps.get(&step).and_then(|captured| {
+                    captured
+                        .bindings
+                        .iter()
+                        .find(|definition| definition.name() == exec.name)
+                        .cloned()
+                });
+                let result = match (pinned, current) {
+                    (Some(pinned), Some(current)) if Arc::ptr_eq(&pinned, &current) => Ok(pinned),
+                    _ => Err(unknown_tool_error(&exec.name, None)),
+                };
+                drop(state);
+                return result;
+            }
+            let result = current.ok_or_else(|| unknown_tool_error(&exec.name, None));
+            drop(state);
+            return result;
         }
-        self.resolve_execution(exec.agent.as_deref(), &exec.name, exec.nested())
+        if let Some(step) = exec.tool_step {
+            let pinned = state.steps.get(&step).and_then(|captured| {
+                captured
+                    .definitions
+                    .iter()
+                    .find(|definition| definition.name() == exec.name)
+                    .cloned()
+            });
+            let current =
+                Self::get_for_in(&state, exec.agent.as_deref(), &exec.name, self.default_mode);
+            let result = match (pinned, current) {
+                (Some(pinned), Some(current)) if Arc::ptr_eq(&pinned, &current) => Ok(pinned),
+                _ => Err(unknown_tool_error(&exec.name, None)),
+            };
+            drop(state);
+            return result;
+        }
+        if !Self::root_allows_in(&state, exec.agent.as_deref(), self.default_mode, &exec.name) {
+            drop(state);
+            return Err(unknown_tool_error(&exec.name, None));
+        }
+        let result = Self::native_get_for_in(&state, exec.agent.as_deref(), &exec.name)
+            .ok_or_else(|| unknown_tool_error(&exec.name, None));
+        drop(state);
+        result
+    }
+
+    fn step_declares_in(state: &RegistryState, step: u64, name: &str) -> bool {
+        state.steps.get(&step).is_some_and(|captured| {
+            captured
+                .definitions
+                .iter()
+                .any(|definition| definition.name() == name)
+        })
     }
 
     /// Classifies a pending call; only an exact `true` is parallel, and a
@@ -289,13 +375,59 @@ impl ToolRegistry {
         nested: bool,
         tool_step: Option<u64>,
     ) -> ToolExecutionMode {
-        let resolved = tool_step.map_or_else(
-            || self.resolve_execution(agent, name, nested),
-            |step| {
-                self.declared_definition(step, agent, name)
+        let resolved = {
+            let state = recover(&self.state);
+            let root = Self::mode_in(&state, agent, self.default_mode);
+            let result = if root == ToolPresentationMode::Ptc {
+                if name == RUN_CODE_NAME {
+                    state
+                        .ptc_transport
+                        .clone()
+                        .ok_or_else(|| unknown_tool_error(name, None))
+                } else if nested {
+                    let current = Self::native_get_for_in(&state, agent, name);
+                    if let Some(step) = tool_step {
+                        let pinned = state.steps.get(&step).and_then(|captured| {
+                            captured
+                                .bindings
+                                .iter()
+                                .find(|definition| definition.name() == name)
+                                .cloned()
+                        });
+                        match (pinned, current) {
+                            (Some(pinned), Some(current)) if Arc::ptr_eq(&pinned, &current) => {
+                                Ok(pinned)
+                            }
+                            _ => Err(unknown_tool_error(name, None)),
+                        }
+                    } else {
+                        current.ok_or_else(|| unknown_tool_error(name, None))
+                    }
+                } else {
+                    Err(unknown_tool_error(name, Some(&super::collapse_route(name))))
+                }
+            } else if let Some(step) = tool_step {
+                let pinned = state.steps.get(&step).and_then(|captured| {
+                    captured
+                        .definitions
+                        .iter()
+                        .find(|definition| definition.name() == name)
+                        .cloned()
+                });
+                let current = Self::get_for_in(&state, agent, name, self.default_mode);
+                match (pinned, current) {
+                    (Some(pinned), Some(current)) if Arc::ptr_eq(&pinned, &current) => Ok(pinned),
+                    _ => Err(unknown_tool_error(name, None)),
+                }
+            } else if !Self::root_allows_in(&state, agent, self.default_mode, name) {
+                Err(unknown_tool_error(name, None))
+            } else {
+                Self::native_get_for_in(&state, agent, name)
                     .ok_or_else(|| unknown_tool_error(name, None))
-            },
-        );
+            };
+            drop(state);
+            result
+        };
         let Ok(tool) = resolved else {
             return ToolExecutionMode::Exclusive;
         };

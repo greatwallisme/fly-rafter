@@ -8,3 +8,6 @@
 //! bridges them over the dynamic channel).
 
 pub mod tool;
+
+#[cfg(test)]
+mod tool_tests;

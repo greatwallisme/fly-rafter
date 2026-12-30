@@ -225,6 +225,31 @@ impl ShellState {
             .cloned()
     }
 
+    /// Returns the PTC state-lost reminder due at this accepted pre-step
+    /// (the fr-ptc `ptc` service method 7).
+    fn ptc_state_lost_message(&self, session_id: &str) -> Option<Value> {
+        let link = self.link()?;
+        let payload = json!({ "agent": session_id });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| format!("ptc reminder encode: {error}"))
+            .ok()?;
+        let reply = link
+            .require("ptc", 7, &bytes)
+            .map_err(|error| {
+                eprintln!(
+                    "fr-agent-preset: session \"{session_id}\" PTC state-lost read failed: {error}"
+                );
+            })
+            .ok()?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("ptc reminder reply: {error}"))
+            .ok()?;
+        parsed
+            .get("message")
+            .filter(|message| !message.is_null())
+            .cloned()
+    }
+
     /// Appends the accepted pre-step extras to one decision: the plan-mode
     /// boundary narration and the todo reminder (dsh's prepended pre-step
     /// listeners append after the downstream decision).
@@ -239,6 +264,7 @@ impl ShellState {
             }
         };
         let reminder = self.todo_reminder_message(session_id);
+        let ptc_reminder = self.ptc_state_lost_message(session_id);
         if let Some(object) = decision.as_object_mut() {
             let messages = object
                 .entry("messages".to_owned())
@@ -248,6 +274,9 @@ impl ShellState {
                     messages.push(narration);
                 }
                 if let Some(reminder) = reminder {
+                    messages.push(reminder);
+                }
+                if let Some(reminder) = ptc_reminder {
                     messages.push(reminder);
                 }
             }

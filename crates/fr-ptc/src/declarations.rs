@@ -496,14 +496,19 @@ pub fn json_schema_to_ts(schema: &Value, indent: usize) -> String {
     render_supported_schema(schema, indent).flatten()
 }
 
-/// The execution-syntax flavor the SDK text is rendered for (dsh
-/// `programFormat`).
+/// The program syntax flavor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramFormat {
-    /// The async-function-body flavor (per-call processes).
+    /// The async-function-body flavor (fr workflow extension).
     FunctionBody,
-    /// The retained-REPL flavor (persistent-in-memory).
-    Repl,
+    /// The scoped-REPL flavor (the Node runtime syntax).
+    ScopedRepl,
+}
+
+/// Collapses whitespace runs into single spaces and trims.
+#[must_use]
+fn collapse_prose(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Renders the argument and call instructions for the selected syntax
@@ -514,26 +519,18 @@ fn render_sdk_instructions(program_format: ProgramFormat) -> String {
         ProgramFormat::FunctionBody => {
             "the body of an async TypeScript function (erasable syntax only — no `enum` or namespaces; type annotations are advisory, the code runs type-stripped)"
         }
-        ProgramFormat::Repl => "the program to execute",
+        ProgramFormat::ScopedRepl => "the program to execute",
     };
     format!(
         "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, {program_description}, and `description`, a short summary of what the program does. The declarations below are SDK bindings for this program. A declaration does not make its name a directly callable tool; only names supplied as separate tool schemas may be called directly."
     )
 }
 
-/// Renders the execution and output instructions for the selected
-/// syntax (the dsh `renderSdkProgramInstructions`).
+/// Renders the tool execution and output instructions (the dsh
+/// `renderSdkProgramInstructions`).
 #[must_use]
-fn render_sdk_program_instructions(program_format: ProgramFormat) -> String {
-    let output_instruction = match program_format {
-        ProgramFormat::FunctionBody => {
-            "Emit results with `return` and/or `console.log(...)`. Only what you print or return is program output."
-        }
-        ProgramFormat::Repl => "Only values emitted as program output enter the conversation.",
-    };
-    format!(
-        "Inside the program:\n\n- Call tools as `await tools.name(args)` — quoted access for exotic names: `tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value. Tool arguments must be lossless JSON.\n- A FAILED tool call rejects with `ToolCallError`, whose `toolName` identifies the failed tool and whose `message` is human-readable — `try/catch` it to handle and continue.\n- Independent read-only calls MAY overlap under `Promise.all` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- {output_instruction} A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nProgram-only SDK bindings:"
-    )
+fn render_sdk_program_instructions() -> String {
+    "Inside the program:\n\n- Call tools as `await tools.name(args)` — quoted access for exotic names: `tools[\"my-tool\"](args)`. Every call resolves to its declared value, which may be an Image. Tool arguments must be lossless JSON.\n- A FAILED tool call rejects with `ToolCallError`, whose `toolName` identifies the failed tool and whose `message` is human-readable — `try/catch` it to handle and continue.\n- Independent read-only calls MAY overlap under `Promise.all` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Show selected values and images with `inspect(...values)`; every other intermediate result stays out of the conversation, so extract just what you need.\n- Inspecting a tool result directly shows the text that tool call returns; for example, `inspect(await tools.read({ file_path: 'README.md' }))` prints its line-numbered content.\n\nProgram-only SDK bindings:".to_owned()
 }
 
 /// Whether one string schema accepts the literal used by the bash
@@ -564,7 +561,7 @@ fn accepts_example_string(schema: Option<&Value>, value: &str) -> bool {
 /// Renders the bash example only when its literal arguments satisfy the
 /// current parameter schema (the dsh `renderBashExample`).
 #[must_use]
-fn render_bash_example(schemas: &[&DeclaredTool], program_format: ProgramFormat) -> String {
+fn render_bash_example(schemas: &[&DeclaredTool]) -> String {
     let Some(bash) = schemas.iter().find(|tool| tool.name == "bash") else {
         return String::new();
     };
@@ -603,90 +600,152 @@ fn render_bash_example(schemas: &[&DeclaredTool], program_format: ProgramFormat)
     } else {
         ""
     };
-    let program = match program_format {
-        ProgramFormat::FunctionBody => {
-            format!("return await tools.bash({{{description}command: 'pwd' }})")
-        }
-        ProgramFormat::Repl => {
-            format!("console.log(await tools.bash({{{description}command: 'pwd' }}))")
-        }
-    };
+    let program = format!("inspect(await tools.bash({{ {description}command: 'pwd' }}))");
     format!(
-        " When no separate `bash` schema is supplied, invoke a declared `bash` binding inside of `run_code`:\n\n`run_code({{ code: \"{program}\", description: \"Show current directory\" }})`"
+        " When no separate `bash` schema is supplied, invoke a declared `bash` binding inside `run_code`:\n\n`run_code({{ code: \"{program}\", description: \"Show current directory\" }})`"
     )
 }
 
-/// Renders the complete `tools:sdk` section text.
-///
-/// The fixed usage instructions plus one `declare const tools`
-/// interface covering every given tool, in lexicographic name order
-/// (byte-identical for an unchanged tool set; the dsh
-/// `renderToolsSdk`).
+/// Strips the canonical per-call escalation parameters from an inner tool's
+/// object schema when the runtime confines execution (dsh
+/// `omitSandboxParameters`).
+#[must_use]
+pub fn omit_sandbox_parameters(parameters: &Value) -> Value {
+    let Some(object) = parameters.as_object() else {
+        return parameters.clone();
+    };
+    if object.get("type").and_then(Value::as_str) != Some("object") {
+        return parameters.clone();
+    }
+    let Some(properties) = object.get("properties").and_then(Value::as_object) else {
+        return parameters.clone();
+    };
+    let pairs = [
+        (
+            "The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval.",
+            "Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access. Use the language of the user’s current request.",
+        ),
+        (
+            "The narrowest wider sandbox mode for a one-shot retry of the exact operation the sandbox just denied; the retry asks the user for approval.",
+            "Required with sandbox_permissions: one sentence for the user explaining why this exact file operation needs the wider access. Use the language of the user’s current request.",
+        ),
+        (
+            "Wider sandbox mode for this complete program execution; requires justification and approval.",
+            "Reason this complete program needs wider access, shown to the user for approval. Use the language of the user’s current request.",
+        ),
+    ];
+    let matches_pair = pairs.iter().any(|(permissions, justification)| {
+        let expected_permissions = serde_json::json!({
+            "type": "string",
+            "enum": ["workspace-write", "danger-full-access"],
+            "description": permissions,
+        });
+        let expected_justification = serde_json::json!({
+            "type": "string",
+            "description": justification,
+        });
+        properties.get("sandbox_permissions") == Some(&expected_permissions)
+            && properties.get("justification") == Some(&expected_justification)
+    });
+    if !matches_pair {
+        return parameters.clone();
+    }
+    let mut next = object.clone();
+    let mut next_properties = properties.clone();
+    next_properties.remove("sandbox_permissions");
+    next_properties.remove("justification");
+    next.insert("properties".to_owned(), Value::Object(next_properties));
+    if let Some(required) = object.get("required").and_then(Value::as_array) {
+        let kept: Vec<Value> = required
+            .iter()
+            .filter(|name| {
+                name.as_str() != Some("sandbox_permissions")
+                    && name.as_str() != Some("justification")
+            })
+            .cloned()
+            .collect();
+        if kept.is_empty() {
+            next.remove("required");
+        } else {
+            next.insert("required".to_owned(), Value::Array(kept));
+        }
+    }
+    Value::Object(next)
+}
+
+/// Renders the complete `tools:sdk` section text (the dsh `renderToolsSdk`).
 #[must_use]
 pub fn render_tools_sdk(schemas: &[DeclaredTool], program_format: ProgramFormat) -> String {
     let mut sorted: Vec<&DeclaredTool> = schemas.iter().collect();
     sorted.sort_by(|left, right| left.name.cmp(&right.name));
-    let mut args_members: Vec<String> = Vec::new();
-    let mut output_members: Vec<String> = Vec::new();
-    for tool in &sorted {
-        args_members.extend(doc_lines(&tool.description, 1));
-        args_members.push(format!(
-            "  {}: {};",
-            render_key(&tool.name),
-            json_schema_to_ts(&tool.parameters, 1)
-        ));
-        let output = tool.output.as_ref().map_or_else(
-            || "unknown".to_owned(),
-            |schema| json_schema_to_ts(schema, 1),
-        );
-        output_members.push(format!("  {}: {output};", render_key(&tool.name)));
-    }
-    let args_body = if args_members.is_empty() {
-        String::new()
-    } else {
-        format!("\n{}\n", args_members.join("\n"))
-    };
-    let output_body = if output_members.is_empty() {
-        String::new()
-    } else {
-        format!("\n{}\n", output_members.join("\n"))
-    };
-    let args_map = format!("interface ToolArgsMap {{{args_body}}}");
-    let output_map = format!("interface ToolOutputMap {{{output_body}}}");
-    let declaration = [
-        args_map,
-        output_map,
-        "type ToolName = keyof ToolOutputMap".to_owned(),
+    let preamble = [
+        "type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }".to_owned(),
+        "declare class Image { private constructor(); readonly attachmentId: string; readonly path: string; readonly width: number; readonly height: number; }".to_owned(),
+        "declare function inspect(...values: unknown[]): void;".to_owned(),
         [
             "declare class ToolCallError extends Error {",
             "  readonly name: \"ToolCallError\";",
-            "  readonly toolName: ToolName;",
-            "}",
-        ]
-        .join("\n"),
-        [
-            "declare const tools: {",
-            "  [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOutputMap[K]>;",
+            "  readonly toolName: string;",
             "}",
         ]
         .join("\n"),
     ]
     .join("\n\n");
-    let json_value = "type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }";
+    let tool_sections: Vec<String> = sorted
+        .iter()
+        .map(|schema| {
+            let binding = if is_identifier(&schema.name) {
+                format!("tools.{}", schema.name)
+            } else {
+                format!(
+                    "tools[{}]",
+                    serde_json::to_string(&schema.name).unwrap_or_default()
+                )
+            };
+            let params = json_schema_to_ts(&schema.parameters, 0);
+            let output = if schema.name == "read_image" {
+                "Image".to_owned()
+            } else {
+                let rendered = schema.output.as_ref().map_or_else(
+                    || "unknown".to_owned(),
+                    |output| json_schema_to_ts(output, 0),
+                );
+                if schema.name == "cua" {
+                    format!("Image | {rendered}")
+                } else {
+                    rendered
+                }
+            };
+            let signature = format!("```ts\n{binding}: (args: {params}) => Promise<{output}>\n```");
+            let heading = format!(
+                "Available `run_code` tool `{}`:",
+                collapse_prose(&schema.name).replace('`', "\\`")
+            );
+            let description = collapse_prose(&schema.description);
+            let description = if description.starts_with('#') || description.starts_with("```") {
+                format!("\\{description}")
+            } else {
+                description
+            };
+            if description.is_empty() {
+                format!("{heading}\n{signature}")
+            } else {
+                format!("{heading}\n\n{description}\n{signature}")
+            }
+        })
+        .collect();
     let instructions = render_sdk_instructions(program_format);
-    let program_instructions = render_sdk_program_instructions(program_format);
-    let example = render_bash_example(&sorted, program_format);
+    let program_instructions = render_sdk_program_instructions();
+    let example = render_bash_example(&sorted);
+    let mut blocks = vec![format!("```ts\n{preamble}\n```")];
+    blocks.extend(tool_sections);
     format!(
-        "{instructions}{example}\n\n{program_instructions}\n\n```ts\n{json_value}\n\n{declaration}\n```"
+        "{instructions}{example}\n\n{program_instructions}\n\n{}",
+        blocks.join("\n\n")
     )
 }
 
 /// The `tools:sdk` section body for one assembly.
-///
-/// Empty outside the ptc mode (an empty section drops from the
-/// rendered prompt), else the generated SDK over every listed tool
-/// except the `run_code` transport itself (the dsh `sdkSection` text
-/// predicate).
 #[must_use]
 pub fn render_sdk_section(
     ptc_mode: bool,
@@ -750,55 +809,41 @@ mod tests {
             ),
             tool("hostile", "bad", json!({"type": "funky"}), None),
         ];
-        let text = render_tools_sdk(&tools, ProgramFormat::FunctionBody);
+        let text = render_tools_sdk(&tools, ProgramFormat::ScopedRepl);
 
-        // Lexicographic name order across both interface maps.
-        let args_map = text
-            .split("interface ToolOutputMap")
-            .next()
-            .expect("the args map");
-        let my_tool_at = args_map.find("\"my-tool\":").expect("my-tool declared");
-        let hostile_at = args_map.find("hostile:").expect("hostile declared");
-        let zeta_at = args_map.find("zeta:").expect("zeta declared");
+        let hostile_at = text
+            .find("Available `run_code` tool `hostile`:")
+            .expect("hostile");
+        let my_at = text
+            .find("Available `run_code` tool `my-tool`:")
+            .expect("my-tool");
+        let zeta_at = text
+            .find("Available `run_code` tool `zeta`:")
+            .expect("zeta");
         assert!(
-            hostile_at < my_tool_at && my_tool_at < zeta_at,
-            "lexicographic order: {args_map}"
+            hostile_at < my_at && my_at < zeta_at,
+            "lexicographic order: {text}"
         );
 
-        // Non-identifier keys render quoted.
-        assert!(args_map.contains("\"my-tool\":"), "quoted key: {args_map}");
-
-        // JSDoc collapses prose and escapes the comment closer.
-        let doc_line = args_map
-            .lines()
-            .find(|line| line.contains("Multi line docs"))
-            .expect("the collapsed doc line");
-        assert!(doc_line.contains("*\\/ closers present */"), "{doc_line}");
-
-        // Constrained scalars, the optional marker, and the open-object
-        // Record overload.
-        assert!(args_map.contains("count: number;"), "{args_map}");
-        assert!(args_map.contains("mode?: \"a\" | \"b\";"), "{args_map}");
-        assert!(args_map.contains("fixed?: \"yes\";"), "{args_map}");
+        assert!(text.contains("tools[\"my-tool\"]: (args: {"), "{text}");
         assert!(
-            args_map.contains("} & Record<string, JsonValue>"),
-            "the open-object overload: {args_map}"
+            text.contains("Multi line docs */ closers present"),
+            "{text}"
+        );
+        assert!(text.contains("count: number;"), "{text}");
+        assert!(text.contains("mode?: \"a\" | \"b\";"), "{text}");
+        assert!(text.contains("fixed?: \"yes\";"), "{text}");
+        assert!(text.contains("} & Record<string, JsonValue>"), "{text}");
+        assert!(text.contains("Promise<(string | number)[]>"), "{text}");
+        assert!(
+            text.contains("tools.hostile: (args: unknown) => Promise<unknown>"),
+            "{text}"
         );
 
-        // A union member inside an array parenthesizes.
-        let output_map = text
-            .split("interface ToolOutputMap")
-            .nth(1)
-            .expect("output map");
-        assert!(output_map.contains("(string | number)[]"), "{output_map}");
-
-        // The hostile schema degrades to unknown.
-        assert!(args_map.contains("hostile: unknown;"), "{args_map}");
-
-        // The fixed prelude and declaration scaffolding ride along.
         assert!(text.contains("type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }"));
+        assert!(text.contains("declare class Image { private constructor();"));
+        assert!(text.contains("declare function inspect(...values: unknown[]): void;"));
         assert!(text.contains("declare class ToolCallError extends Error {"));
-        assert!(text.contains("declare const tools: {"));
     }
 
     #[test]
@@ -832,22 +877,18 @@ mod tests {
         // Inside the ptc mode every registered tool except run_code is
         // declared, and the bash example appears (its literal
         // arguments satisfy the default schema).
-        let text = render_sdk_section(true, &tools, ProgramFormat::FunctionBody);
-        assert!(text.contains("bash: {"), "{text}");
-        assert!(text.contains("read: {"), "{text}");
+        let text = render_sdk_section(true, &tools, ProgramFormat::ScopedRepl);
+        assert!(text.contains("tools.bash: (args:"), "{text}");
+        assert!(text.contains("tools.read: (args:"), "{text}");
         assert!(
-            !text.contains("run_code: {"),
+            !text.contains("tools.run_code:"),
             "the transport never declares itself: {text}"
         );
         assert!(
             text.contains("invoke a declared `bash` binding"),
             "the bash example renders: {text}"
         );
-        // The REPL flavor swaps the output instruction.
-        let repl = render_sdk_section(true, &tools, ProgramFormat::Repl);
-        assert!(
-            repl.contains("Only values emitted as program output enter the conversation."),
-            "{repl}"
-        );
+        assert!(text.contains("Program-only SDK bindings:"), "{text}");
+        assert!(text.contains("the program to execute"), "{text}");
     }
 }

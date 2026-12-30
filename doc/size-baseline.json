@@ -45,20 +45,15 @@
       "limit": 1500,
       "lines": 2040
     },
-    "crates/fr-ptc/src/bridge/tool.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1536
-    },
     "crates/fr-ptc/src/kernels.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2505
+      "lines": 2038
     },
     "crates/fr-ptc/src/runtime.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2208
+      "lines": 1735
     },
     "crates/fr-schema/src/dump.rs": {
       "kind": "rust-production",
@@ -212,13 +207,13 @@
     "crates/fr-tools/src/registry.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1964,
+      "lines": 1930,
       "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-tools/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2742,
+      "lines": 2700,
       "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-tui/src/backfill.rs": {
@@ -716,7 +711,6 @@
     "crates/fr-plugin-inventory/src/engine.rs": 1,
     "crates/fr-plugin-inventory/src/plugin_shell.rs": 1,
     "crates/fr-ptc/src/bindings.rs": 1,
-    "crates/fr-ptc/src/bridge/tool.rs": 1,
     "crates/fr-ptc/src/calls.rs": 1,
     "crates/fr-ptc/src/channel.rs": 1,
     "crates/fr-ptc/src/child.rs": 1,
@@ -725,13 +719,11 @@
     "crates/fr-ptc/src/diagnostics.rs": 1,
     "crates/fr-ptc/src/escalation.rs": 1,
     "crates/fr-ptc/src/json_text.rs": 1,
-    "crates/fr-ptc/src/kernels.rs": 1,
     "crates/fr-ptc/src/lane.rs": 1,
     "crates/fr-ptc/src/ledger.rs": 1,
     "crates/fr-ptc/src/local.rs": 1,
     "crates/fr-ptc/src/plugin_shell.rs": 1,
     "crates/fr-ptc/src/ptc_runtime.rs": 1,
-    "crates/fr-ptc/src/runtime.rs": 1,
     "crates/fr-ptc/src/wire.rs": 1,
     "crates/fr-remote-access/src/plugin_shell.rs": 1,
     "crates/fr-remote-access/src/policy.rs": 1,
@@ -1024,7 +1016,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 508,
+    "inline_test_modules": 505,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

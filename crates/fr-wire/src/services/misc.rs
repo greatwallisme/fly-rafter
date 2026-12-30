@@ -77,6 +77,9 @@ pub mod events {
     /// The payload carries `{"agent": <session id>}` (the guard
     /// consumers key their reset chains on it).
     pub const EVENT_USER_ADMITTED: &str = "agent/user-admitted";
+    /// Emit: a previously usable retained PTC environment was permanently
+    /// closed (the dsh `ptc-runtime/state-lost`; payload `{runtime, owner}`).
+    pub const EVENT_PTC_RUNTIME_STATE_LOST: &str = "ptc-runtime/state-lost";
     /// Emit: the command registry changed (the dsh payload-free
     /// `commands/change` notification; registration and removal).
     pub const EVENT_COMMANDS_CHANGE: &str = "commands/change";

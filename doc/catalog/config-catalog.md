@@ -321,18 +321,24 @@ Plugins: 62.
 
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `execution-mode` | string 或 null 或 表达式（!!js） | 否 | per-call | — | One fresh process per call, or one retained REPL process per state owner. |
+| `disable-node-api` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Restrict the program-visible API surface to ECMAScript built-ins, standard timers, console, inspect, Image, and host bindings. |
 | `timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 120000 | — | Default elapsed deadline, including nested tool and approval waits. |
 | `max-timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 600000 | — | Maximum numeric elapsed budget accepted by resolve. |
-| `max-output-bytes` | integer 或 null 或 表达式（!!js） | 否 | 67108864 | — | Combined serialized logs, completion and diagnostic byte cap. |
+| `max-output-bytes` | integer 或 null 或 表达式（!!js） | 否 | 67108864 | — | Combined serialized output and completion or diagnostic byte cap. |
 | `max-old-generation-size-mb` | integer 或 null 或 表达式（!!js） | 否 | 512 | — | V8 old-generation heap limit in MiB; native allocations excluded. |
 | `max-message-bytes` | integer 或 null 或 表达式（!!js） | 否 | 134217728 | — | Maximum control frame, outstanding argument and queued control-output bytes. |
 | `max-pending-calls` | integer 或 null 或 表达式（!!js） | 否 | 128 | — | Maximum simultaneous host binding calls accepted from a program. |
+| `stop-grace-ms` | integer 或 null 或 表达式（!!js） | 否 | 3000 | — | Time to wait for cooperative stop acknowledgment before terminating the process. |
 | `grace-ms` | integer 或 null 或 表达式（!!js） | 否 | 3000 | — | Managed process termination and output-drain grace in milliseconds. |
-| `launch` | object 或 null 或 表达式（!!js） | 否 | — | — | Worker invocation in the subprocess execution world; omission selects the local carrier (node-script with the node executable). |
-| `launch.kind` | string 或 表达式（!!js） | 是 | — | — | Start a Node executable with a JavaScript bootstrap, or a packaged executable embedding the private worker. |
-| `launch.executable` | string 或 表达式（!!js） | 是 | — | — | Executable name or path resolved by the subprocess provider. |
-| `launch.bootstrap-path` | string 或 null 或 表达式（!!js） | 否 | — | — | Absolute preinstalled bootstrap for node-script; omission maps the package bootstrap into the execution world. |
+| `launch` | null 或 object 或 表达式（!!js） | 否 | — | — | Worker invocation in the subprocess execution world; omission selects the local carrier (node-script with the node executable). |
+| `launch.kind` | string | 是 | — | node-script | Run an installed Node bootstrap. |
+| `launch.executable` | string | 是 | — | — | Node executable name or path. |
+| `launch.bootstrap-path` | string 或 null | 否 | — | — | Absolute preinstalled bootstrap path. |
+| `max-sub-calls-per-minute` | integer 或 null 或 表达式（!!js） | 否 | 1024 | — | Nested tool-call attempts per minute of resolved runtime timeout. |
+| `max-parallel-sub-calls` | integer 或 null 或 表达式（!!js） | 否 | 10 | — | Maximum overlapping concurrency-safe program sub-calls. |
+| `execution-mode` | string 或 null 或 表达式（!!js） | 否 | persistent-in-memory | — | Removed; only the former default persistent-in-memory is accepted as a no-op. |
+| `script-persistence` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Removed; only the former default false is accepted as a no-op. |
+| `repl-scoped` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Removed; only the former default true is accepted as a no-op. |
 
 ## `fr-remote-access`
 

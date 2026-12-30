@@ -1,9 +1,9 @@
 use super::{
-    MAX_SAFE_INTEGER, boolean_default_property, group_property, integer_property, number_property,
-    object, optional_any_array_property, optional_any_number_property, optional_boolean_property,
+    MAX_SAFE_INTEGER, boolean_default_property, integer_property, number_property, object,
+    optional_any_array_property, optional_any_number_property, optional_boolean_property,
     optional_enum_property, optional_integer_property, optional_string_array_property,
-    optional_string_property, optional_unbounded_number_property, required_enum_property,
-    required_integer_property, required_string_property, string_property,
+    optional_string_property, optional_unbounded_number_property, required_integer_property,
+    required_string_property, string_property,
 };
 use crate::schema::Properties;
 use crate::schema::Property;
@@ -425,16 +425,63 @@ pub(super) fn tui_row() -> Schema {
     ])
 }
 
+/// The PTC launch carrier union property (dsh `LaunchConfig`).
+fn ptc_launch_property() -> Property {
+    Property {
+            name: "launch".to_owned(),
+            required: false,
+            schema: Schema::Union {
+                alternatives: vec![
+                    object(vec![
+                        Property {
+                            name: "kind".to_owned(),
+                            required: true,
+                            schema: Schema::String {
+                                candidates: vec!["node-script".to_owned()],
+                                default: None,
+                                description: Some("Run an installed Node bootstrap.".to_owned()),
+                            },
+                        },
+                        required_string_property("executable", "Node executable name or path."),
+                        optional_string_property(
+                            "bootstrap-path",
+                            "Absolute preinstalled bootstrap path.",
+                        ),
+                    ]),
+                    object(vec![
+                        Property {
+                            name: "kind".to_owned(),
+                            required: true,
+                            schema: Schema::String {
+                                candidates: vec!["embedded".to_owned()],
+                                default: None,
+                                description: Some("Run the embedded PTC worker.".to_owned()),
+                            },
+                        },
+                        required_string_property("executable", "Embedded worker executable."),
+                        optional_string_property(
+                            "bootstrap-path",
+                            "Ignored for the embedded carrier.",
+                        ),
+                    ]),
+                ],
+                default: None,
+                description: Some(
+                    "Worker invocation in the subprocess execution world; omission selects the local carrier (node-script with the node executable).".to_owned(),
+                ),
+            },
+        }
+}
+
 /// The `fr-ptc` row: the PTC runtime deployment table (the dsh
 /// `NodeConfig` defaults at config.ts lines 31-44; the integer budgets
 /// are safe-integer numbers in the loader's own accounting).
 pub(super) fn ptc_row() -> Schema {
     object(vec![
-        string_property(
-            "execution-mode",
-            &["per-call", "persistent-in-memory"],
-            "per-call",
-            "One fresh process per call, or one retained REPL process per state owner.",
+        boolean_default_property(
+            "disable-node-api",
+            false,
+            "Restrict the program-visible API surface to ECMAScript built-ins, standard timers, console, inspect, Image, and host bindings.",
         ),
         integer_property(
             "timeout-ms",
@@ -455,7 +502,7 @@ pub(super) fn ptc_row() -> Schema {
             4,
             Some(MAX_SAFE_INTEGER),
             67_108_864,
-            "Combined serialized logs, completion and diagnostic byte cap.",
+            "Combined serialized output and completion or diagnostic byte cap.",
         ),
         integer_property(
             "max-old-generation-size-mb",
@@ -467,7 +514,7 @@ pub(super) fn ptc_row() -> Schema {
         integer_property(
             "max-message-bytes",
             1,
-            Some(4_294_967_295),
+            Some(MAX_SAFE_INTEGER),
             134_217_728,
             "Maximum control frame, outstanding argument and queued control-output bytes.",
         ),
@@ -479,30 +526,49 @@ pub(super) fn ptc_row() -> Schema {
             "Maximum simultaneous host binding calls accepted from a program.",
         ),
         integer_property(
+            "stop-grace-ms",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            3_000,
+            "Time to wait for cooperative stop acknowledgment before terminating the process.",
+        ),
+        integer_property(
             "grace-ms",
             1,
             Some(MAX_SAFE_INTEGER),
             3_000,
             "Managed process termination and output-drain grace in milliseconds.",
         ),
-        group_property(
-            "launch",
-            "Worker invocation in the subprocess execution world; omission selects the local carrier (node-script with the node executable).",
-            vec![
-                required_enum_property(
-                    "kind",
-                    &["node-script", "embedded"],
-                    "Start a Node executable with a JavaScript bootstrap, or a packaged executable embedding the private worker.",
-                ),
-                required_string_property(
-                    "executable",
-                    "Executable name or path resolved by the subprocess provider.",
-                ),
-                optional_string_property(
-                    "bootstrap-path",
-                    "Absolute preinstalled bootstrap for node-script; omission maps the package bootstrap into the execution world.",
-                ),
-            ],
+        ptc_launch_property(),
+        integer_property(
+            "max-sub-calls-per-minute",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            1_024,
+            "Nested tool-call attempts per minute of resolved runtime timeout.",
+        ),
+        integer_property(
+            "max-parallel-sub-calls",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            10,
+            "Maximum overlapping concurrency-safe program sub-calls.",
+        ),
+        string_property(
+            "execution-mode",
+            &["persistent-in-memory"],
+            "persistent-in-memory",
+            "Removed; only the former default persistent-in-memory is accepted as a no-op.",
+        ),
+        boolean_default_property(
+            "script-persistence",
+            false,
+            "Removed; only the former default false is accepted as a no-op.",
+        ),
+        boolean_default_property(
+            "repl-scoped",
+            true,
+            "Removed; only the former default true is accepted as a no-op.",
         ),
     ])
 }

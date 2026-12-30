@@ -690,6 +690,9 @@ pub mod tools {
     /// schema projection (`{agent?}` → `{names}`; the guidance section's
     /// visible-name interpolation).
     pub const METHOD_AVAILABLE_NAMES: u32 = 27;
+    /// Selects one calling agent's root registry (`{agent, kind, allow?,
+    /// replace?}`; dsh `tools.setRoot()`).
+    pub const METHOD_SET_ROOT: u32 = 28;
 
     /// The decision stages accepting endpoint registration (Q101′A); the
     /// serde kebab-case forms are the dsh event names verbatim.

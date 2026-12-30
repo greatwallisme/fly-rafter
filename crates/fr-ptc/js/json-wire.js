@@ -1,9 +1,6 @@
 // Fly Rafter PTC child runtime asset: lossless-JSON snapshots and the
 // flat pre-order token transport (dsh
-// `@deepseek-ai/dsh-ptc-runtime-node/src/json-wire.ts` 1:1 hand port,
-// behavior and validation rules verbatim; the iterative traversals add
-// no JavaScript call-stack depth, matching the dsh source-bootstrap
-// contract).
+// `@deepseek-ai/dsh-ptc-runtime-node/src/json-wire.ts` 1:1 hand port).
 
 {
   const intrinsicFunctionToString = Reflect.get(Function.prototype, 'toString')
@@ -28,16 +25,12 @@
   const intrinsicSetDelete = Reflect.get(Set.prototype, 'delete')
   const intrinsicSetHas = Reflect.get(Set.prototype, 'has')
 
-  // Build a data descriptor that cannot inherit model-defined accessor
-  // fields (dsh `dataDescriptor`, json-wire.ts lines 38-42).
   function dataDescriptor(value) {
     const descriptor = intrinsicObjectCreate(null)
     descriptor.value = value
     return descriptor
   }
 
-  // Define an ordinary enumerable data slot without a prototype-bearing
-  // descriptor (dsh `defineEnumerableDataProperty`, lines 44-51).
   function defineEnumerableDataProperty(target, key, value) {
     const descriptor = dataDescriptor(value)
     descriptor.enumerable = true
@@ -46,14 +39,10 @@
     intrinsicObjectDefineProperty(target, key, descriptor)
   }
 
-  // Append without consulting a model-mutated `Array.prototype` (dsh
-  // `append`, lines 53-56).
   function append(target, value) {
     defineEnumerableDataProperty(target, target.length, value)
   }
 
-  // Pop without consulting a model-mutated `Array.prototype` (dsh
-  // `takeLast`, lines 58-65).
   function takeLast(target) {
     if (target.length === 0) return undefined
     const index = target.length - 1
@@ -62,25 +51,18 @@
     return value
   }
 
-  // Whether one captured-intrinsic Set contains a value (dsh `setHas`,
-  // lines 67-70).
   function setHas(target, value) {
     return intrinsicReflectApply(intrinsicSetHas, target, [value])
   }
 
-  // Add to one captured-intrinsic Set (dsh `setAdd`, lines 72-75).
   function setAdd(target, value) {
     intrinsicReflectApply(intrinsicSetAdd, target, [value])
   }
 
-  // Delete from one captured-intrinsic Set (dsh `setDelete`, lines
-  // 77-80).
   function setDelete(target, value) {
     intrinsicReflectApply(intrinsicSetDelete, target, [value])
   }
 
-  // Whether a realm-owned intrinsic prototype is backed by its native
-  // constructor (dsh `hasIntrinsicConstructor`, lines 82-94).
   function hasIntrinsicConstructor(prototype, name) {
     const descriptor = intrinsicObjectGetOwnPropertyDescriptor(prototype, 'constructor')
     const constructor = descriptor?.value
@@ -94,16 +76,10 @@
     }
   }
 
-  // Whether a candidate is a foreign realm's intrinsic
-  // `Object.prototype` (dsh `isForeignIntrinsicObjectPrototype`, lines
-  // 96-99).
   function isForeignIntrinsicObjectPrototype(value) {
     return intrinsicObjectGetPrototypeOf(value) === null && hasIntrinsicConstructor(value, 'Object')
   }
 
-  // Whether an array uses one realm's intrinsic `Array.prototype`, not
-  // a subclass or forged prototype (dsh `hasPlainArrayPrototype`, lines
-  // 101-110).
   function hasPlainArrayPrototype(value) {
     const prototype = intrinsicObjectGetPrototypeOf(value)
     if (prototype === intrinsicArrayPrototype) return true
@@ -114,8 +90,6 @@
       && isForeignIntrinsicObjectPrototype(objectPrototype)
   }
 
-  // Whether an object is a plain or null-prototype record from any
-  // JavaScript realm (dsh `hasPlainObjectPrototype`, lines 112-118).
   function hasPlainObjectPrototype(value) {
     const prototype = intrinsicObjectGetPrototypeOf(value)
     return prototype === null
@@ -123,8 +97,6 @@
       || typeof prototype === 'object' && isForeignIntrinsicObjectPrototype(prototype)
   }
 
-  // Return every JSON-visible object key, or reject own data JSON
-  // would discard (dsh `enumerableStringKeys`, lines 120-128).
   function enumerableStringKeys(value) {
     const keys = intrinsicReflectOwnKeys(value)
     for (let index = 0; index < keys.length; index++) {
@@ -134,11 +106,7 @@
     return keys
   }
 
-  // Validate and detach one process-boundary value (dsh
-  // `snapshotPtcJsonValue`, lines 150-233): the iterative traversal
-  // adds no JavaScript call-stack depth limit. Returns the detached
-  // lossless-JSON snapshot, or `undefined` when invalid.
-  function snapshotPtcJsonValue(value) {
+  function snapshotPtcJsonValue(value, isImage) {
     const active = new IntrinsicSet()
     let root
     const assign = (destination, item) => {
@@ -150,7 +118,6 @@
         defineEnumerableDataProperty(destination.target, destination.key, item)
       }
     }
-
     const tasks = [{ kind: 'visit', value, destination: { kind: 'root' } }]
     for (let task = takeLast(tasks); task !== undefined; task = takeLast(tasks)) {
       if (task.kind === 'leave') {
@@ -174,7 +141,6 @@
         })
         continue
       }
-
       const candidate = task.value
       if (candidate === null) {
         assign(task.destination, null)
@@ -190,8 +156,11 @@
         continue
       }
       if (typeof candidate !== 'object') return undefined
+      if (isImage?.(candidate)) {
+        assign(task.destination, candidate)
+        continue
+      }
       if (setHas(active, candidate)) return undefined
-
       if (intrinsicArrayIsArray(candidate)) {
         if (!hasPlainArrayPrototype(candidate)) return undefined
         const length = candidate.length
@@ -205,7 +174,6 @@
         }
         continue
       }
-
       if (!hasPlainObjectPrototype(candidate)) return undefined
       const keys = enumerableStringKeys(candidate)
       if (keys === undefined) return undefined
@@ -222,13 +190,15 @@
     return root
   }
 
-  // Flatten one validated JSON value for the process control channel
-  // (dsh `encodePtcJsonWire`, lines 259-288): a pre-order token stream
-  // whose own nesting is bounded.
-  function encodePtcJsonWire(value) {
+  function encodePtcJsonWire(value, image) {
     const wire = []
     const pending = [value]
     for (let current = takeLast(pending); current !== undefined; current = takeLast(pending)) {
+      const imageToken = current !== null && typeof current === 'object' ? image?.(current) : undefined
+      if (imageToken !== undefined) {
+        append(wire, imageToken)
+        continue
+      }
       if (current === null || typeof current === 'boolean' || typeof current === 'number' || typeof current === 'string') {
         append(wire, current)
         continue
@@ -255,8 +225,6 @@
     return wire
   }
 
-  // Whether an array contains exactly its dense indexed slots and
-  // `length` (dsh `isDenseArray`, lines 294-301).
   function isDenseArray(value) {
     if (!hasPlainArrayPrototype(value) || intrinsicReflectOwnKeys(value).length !== value.length + 1) return false
     for (let index = 0; index < value.length; index++) {
@@ -265,8 +233,6 @@
     return true
   }
 
-  // Whether one exact string-key list contains a key, without
-  // consulting its prototype (dsh `keysContain`, lines 303-309).
   function keysContain(keys, expected) {
     for (let index = 0; index < keys.length; index++) {
       if (keys[index] === expected) return true
@@ -274,9 +240,7 @@
     return false
   }
 
-  // Return one exact container marker, or reject any extra/missing
-  // fields (dsh `containerToken`, lines 311-340).
-  function containerToken(value) {
+  function parseWireToken(value) {
     if (intrinsicArrayIsArray(value) || !hasPlainObjectPrototype(value)) return undefined
     const keys = enumerableStringKeys(value)
     if (keys === undefined) return undefined
@@ -294,30 +258,35 @@
       if (!intrinsicArrayIsArray(objectKeys) || !isDenseArray(objectKeys)) return undefined
       const unique = new IntrinsicSet()
       const normalizedKeys = []
-      const objectKeyValues = objectKeys
-      for (let index = 0; index < objectKeyValues.length; index++) {
-        const key = objectKeyValues[index]
+      for (let index = 0; index < objectKeys.length; index++) {
+        const key = objectKeys[index]
         if (typeof key !== 'string' || setHas(unique, key)) return undefined
         setAdd(unique, key)
         append(normalizedKeys, key)
       }
       return { kind: 'object', keys: normalizedKeys }
     }
+    if (token.kind === 'image') {
+      if (keys.length !== 6
+        || !keysContain(keys, 'kind') || !keysContain(keys, 'id') || !keysContain(keys, 'path')
+        || !keysContain(keys, 'attachmentId') || !keysContain(keys, 'width') || !keysContain(keys, 'height')) return undefined
+      if (typeof token.id !== 'string' || token.id.length === 0
+        || typeof token.attachmentId !== 'string' || token.attachmentId.length === 0
+        || typeof token.path !== 'string' || token.path.length === 0
+        || typeof token.width !== 'number' || !intrinsicNumberIsSafeInteger(token.width) || token.width <= 0
+        || typeof token.height !== 'number' || !intrinsicNumberIsSafeInteger(token.height) || token.height <= 0) return undefined
+      return { kind: 'image', id: token.id, attachmentId: token.attachmentId, path: token.path, width: token.width, height: token.height }
+    }
     return undefined
   }
 
-  // Rebuild one lossless JSON value from the flat process wire format
-  // (dsh `decodePtcJsonWire`, lines 349-419): malformed or incomplete
-  // traffic returns `undefined`; traversal is iterative and therefore
-  // independent of the transported value's application depth.
-  function decodePtcJsonWire(input) {
+  function decodePtcJsonWire(input, image) {
     try {
       if (!intrinsicArrayIsArray(input) || !isDenseArray(input) || input.length === 0) return undefined
       const wire = input
       const frames = []
       let root
       let rootAssigned = false
-
       const attach = (value) => {
         const parent = frames[frames.length - 1]
         if (!parent) {
@@ -337,7 +306,6 @@
         parent.index += 1
         return true
       }
-
       for (let tokenIndex = 0; tokenIndex < wire.length; tokenIndex++) {
         const token = wire[tokenIndex]
         let value
@@ -349,7 +317,7 @@
           value = token
         } else {
           if (typeof token !== 'object') return undefined
-          const marker = containerToken(token)
+          const marker = parseWireToken(token)
           if (!marker) return undefined
           const remainingTokens = wire.length - tokenIndex - 1
           if (marker.kind === 'array') {
@@ -357,11 +325,14 @@
             const target = []
             value = target
             if (marker.length > 0) frame = { kind: 'array', target, length: marker.length, index: 0 }
-          } else {
+          } else if (marker.kind === 'object') {
             if (marker.keys.length > remainingTokens) return undefined
             const target = {}
             value = target
             if (marker.keys.length > 0) frame = { kind: 'object', target, keys: marker.keys, index: 0 }
+          } else {
+            if (image === undefined) return undefined
+            value = image(marker)
           }
         }
         if (!attach(value)) return undefined

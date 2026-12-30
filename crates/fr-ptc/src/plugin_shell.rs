@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dougong_abi::{STATUS_FAILED, STATUS_OK, write_out};
+use dougong_abi::{STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
 
 use crate::bridge::tool::{self, Bridge, BridgeHost, DISPATCH_WAIT_SLICE_MS, ExecuteReply};
@@ -37,7 +37,7 @@ const DESCRIPTOR: &[u8] = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"ptc\",\"ptcRuntime\"],\"inject\":[",
     "\"tools\",\"system-prompt\",\"approval\",\"sandbox\",\"sandbox-policy\",",
-    "\"working-directory\",\"session-persistence\",\"agent\"],",
+    "\"working-directory\",\"session-persistence\",\"agent\",\"attachments\"],",
     "\"listen\":{\"session/event-sandbox\":1}}"
 )
 .as_bytes();
@@ -48,6 +48,9 @@ const PLUGIN_NAME: &[u8] = b"fr-ptc";
 
 /// The local listen-table id for one landed durable session event.
 const EVENT_SESSION_ID: u32 = 1;
+
+/// The state-lost reminder sentence (dsh `stateResetMessage`).
+const STATE_RESET_TEXT: &str = "This session has a fresh persistent PTC environment for `run_code`. Recreate variables and object handles before using them. Check files and completed external actions before repeating work.";
 
 /// The `tools` service wire selectors this shell installs and serves
 /// against (the fr-tools service local constants, mirrored).
@@ -100,6 +103,9 @@ const SANDBOX_POLICY_METHOD_RESOLVE: u32 = 2;
 
 /// The `working-directory` service ensure selector.
 const WORKING_DIRECTORY_METHOD_ENSURE: u32 = 3;
+
+/// The `attachments` service image-host-path selector.
+const ATTACHMENTS_METHOD_IMAGE_HOST_PATH: u32 = 4;
 
 /// The `agent` service liveness probe.
 const AGENT_METHOD_LIVE: u32 = 12;
@@ -188,6 +194,8 @@ pub struct ShellState {
     outbound: Outbound,
     /// The generic PTC runtime service face the workflow engine consumes.
     ptc_runtime: Arc<PtcRuntimeService>,
+    /// Sessions whose retained PTC environment was lost and need a reminder.
+    state_lost_pending: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl ShellState {
@@ -244,18 +252,39 @@ impl ShellState {
                 let args = frame.get("args").cloned().unwrap_or(Value::Null);
                 serde_json::to_vec(&tool::present_call(&args)).map_err(|error| error.to_string())
             }
+            6 => {
+                let frame: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("ptc project-content: {error}"))?;
+                serde_json::to_vec(&self.bridge.project_content(&frame))
+                    .map_err(|error| error.to_string())
+            }
+            7 => {
+                let request: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("ptc state-lost reminder: {error}"))?;
+                let agent = request
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                serde_json::to_vec(&json!({
+                    "message": self.take_state_lost_message(agent),
+                }))
+                .map_err(|error| error.to_string())
+            }
             4 | 5 => {
-                let agent = serde_json::from_slice::<Value>(payload)
-                    .ok()
-                    .and_then(|context| {
-                        context
-                            .get("sessionId")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    });
-                let ptc = self.ptc_mode(agent.as_deref());
+                let context = serde_json::from_slice::<Value>(payload).ok();
+                let agent = context
+                    .as_ref()
+                    .and_then(|context| context.get("sessionId").and_then(Value::as_str))
+                    .map(str::to_owned);
+                let tool_step = context.as_ref().and_then(|context| {
+                    context
+                        .get("toolStep")
+                        .or_else(|| context.get("tool_step"))
+                        .and_then(Value::as_u64)
+                });
+                let ptc = self.ptc_mode(agent.as_deref(), tool_step);
                 let text = if method == 4 {
-                    self.sdk_text(ptc, agent.as_deref())
+                    self.sdk_text(ptc, agent.as_deref(), tool_step)
                 } else if ptc {
                     PTC_ONLY_INSTRUCTION.to_owned()
                 } else {
@@ -270,10 +299,13 @@ impl ShellState {
     /// Whether the tools wire currently presents the collapsed ptc
     /// schema (the executor's predicate: `wire_schemas` answers
     /// exactly the reserved transport).
-    fn ptc_mode(&self, agent: Option<&str>) -> bool {
+    fn ptc_mode(&self, agent: Option<&str>, tool_step: Option<u64>) -> bool {
         let mut body = json!({});
         if let Some(agent) = agent {
             body["agent"] = json!(agent);
+        }
+        if let Some(tool_step) = tool_step {
+            body["toolStep"] = json!(tool_step);
         }
         let schemas = self
             .outbound
@@ -294,13 +326,16 @@ impl ShellState {
     /// The `tools:sdk` section body: empty outside the ptc mode, else
     /// the generated declarations over every listed tool except the
     /// reserved transport.
-    fn sdk_text(&self, ptc: bool, agent: Option<&str>) -> String {
+    fn sdk_text(&self, ptc: bool, agent: Option<&str>, tool_step: Option<u64>) -> String {
         if !ptc {
             return String::new();
         }
         let mut body = json!({});
         if let Some(agent) = agent {
             body["agent"] = json!(agent);
+        }
+        if let Some(tool_step) = tool_step {
+            body["toolStep"] = json!(tool_step);
         }
         let schemas = self
             .outbound
@@ -324,7 +359,9 @@ impl ShellState {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_owned(),
-                    parameters: schema.get("parameters").cloned().unwrap_or(Value::Null),
+                    parameters: crate::declarations::omit_sandbox_parameters(
+                        &schema.get("parameters").cloned().unwrap_or(Value::Null),
+                    ),
                     output: schema
                         .get("output")
                         .and_then(|output| output.get("schema"))
@@ -332,14 +369,7 @@ impl ShellState {
                 })
             })
             .collect();
-        let format = match self.config.execution_mode {
-            crate::config::ExecutionMode::PerCall => {
-                crate::declarations::ProgramFormat::FunctionBody
-            }
-            crate::config::ExecutionMode::PersistentInMemory => {
-                crate::declarations::ProgramFormat::Repl
-            }
-        };
+        let format = crate::declarations::ProgramFormat::ScopedRepl;
         crate::declarations::render_sdk_section(ptc, &declared, format)
     }
 
@@ -390,6 +420,27 @@ impl ShellState {
         self.ptc_runtime.cancel_session(&envelope.session_id, &mode);
     }
 
+    /// Consumes one session's state-lost reminder, when the retained PTC
+    /// environment was lost since the last accepted pre-step.
+    fn take_state_lost_message(&self, session_id: &str) -> Option<Value> {
+        let pending = self
+            .state_lost_pending
+            .lock()
+            .is_ok_and(|mut pending| pending.remove(session_id));
+        if !pending {
+            return None;
+        }
+        Some(json!({
+            "role": "user",
+            "id": uuid::Uuid::new_v4().to_string(),
+            "content": [{
+                "type": "text",
+                "text": format!("<system-reminder>\n{STATE_RESET_TEXT}\n</system-reminder>"),
+            }],
+            "source": { "kind": "ptc-mode" },
+        }))
+    }
+
     /// The activation-time installation sequence: the event vocabulary
     /// declaration, the reserved transport, the two prompt sections,
     /// and the consumer grants.
@@ -426,6 +477,11 @@ impl ShellState {
                 .grant(consumer, "ptc")
                 .map_err(|error| format!("fr-ptc install: grant ptc to {consumer}: {error}"))?;
         }
+        // The agent-preset pre-step bridge reads the state-lost reminder;
+        // it activates before fr-ptc (it does not inject agent-loop), so
+        // the grant target is committed. Best-effort keeps fr-ptc usable
+        // in profiles without the preset registry.
+        let _ignored = self.outbound.grant("agentPresets", "ptc");
         Ok(())
     }
 }
@@ -482,13 +538,22 @@ impl BridgeHost for OutboundHost {
         )
     }
 
-    fn execution_mode(&self, name: &str, arguments: &Value) -> Mode {
+    fn execution_mode(
+        &self,
+        agent: Option<&str>,
+        name: &str,
+        arguments: &Value,
+        tool_step: Option<u64>,
+    ) -> Mode {
+        let mut body = json!({ "name": name, "arguments": arguments, "nested": true });
+        if let Some(agent) = agent {
+            body["agent"] = json!(agent);
+        }
+        if let Some(tool_step) = tool_step {
+            body["tool_step"] = json!(tool_step);
+        }
         self.outbound
-            .require_json(
-                "tools",
-                tools_wire::METHOD_EXECUTION_MODE,
-                &json!({ "name": name, "arguments": arguments, "nested": true }),
-            )
+            .require_json("tools", tools_wire::METHOD_EXECUTION_MODE, &body)
             .ok()
             .and_then(|reply| reply.get("kind").and_then(Value::as_str).map(str::to_owned))
             .map_or(Mode::Exclusive, |kind| {
@@ -617,10 +682,17 @@ impl BridgeHost for OutboundHost {
             .map(|reply| reply.get("live").and_then(Value::as_bool).unwrap_or(false))
     }
 
-    fn list_tools(&self, agent: Option<&str>) -> Result<Vec<Value>, String> {
+    fn list_tools(
+        &self,
+        agent: Option<&str>,
+        tool_step: Option<u64>,
+    ) -> Result<Vec<Value>, String> {
         let mut body = json!({});
         if let Some(agent) = agent {
             body["agent"] = json!(agent);
+        }
+        if let Some(tool_step) = tool_step {
+            body["toolStep"] = json!(tool_step);
         }
         self.outbound
             .require_json("tools", tools_wire::METHOD_LIST_ALL, &body)
@@ -631,6 +703,19 @@ impl BridgeHost for OutboundHost {
                     .cloned()
                     .unwrap_or_default()
             })
+    }
+
+    fn image_path(&self, reference: &Value) -> Result<String, String> {
+        let reply = self.outbound.require_json(
+            "attachments",
+            ATTACHMENTS_METHOD_IMAGE_HOST_PATH,
+            &json!({ "ref": reference }),
+        )?;
+        reply
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "image-host-path reply carried no path".to_owned())
     }
 }
 
@@ -858,6 +943,8 @@ pub(crate) unsafe extern "C" fn setup(
         Arc::clone(&watch),
     ));
     let calls = Arc::new(PtcCalls::new());
+    let max_parallel = usize::try_from(crate::runtime::config_u64(config.max_parallel_sub_calls))
+        .unwrap_or(DEFAULT_MAX_PARALLEL_SUB_CALLS);
     let bridge = Arc::new(Bridge::new(
         config.clone(),
         Arc::clone(&seams),
@@ -866,7 +953,7 @@ pub(crate) unsafe extern "C" fn setup(
         Arc::new(OutboundHost {
             outbound: Outbound::new(vtable),
         }),
-        DEFAULT_MAX_PARALLEL_SUB_CALLS,
+        max_parallel,
     ));
     let ptc_runtime = Arc::new(PtcRuntimeService::new(
         config.clone(),
@@ -874,6 +961,20 @@ pub(crate) unsafe extern "C" fn setup(
         Arc::clone(&in_memory),
         outbound,
     ));
+    let state_lost_pending = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let pending_for_callback = Arc::clone(&state_lost_pending);
+    let outbound_for_callback = outbound;
+    in_memory.set_state_lost(Arc::new(move |owner: &str| {
+        if let Ok(mut pending) = pending_for_callback.lock() {
+            pending.insert(owner.to_owned());
+        }
+        let payload = serde_json::to_vec(&json!({
+            "runtime": "fr-ptc",
+            "owner": owner,
+        }))
+        .unwrap_or_default();
+        outbound_for_callback.emit("ptc-runtime/state-lost", &payload);
+    }));
     let state = Box::new(ShellState {
         config,
         mode_watch: std::sync::Mutex::new(ModeWatch::new()),
@@ -882,6 +983,7 @@ pub(crate) unsafe extern "C" fn setup(
         bridge,
         outbound,
         ptc_runtime,
+        state_lost_pending,
     });
     if state.install().is_err() {
         return std::ptr::null_mut();
@@ -956,24 +1058,30 @@ pub(crate) unsafe extern "C" fn on_event(
     cap: usize,
     out_len: *mut usize,
 ) -> i32 {
-    if !handle.is_null() && event == EVENT_SESSION_ID {
-        // SAFETY: the host serializes foreign entries on the handle
-        // and keeps the payload readable for `payload_len`.
-        let state = unsafe { &*handle.cast::<ShellState>() };
-        let body = if payload.is_null() {
-            &[]
-        } else {
-            // SAFETY: same payload contract as `call`.
-            unsafe { fr_host_link::read_host_slice(payload, payload_len) }
-        };
-        state.on_session_event(body);
+    if handle.is_null() {
+        return STATUS_FAILED;
     }
-    // SAFETY: the host buffer contract provides `cap` writable bytes
-    // at `out` and a writable `out_len` slot.
-    if unsafe { write_out(b"{}", out, cap, out_len) } {
-        STATUS_OK
+    // SAFETY: the host serializes foreign entries on the handle
+    // and keeps the payload readable for `payload_len`.
+    let state = unsafe { &*handle.cast::<ShellState>() };
+    let body = if payload.is_null() {
+        &[]
     } else {
-        dougong_abi::STATUS_CAPACITY
+        // SAFETY: same payload contract as `call`.
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
+    };
+    match event {
+        EVENT_SESSION_ID => {
+            state.on_session_event(body);
+            // SAFETY: the host buffer contract provides `cap` writable bytes
+            // at `out` and a writable `out_len` slot.
+            if unsafe { write_out(b"{}", out, cap, out_len) } {
+                STATUS_OK
+            } else {
+                STATUS_CAPACITY
+            }
+        }
+        _ => STATUS_FAILED,
     }
 }
 
@@ -1000,7 +1108,7 @@ pub(crate) unsafe extern "C" fn on_next(
     if unsafe { write_out(detail, out, cap, out_len) } {
         STATUS_FAILED
     } else {
-        dougong_abi::STATUS_CAPACITY
+        STATUS_CAPACITY
     }
 }
 
@@ -1101,6 +1209,7 @@ mod tests {
             "working-directory",
             "session-persistence",
             "agent",
+            "attachments",
         ] {
             assert!(
                 descriptor.contains(&format!("\"{dep}\"")),

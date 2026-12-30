@@ -20,12 +20,14 @@ use crate::config::{LaunchConfig, LaunchKind};
 /// The shared assets in concatenation order (dependency order: every
 /// file's runtime calls resolve through `Ptc` lookups that preceding
 /// files have already populated).
-const SHARED_ASSETS: [&str; 6] = [
+const SHARED_ASSETS: [&str; 8] = [
     include_str!("../js/environment.js"),
     include_str!("../js/output-json.js"),
     include_str!("../js/json-wire.js"),
+    include_str!("../js/scoped-repl.js"),
     include_str!("../js/channel.js"),
     include_str!("../js/bootstrap.js"),
+    include_str!("../js/scoped-main.js"),
     include_str!("../js/control.js"),
 ];
 
@@ -116,6 +118,7 @@ pub fn bootstrap_args(
         LaunchKind::NodeScript => Ok(launch.bootstrap_path.as_ref().map_or_else(
             || {
                 vec![
+                    "--experimental-vm-modules".to_owned(),
                     "--input-type=module".to_owned(),
                     "--eval".to_owned(),
                     if persistent {
@@ -240,11 +243,12 @@ mod tests {
             bootstrap_path: None,
         };
         let args = bootstrap_args(&source, 2_048, false).expect("source carrier");
-        assert_eq!(args[0], "--input-type=module");
-        assert_eq!(args[1], "--eval");
-        assert!(args[2].contains("Ptc.runNodeMain"));
-        assert!(args[2].contains("2048"));
+        assert_eq!(args[0], "--experimental-vm-modules");
+        assert_eq!(args[1], "--input-type=module");
+        assert_eq!(args[2], "--eval");
+        assert!(args[3].contains("Ptc.runNodeMain"));
+        assert!(args[3].contains("2048"));
         let persistent = bootstrap_args(&source, 2_048, true).expect("persistent source");
-        assert!(persistent[2].contains("Ptc.runPersistentMain"));
+        assert!(persistent[3].contains("Ptc.runPersistentMain"));
     }
 }

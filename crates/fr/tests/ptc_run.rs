@@ -255,6 +255,7 @@ fn write_patch(home: &TempHome, danger_full_access: bool, persistent: bool) -> P
     let mut text = String::from("- id: tools\n  config:\n    mode: ptc\n");
     if danger_full_access {
         text.push_str("- id: sandbox\n  config:\n    mode: danger-full-access\n");
+        text.push_str("- id: approval-policy\n  config:\n    policy: never\n");
     }
     if persistent {
         text.push_str("- id: ptc\n  config:\n    execution-mode: persistent-in-memory\n");
@@ -266,6 +267,12 @@ fn write_patch(home: &TempHome, danger_full_access: bool, persistent: bool) -> P
 
 /// Boots one run over the scripted exchange sequence.
 fn run_ptc(home: &TempHome, base_url: &str, patch: &Path, prompt: &str) -> std::process::Output {
+    let patch_text = std::fs::read_to_string(patch).unwrap_or_default();
+    let permission_mode = if patch_text.contains("mode: danger-full-access") {
+        "danger-full-access"
+    } else {
+        "workspace-write"
+    };
     Command::new(env!("CARGO_BIN_EXE_fr"))
         .arg("--patch")
         .arg(patch)
@@ -276,6 +283,7 @@ fn run_ptc(home: &TempHome, base_url: &str, patch: &Path, prompt: &str) -> std::
         .env("FR_HOME", home.path())
         .env("DEEPSEEK_API_KEY", "test-key")
         .env("DEEPSEEK_BASE_URL", base_url)
+        .env("FR_PERMISSION_MODE", permission_mode)
         .output()
         .expect("the fr binary runs")
 }
@@ -333,7 +341,7 @@ fn count_type(log: &str, type_name: &str) -> usize {
 fn run_code_happy_path() {
     require_artifacts();
     let _gate = common::e2e_gate(&E2E_GATE);
-    let code = "await tools.bash({description: 'first echo', command: 'echo one'}); await tools.bash({description: 'second echo', command: 'echo two'}); return 'done both'";
+    let code = "await tools.bash({description: 'first echo', command: 'echo one'}); await tools.bash({description: 'second echo', command: 'echo two'}); inspect('done both')";
     let body = Box::leak(run_code_call_body(code, "Echo twice").into_boxed_str());
     let final_body = Box::leak(final_text_body("run complete").into_boxed_str());
     let mock = MockMessages::spawn_scripted(vec![body, final_body]);
@@ -371,7 +379,7 @@ fn run_code_happy_path() {
 fn non_erasable_syntax_fails_closed() {
     require_artifacts();
     let _gate = common::e2e_gate(&E2E_GATE);
-    let code = "enum Shade { Dark }; return Shade.Dark;";
+    let code = "enum Shade { Dark }; inspect(Shade.Dark)";
     let body = Box::leak(run_code_call_body(code, "Try an enum").into_boxed_str());
     let final_body = Box::leak(final_text_body("recovered").into_boxed_str());
     let mock = MockMessages::spawn_scripted(vec![body, final_body]);
@@ -402,7 +410,7 @@ fn non_erasable_syntax_fails_closed() {
 fn lossy_arguments_reject_call() {
     require_artifacts();
     let _gate = common::e2e_gate(&E2E_GATE);
-    let code = "try { await tools.bash({description: -0, command: 'echo x'}); } catch (error) { console.log('caught ' + error.message); } return 'survived'";
+    let code = "try { await tools.bash({description: -0, command: 'echo x'}); } catch (error) { inspect('caught ' + error.message); } inspect('survived')";
     let body = Box::leak(run_code_call_body(code, "Probe the lossy arm").into_boxed_str());
     let final_body = Box::leak(final_text_body("ok").into_boxed_str());
     let mock = MockMessages::spawn_scripted(vec![body, final_body]);
@@ -433,7 +441,7 @@ fn lossy_arguments_reject_call() {
 fn subdispatch_reruns_pipeline() {
     require_artifacts();
     let _gate = common::e2e_gate(&E2E_GATE);
-    let code = "await tools.bash({description: 'asked echo', command: 'echo asked'}); return 'after the ask'";
+    let code = "await tools.bash({description: 'asked echo', command: 'echo asked'}); inspect('after the ask')";
     let body = Box::leak(run_code_call_body(code, "Call bash under ask").into_boxed_str());
     let final_body = Box::leak(final_text_body("pipeline observed").into_boxed_str());
     let mock = MockMessages::spawn_scripted(vec![body, final_body]);
@@ -470,20 +478,18 @@ fn subdispatch_reruns_pipeline() {
 fn persistent_state_survives() {
     require_artifacts();
     let _gate = common::e2e_gate(&E2E_GATE);
-    // The retained REPL evaluates a program as a script, so the result is
-    // the final expression (dsh persistent.ts strips the raw program with no
-    // async wrapper: a top-level `return` is refused at strip time there and
-    // as `Illegal return statement` in the REPL here).
+    // Scoped-REPL programs copy top-level declarations between calls for
+    // one Agent; the second program reads the variable the first set.
     let set_body = Box::leak(
         run_code_call_body(
-            "retained_value = 41; console.log('set'); 'one'",
+            "let retained_value = 41; inspect('set')",
             "Set the variable",
         )
         .into_boxed_str(),
     );
     let read_body = Box::leak(
         run_code_call_body(
-            "typeof retained_value === 'number' ? 'persistent-retained-' + (retained_value + 1) : 'lost'",
+            "inspect(typeof retained_value === 'number' ? 'persistent-retained-' + (retained_value + 1) : 'lost')",
             "Read the variable",
         )
         .into_boxed_str(),
@@ -514,7 +520,7 @@ fn persistent_state_survives() {
 fn stdout_streams_before_exit() {
     require_artifacts();
     let _gate = common::e2e_gate(&E2E_GATE);
-    let code = "for (let index = 0; index < 3; index++) console.log('stream-line-' + index); return 'streamed'";
+    let code = "for (let index = 0; index < 3; index++) inspect('stream-line-' + index); inspect('streamed')";
     let body = Box::leak(run_code_call_body(code, "Stream three lines").into_boxed_str());
     let final_body = Box::leak(final_text_body("seen").into_boxed_str());
     let mock = MockMessages::spawn_scripted(vec![body, final_body]);
@@ -540,11 +546,11 @@ fn stdout_streams_before_exit() {
 fn wrapped_body_runs_strict() {
     require_artifacts();
     let _gate = common::e2e_gate(&E2E_GATE);
-    // Arm one: top-level await and return evaluate.
+    // Arm one: top-level await evaluates and explicit inspect emits.
     let await_code =
-        "await new Promise((resolve) => setTimeout(resolve, 10)); return 'awaited and returned'";
+        "await new Promise((resolve) => setTimeout(resolve, 10)); inspect('awaited and returned')";
     let await_body =
-        Box::leak(run_code_call_body(await_code, "Await then return").into_boxed_str());
+        Box::leak(run_code_call_body(await_code, "Await then inspect").into_boxed_str());
     let await_final = Box::leak(final_text_body("arm one done").into_boxed_str());
     let mock = MockMessages::spawn_scripted(vec![await_body, await_final]);
     let home = TempHome::new("wrapped-await");
@@ -563,7 +569,7 @@ fn wrapped_body_runs_strict() {
     );
 
     // Arm two: the strict-mode violation fails as an exception.
-    let strict_code = "with (Math) { return round(1); }";
+    let strict_code = "with (Math) { inspect(round(1)); }";
     let strict_body =
         Box::leak(run_code_call_body(strict_code, "Use a with statement").into_boxed_str());
     let strict_final = Box::leak(final_text_body("arm two done").into_boxed_str());
@@ -581,5 +587,42 @@ fn wrapped_body_runs_strict() {
     assert!(
         log.contains("code run failed (exception)"),
         "the strict violation classifies exception: {log}"
+    );
+}
+
+/// The scenario: `inspect(...values)` is explicit output and the program's
+/// completion value is discarded, so only inspected values reach the log.
+#[test]
+fn inspect_is_explicit_and_completion_is_discarded() {
+    require_artifacts();
+    let _gate = common::e2e_gate(&E2E_GATE);
+    let code = "inspect('visible-output', { a: 1 }); 'hidden-completion-value'";
+    let body = Box::leak(run_code_call_body(code, "Inspect explicit output").into_boxed_str());
+    let final_body = Box::leak(final_text_body("inspect done").into_boxed_str());
+    let mock = MockMessages::spawn_scripted(vec![body, final_body]);
+    let home = TempHome::new("inspect");
+    let patch = write_patch(&home, true, false);
+    let output = run_ptc(&home, &mock.base_url(), &patch, "inspect please");
+    dump_stderr(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the run exits zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = session_log(&home);
+    let result = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|event| event["type"] == "tool/result")
+        .expect("the tool/result event lands");
+    let content = result["data"]["message"]["content"].to_string();
+    assert!(
+        content.contains("visible-output { a: 1 }"),
+        "inspect output reaches the result: {content}"
+    );
+    assert!(
+        !content.contains("hidden-completion-value"),
+        "the completion value is not displayed: {content}"
     );
 }
