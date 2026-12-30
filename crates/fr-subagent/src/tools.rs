@@ -176,13 +176,16 @@ fn model_line(provider: &str, model: &Value) -> String {
 }
 
 /// The advisory LLM route discovery behind `list_subagent_models`
-/// (dsh `list-models.ts`): providers, one provider's advertised models,
-/// or one exact model's reasoning efforts over the live catalog.
+/// (dsh `list-models.ts`): authorized providers, one provider's
+/// authorized models, or one exact model's reasoning efforts.
+///
+/// `policy` is the Host allowlist (`None` when the setting is disabled,
+/// which permits only the current parent route).
 ///
 /// # Errors
 ///
-/// The argument-shape refusals and the unknown-provider refusal (the
-/// verbatim dsh texts).
+/// `INVALID_ARGS`, `MODEL_ROUTE_NOT_ALLOWED`, `LLM_PROVIDER_NOT_FOUND`,
+/// `MODEL_UNAVAILABLE` (the verbatim dsh texts).
 #[expect(
     clippy::too_many_lines,
     reason = "the three catalog answer arms share one argument parse"
@@ -190,27 +193,65 @@ fn model_line(provider: &str, model: &Value) -> String {
 pub fn list_subagent_models(
     require: &dyn Fn(&str, u32, &Value) -> Result<Value, String>,
     arguments: &Value,
-) -> Result<String, String> {
+    policy: Option<&[crate::model_selection::AllowedRoute]>,
+    parent_selection: Option<&crate::manager::ChildRoute>,
+) -> Result<String, crate::domain::SubagentError> {
+    use crate::domain::SubagentError;
+    use crate::model_selection::AllowedRoute;
+    let selection_enabled = policy.is_some();
+    let routes: Vec<AllowedRoute> = match policy {
+        Some(routes) => routes.to_vec(),
+        None => match parent_selection {
+            Some(selection)
+                if selection.provider.as_deref().is_some_and(|p| !p.is_empty())
+                    && selection.model.as_deref().is_some_and(|m| !m.is_empty()) =>
+            {
+                vec![AllowedRoute {
+                    provider: selection.provider.clone().unwrap_or_default(),
+                    model: selection.model.clone().unwrap_or_default(),
+                }]
+            }
+            _ => {
+                return Err(SubagentError::new(
+                    "MODEL_UNAVAILABLE",
+                    "cannot discover child LLM routes without a parent provider and model",
+                ));
+            }
+        },
+    };
     let provider = arguments.get("provider").and_then(Value::as_str);
     let model = arguments.get("model").and_then(Value::as_str);
     if model.is_some() && provider.is_none() {
-        return Err("`model` requires `provider`".to_owned());
+        return Err(SubagentError::new(
+            "INVALID_ARGS",
+            "`model` requires `provider`",
+        ));
     }
-    let reply = require(
-        fr_wire::services::llm::SERVICE_NAME,
-        fr_wire::services::llm::METHOD_LIST_PROVIDERS,
-        &json!({}),
-    )?;
+    let require_json = |method: u32, body: &Value| -> Result<Value, SubagentError> {
+        require(fr_wire::services::llm::SERVICE_NAME, method, body)
+            .map_err(|detail| SubagentError::new("MODEL_UNAVAILABLE", detail))
+    };
+    let reply = require_json(fr_wire::services::llm::METHOD_LIST_PROVIDERS, &json!({}))?;
     let providers = reply
         .get("providers")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let allowed_providers = |id: &str| routes.iter().any(|route| route.provider == id);
     let Some(provider) = provider else {
-        if providers.is_empty() {
+        let listed: Vec<&Value> = providers
+            .iter()
+            .filter(|candidate| {
+                candidate
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(allowed_providers)
+            })
+            .collect();
+        if listed.is_empty() {
             return Ok("(no LLM providers)".to_owned());
         }
-        return Ok(providers
+        return Ok(listed
             .iter()
             .map(|candidate| {
                 let id = candidate
@@ -227,7 +268,18 @@ pub fn list_subagent_models(
             .join("\n"));
     };
     if provider.is_empty() {
-        return Err("`provider` must be non-empty".to_owned());
+        return Err(SubagentError::new(
+            "INVALID_ARGS",
+            "`provider` must be non-empty",
+        ));
+    }
+    if !allowed_providers(provider) {
+        return Err(SubagentError::new(
+            "MODEL_ROUTE_NOT_ALLOWED",
+            format!(
+                "LLM provider \"{provider}\" is not allowed by the current subagent model selection setting"
+            ),
+        ));
     }
     if !providers
         .iter()
@@ -236,41 +288,77 @@ pub fn list_subagent_models(
         let available: Vec<&str> = providers
             .iter()
             .filter_map(|candidate| candidate.get("id").and_then(Value::as_str))
+            .filter(|id| allowed_providers(id))
             .collect();
         let available = if available.is_empty() {
             "(none)".to_owned()
         } else {
             available.join(", ")
         };
-        return Err(format!(
-            "LLM provider \"{provider}\" is not registered; available providers: {available}"
+        return Err(SubagentError::new(
+            "LLM_PROVIDER_NOT_FOUND",
+            format!(
+                "LLM provider \"{provider}\" is not registered; available providers: {available}"
+            ),
         ));
     }
+    let allowed_models: Vec<&str> = routes
+        .iter()
+        .filter(|route| route.provider == provider)
+        .map(|route| route.model.as_str())
+        .collect();
     let Some(model) = model else {
-        let reply = require(
-            fr_wire::services::llm::SERVICE_NAME,
-            fr_wire::services::llm::METHOD_LIST_MODELS,
-            &json!({ "provider": provider }),
-        )?;
-        let models = reply
-            .get("models")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if models.is_empty() {
-            return Ok(format!("(no advertised models for {provider})"));
+        if selection_enabled {
+            let reply = require_json(
+                fr_wire::services::llm::METHOD_LIST_MODELS,
+                &json!({ "provider": provider }),
+            )?;
+            let models: Vec<Value> = reply
+                .get("models")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|candidate| {
+                    candidate
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| allowed_models.contains(&id))
+                })
+                .collect();
+            if models.is_empty() {
+                return Ok(format!("(no advertised models for {provider})"));
+            }
+            return Ok(models
+                .iter()
+                .map(|candidate| model_line(provider, candidate))
+                .collect::<Vec<_>>()
+                .join("\n"));
         }
-        return Ok(models
-            .iter()
-            .map(|candidate| model_line(provider, candidate))
-            .collect::<Vec<_>>()
-            .join("\n"));
+        let Some(first) = allowed_models.first() else {
+            return Ok(format!("(no advertised models for {provider})"));
+        };
+        let info = require_json(
+            fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO,
+            &json!({ "provider": provider, "model": first }),
+        )?;
+        return Ok(model_line(provider, &info));
     };
     if model.is_empty() {
-        return Err("`model` must be non-empty".to_owned());
+        return Err(SubagentError::new(
+            "INVALID_ARGS",
+            "`model` must be non-empty",
+        ));
     }
-    let info = require(
-        fr_wire::services::llm::SERVICE_NAME,
+    if !allowed_models.contains(&model) {
+        return Err(SubagentError::new(
+            "MODEL_ROUTE_NOT_ALLOWED",
+            format!(
+                "child LLM route \"{provider}/{model}\" is not allowed by the current subagent model selection setting"
+            ),
+        ));
+    }
+    let info = require_json(
         fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO,
         &json!({ "provider": provider, "model": model }),
     )?;
@@ -435,6 +523,7 @@ pub fn assert_provider_configuration(
     tool_depth: ConfiguredDepth,
     host_max_depth: u64,
     wants_model_selection: bool,
+    wants_agent_options: bool,
 ) -> Result<(), String> {
     if tool_depth.resolve(host_max_depth).is_some() && !capabilities.depth_limit {
         return Err(format!(
@@ -446,6 +535,11 @@ pub fn assert_provider_configuration(
     if wants_model_selection && !capabilities.agent_options {
         return Err(format!(
             "tool-subagent: provider \"{provider_name}\" does not support child model selection"
+        ));
+    }
+    if wants_agent_options && !capabilities.agent_options {
+        return Err(format!(
+            "tool-subagent: provider \"{provider_name}\" does not support child agentOptions"
         ));
     }
     Ok(())
@@ -757,6 +851,11 @@ mod tests {
 
     #[test]
     fn list_subagent_models_answers_the_live_catalog() {
+        let parent = crate::manager::ChildRoute {
+            provider: Some("alpha".to_owned()),
+            model: Some("a-1".to_owned()),
+            ..crate::manager::ChildRoute::default()
+        };
         let reply = |service: &str, method: u32, payload: &Value| -> Result<Value, String> {
             if service != fr_wire::services::llm::SERVICE_NAME {
                 return Err(format!("unexpected service {service}"));
@@ -788,28 +887,43 @@ mod tests {
             }
         };
         assert_eq!(
-            super::list_subagent_models(&reply, &json!({})).expect("the provider listing"),
-            "alpha — Alpha\nbeta — Beta"
+            super::list_subagent_models(&reply, &json!({}), None, Some(&parent))
+                .expect("the provider listing"),
+            "alpha — Alpha"
         );
         assert_eq!(
-            super::list_subagent_models(&reply, &json!({ "provider": "alpha" }))
-                .expect("the model listing"),
-            "alpha/a-1 — A One: fast"
+            super::list_subagent_models(
+                &reply,
+                &json!({ "provider": "alpha" }),
+                None,
+                Some(&parent)
+            )
+            .expect("the model listing"),
+            "alpha/a-1 — A One"
         );
         assert_eq!(
-            super::list_subagent_models(&reply, &json!({ "provider": "alpha", "model": "a-1" }))
-                .expect("the exact model"),
+            super::list_subagent_models(
+                &reply,
+                &json!({ "provider": "alpha", "model": "a-1" }),
+                None,
+                Some(&parent)
+            )
+            .expect("the exact model"),
             "alpha/a-1 — A One\nReasoning efforts:\nlow — Low\nhigh (default) — High: deep"
         );
-        let error = super::list_subagent_models(&reply, &json!({ "model": "a-1" }))
-            .expect_err("model without provider");
-        assert_eq!(error, "`model` requires `provider`");
-        let error = super::list_subagent_models(&reply, &json!({ "provider": "gamma" }))
-            .expect_err("unknown provider");
-        assert_eq!(
-            error,
-            "LLM provider \"gamma\" is not registered; available providers: alpha, beta"
-        );
+        let error =
+            super::list_subagent_models(&reply, &json!({ "model": "a-1" }), None, Some(&parent))
+                .expect_err("model without provider");
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert_eq!(error.message, "`model` requires `provider`");
+        let error = super::list_subagent_models(
+            &reply,
+            &json!({ "provider": "gamma" }),
+            None,
+            Some(&parent),
+        )
+        .expect_err("unknown provider");
+        assert_eq!(error.code, "MODEL_ROUTE_NOT_ALLOWED");
     }
 
     #[test]
@@ -824,6 +938,7 @@ mod tests {
             crate::manager::ConfiguredDepth::HostDefault,
             1,
             false,
+            false,
         )
         .expect_err("the host default cap is numeric");
         assert!(error.contains("cannot enforce maxDepth"), "{error}");
@@ -833,6 +948,7 @@ mod tests {
             no_depth,
             crate::manager::ConfiguredDepth::ProviderManaged,
             1,
+            false,
             false,
         )
         .expect("the provider-managed depth passes");
@@ -845,6 +961,7 @@ mod tests {
             depth,
             crate::manager::ConfiguredDepth::Numeric(2),
             1,
+            false,
             false,
         )
         .expect("a depth-capable provider passes the numeric cap");

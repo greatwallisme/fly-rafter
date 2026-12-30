@@ -5,6 +5,8 @@
 use serde_json::Value;
 
 use super::ConfiguredDepth;
+use super::Manager;
+use crate::manager::ChildRoute;
 
 /// The parsed row config (the fr-subagent rail vocabulary): the
 /// provider the `subagent` tool starts runs on. The single fr row
@@ -28,6 +30,8 @@ pub(super) struct RowConfig {
     /// The preset-id allowlist exposed as `agent_preset`
     /// (`allowed-agent-presets`).
     pub(super) allowed_agent_presets: Option<Vec<String>>,
+    /// The child `agentOptions` defaults (`agent-options`).
+    pub(super) agent_options: ChildRoute,
     /// The model-facing delegation tool name (`tool-name`).
     pub(super) tool_name: String,
     /// Maximum live children sharing continuable parent links
@@ -111,6 +115,8 @@ impl RowConfig {
             value.get("allowed-agent-presets"),
             agent_preset.as_deref(),
         )?;
+        let agent_options =
+            crate::model_selection::parse_agent_options(value.get("agent-options"))?;
         let tool_name = match value.get("tool-name") {
             None | Some(serde_json::Value::Null) => "subagent".to_owned(),
             Some(serde_json::Value::String(name)) if !name.is_empty() => name.clone(),
@@ -135,6 +141,7 @@ impl RowConfig {
             interrupt,
             agent_preset,
             allowed_agent_presets,
+            agent_options,
             tool_name,
             max_active,
         })
@@ -189,4 +196,32 @@ fn parse_allowed_agent_presets(
             "fr-subagent config: allowed-agent-presets must be an array of preset ids".to_owned(),
         ),
     }
+}
+
+/// The mount-time provider configuration checks (dsh
+/// `assertSubagentProviderConfiguration` + `SubagentPresetSelection`).
+pub(super) fn mount_configuration_error(manager: &Manager, row: &RowConfig) -> Option<String> {
+    let agent_options_configured =
+        crate::model_selection::has_configured_llm_selection(&row.agent_options);
+    if (row.model_selection || agent_options_configured)
+        && !manager.provider_agent_options_supported(&row.provider)
+    {
+        return Some(format!(
+            "tool-subagent: provider \"{}\" does not support child {}",
+            row.provider,
+            if row.model_selection {
+                "model selection"
+            } else {
+                "agentOptions"
+            }
+        ));
+    }
+    let presets_configured = row.agent_preset.is_some() || row.allowed_agent_presets.is_some();
+    if presets_configured && !manager.provider_agent_preset_supported(&row.provider) {
+        return Some(format!(
+            "tool-subagent: provider \"{}\" does not support independent agent preset selection",
+            row.provider
+        ));
+    }
+    None
 }

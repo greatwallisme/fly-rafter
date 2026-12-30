@@ -41,6 +41,11 @@ pub const METHOD_PROVIDER_EXISTS: u32 = shared::METHOD_PROVIDER_EXISTS;
 pub const METHOD_ACTIVATION_RESULT: u32 = shared::METHOD_ACTIVATION_RESULT;
 /// Dispose one activation exactly (`{childId}`).
 pub const METHOD_ACTIVATION_DISPOSE: u32 = shared::METHOD_ACTIVATION_DISPOSE;
+/// Select a local child's next model (the dsh `selectModel`).
+pub const METHOD_SELECT_MODEL: u32 = shared::METHOD_SELECT_MODEL;
+/// Select a local child's model as a trusted user operation (the dsh
+/// Remote `selectModelByUser`).
+pub const METHOD_SELECT_MODEL_BY_USER: u32 = shared::METHOD_SELECT_MODEL_BY_USER;
 /// The `subagent` tool body.
 pub const METHOD_SUBAGENT_TOOL_EXECUTE: u32 = shared::METHOD_SUBAGENT_TOOL_EXECUTE;
 /// The `subagent` tool render.

@@ -177,6 +177,11 @@
     # Web-only `/export` row: dsh mounts `session-log-export` in the
     # web-app bundle only, so the tui bundle leaves the switch off and no
     # `/export` exists there (W6-b; PRD 19.2 structural difference).
+    - id: subagent-model-selection-settings
+      name: fr-subagent
+      config:
+        enabled: false
+        allowed-models: []
     - id: commands
       name: fr-commands
       config:

@@ -32,6 +32,10 @@ impl Manager {
             ));
         };
         let (child_id, child_depth, route) = self.resolve_start_admission(&provider, request)?;
+        crate::model_selection::require_initial_model(&route)?;
+        if crate::model_selection::has_configured_llm_selection(&request.route) {
+            self.validate_model_selection(&route)?;
+        }
         // The sibling name is claimed synchronously before any startup work
         // (dsh `SiblingNameReservations.reserve`) and returned to the pool
         // when startup fails.
@@ -208,7 +212,8 @@ impl Manager {
         let route = super::resolve_child_route(
             &self.parent_route(&request.parent_id)?,
             &request.route,
-            provider.agent_route_defaults().is_none(),
+            true,
+            request.clear_inherited_effort,
         );
         Ok((child_id, child_depth, route))
     }

@@ -477,6 +477,13 @@ pub mod subagents {
     /// `{childId}` → `{}` — dispose one activation exactly (the dsh
     /// `activation.dispose()`), cancelling and releasing its residency.
     pub const METHOD_ACTIVATION_DISPOSE: u32 = 24;
+    /// Select a local child's next model (`{childSessionId, provider, model,
+    /// reasoningEffort?, authority}` → `{selected}`; the dsh `selectModel`).
+    pub const METHOD_SELECT_MODEL: u32 = 28;
+    /// Select a local child's model as a trusted user operation
+    /// (`{childSessionId, provider, model, reasoningEffort?}` → `{selected}`;
+    /// the dsh Remote `selectModelByUser`, catalog-checked).
+    pub const METHOD_SELECT_MODEL_BY_USER: u32 = 29;
 }
 
 /// The external subagent provider face (the M3 ACP bridge's own

@@ -176,6 +176,11 @@
         model-selection: true
         model-discovery: true
         interrupt: false
+    - id: subagent-model-selection-settings
+      name: fr-subagent
+      config:
+        enabled: false
+        allowed-models: []
     - id: commands
       name: fr-commands
     - id: workflow-studio

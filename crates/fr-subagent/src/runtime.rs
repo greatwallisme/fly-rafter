@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::control;
 use crate::domain::SubagentError;
 use crate::manager::{ConfiguredDepth, DeliveryMode, InterruptAuthority, Manager, StartRequest};
+use crate::model_selection::ModelSelectionSettings;
 use crate::{catalog, depth, descriptor};
 
 /// The service state: the manager plus the tool-depth configuration.
@@ -19,19 +20,31 @@ pub struct Runtime {
     pub manager: Manager,
     /// The delegation tool's configured depth policy.
     tool_depth: ConfiguredDepth,
+    /// The model-selection capability (the delegation tool's route fields).
+    model_selection: bool,
     /// The model-discovery capability (the `list_subagent_models`
     /// mount decision).
     model_discovery: bool,
+    /// The Host model-selection setting (the composed settings row).
+    settings: ModelSelectionSettings,
 }
 
 impl Runtime {
     /// One runtime over a built manager.
     #[must_use]
-    pub const fn new(manager: Manager, tool_depth: ConfiguredDepth, model_discovery: bool) -> Self {
+    pub const fn new(
+        manager: Manager,
+        tool_depth: ConfiguredDepth,
+        model_selection: bool,
+        model_discovery: bool,
+        settings: ModelSelectionSettings,
+    ) -> Self {
         Self {
             manager,
             tool_depth,
+            model_selection,
             model_discovery,
+            settings,
         }
     }
 
@@ -42,10 +55,23 @@ impl Runtime {
         self.tool_depth.resolve(self.manager.config().max_depth)
     }
 
+    /// Whether the delegation tool exposes route fields (dsh
+    /// `modelSelection`).
+    #[must_use]
+    pub const fn model_selection_enabled(&self) -> bool {
+        self.model_selection
+    }
+
     /// Whether the discovery tool mounts (dsh `modelDiscovery`).
     #[must_use]
     pub const fn model_discovery_enabled(&self) -> bool {
         self.model_discovery
+    }
+
+    /// The Host model-selection setting.
+    #[must_use]
+    pub const fn settings(&self) -> &ModelSelectionSettings {
+        &self.settings
     }
 
     /// Serves `startActivation` (`METHOD_START`).
@@ -79,6 +105,10 @@ impl Runtime {
                 max_tokens: body.get("routeMaxTokens").and_then(Value::as_u64),
             },
             output_schema: body.get("outputSchema").cloned(),
+            clear_inherited_effort: body
+                .get("clearInheritedEffort")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             // The cap arrives as raw JSON. Decode it through the dsh
             // `assertSubagentMaxDepth` check so a fractional or
             // out-of-range value refuses instead of degrading to a
@@ -151,6 +181,63 @@ impl Runtime {
         let child_id = string_field(request, "childId")?;
         self.manager.dispose_activation(child_id)?;
         Ok(json!({}))
+    }
+
+    /// Serves `selectModel` (`METHOD_SELECT_MODEL`): a trusted user or
+    /// live-ancestor model choice for one continuable child.
+    ///
+    /// # Errors
+    ///
+    /// The authorization, validation, or persistence refusal.
+    pub fn select_model(&self, request: &Value) -> Result<Value, SubagentError> {
+        let child_id = string_field(request, "childSessionId")?.to_owned();
+        let selection = request
+            .get("selection")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let authority = request.get("authority").cloned().unwrap_or(Value::Null);
+        let authority = match authority.get("kind").and_then(Value::as_str) {
+            Some("user") | None => InterruptAuthority::User,
+            _ => InterruptAuthority::Ancestor {
+                agent: string_field(&authority, "agent")?.to_owned(),
+            },
+        };
+        let selected = self
+            .manager
+            .select_model(&child_id, &selection, &authority)?;
+        Ok(json!({ "selected": selected }))
+    }
+
+    /// Serves the Remote `selectModelByUser` face (`METHOD_SELECT_MODEL_BY_USER`):
+    /// a trusted user choice restricted to the provider's listed catalog.
+    ///
+    /// # Errors
+    ///
+    /// `MODEL_UNAVAILABLE` when the model is unlisted, or the selection
+    /// refusal.
+    pub fn select_model_by_user(&self, request: &Value) -> Result<Value, SubagentError> {
+        let child_id = string_field(request, "childSessionId")?.to_owned();
+        let provider = string_field(request, "provider")?.to_owned();
+        let model = string_field(request, "model")?.to_owned();
+        let effort = optional_string(request, "reasoningEffort");
+        let models = self.manager.list_models(&provider)?;
+        if !models
+            .iter()
+            .any(|candidate| candidate.get("id").and_then(Value::as_str) == Some(model.as_str()))
+        {
+            return Err(SubagentError::new(
+                "MODEL_UNAVAILABLE",
+                format!("provider \"{provider}\" does not list model \"{model}\""),
+            ));
+        }
+        let mut selection = json!({ "provider": provider, "model": model });
+        if let Some(effort) = effort {
+            selection["reasoningEffort"] = json!(effort);
+        }
+        let selected =
+            self.manager
+                .select_model(&child_id, &selection, &InterruptAuthority::User)?;
+        Ok(json!({ "selected": selected }))
     }
 
     /// Serves `interrupt` (`METHOD_INTERRUPT`).

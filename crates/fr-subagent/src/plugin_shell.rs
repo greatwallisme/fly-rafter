@@ -11,7 +11,6 @@
 //!
 //! This module is the crate's only `dougong-abi` consumer.
 
-use std::io::Write;
 use std::sync::Arc;
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
@@ -27,11 +26,12 @@ use crate::runtime::Runtime;
 use crate::wire;
 
 mod config;
+mod events;
 mod external;
 pub(crate) mod providers;
 mod tools_face;
-use config::RowConfig;
-use providers::register_builtin_providers;
+use config::{RowConfig, mount_configuration_error};
+use providers::{register_builtin_providers, report_diagnostic, require_json};
 use tools_face::{tool_error, tool_render};
 
 /// The descriptor the loader consumes.
@@ -77,36 +77,6 @@ const fn provider_for(method: u32, default_provider: &str) -> &str {
 /// (`provider-managed`) omits the key so the provider owns enforcement.
 /// Without this the cap reached only the depth-context text and every
 /// delegation ran past `resolveChildDepth`'s hard stop.
-fn delegation_start_body(
-    provider: &str,
-    caller: &str,
-    args: &Value,
-    prompt: &str,
-    description: &str,
-    max_depth: Option<u64>,
-    agent_preset: Option<&str>,
-) -> Value {
-    let mut request = json!({
-        "parentId": caller,
-        "prompt": [{ "type": "text", "text": prompt }],
-    });
-    if let Some(max_depth) = max_depth {
-        request["maxDepth"] = json!(max_depth);
-    }
-    if let Some(preset) = agent_preset {
-        request["agentPreset"] = json!(preset);
-    }
-    let mut body = json!({
-        "provider": provider,
-        "label": description,
-        "request": request,
-    });
-    if let Some(name) = args.get("name").and_then(Value::as_str) {
-        body["name"] = json!(name);
-    }
-    body
-}
-
 /// The shell state: the runtime service face over the continuation
 /// manager plus the copied outbound seam for the lifecycle emits.
 pub struct ShellState {
@@ -132,6 +102,10 @@ pub struct ShellState {
     /// The preset-id allowlist exposed as `agent_preset`
     /// (`allowed-agent-presets`).
     allowed_agent_presets: Option<Vec<String>>,
+    /// Whether the delegation tool exposes route fields (`model-selection`).
+    model_selection: bool,
+    /// The configured child `agentOptions` defaults (`agent-options`).
+    agent_options: crate::manager::ChildRoute,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -217,6 +191,14 @@ impl ShellState {
                 .runtime
                 .activation_dispose(request)
                 .map_err(|error| error_text(&error)),
+            wire::METHOD_SELECT_MODEL => self
+                .runtime
+                .select_model(request)
+                .map_err(|error| error_text(&error)),
+            wire::METHOD_SELECT_MODEL_BY_USER => self
+                .runtime
+                .select_model_by_user(request)
+                .map_err(|error| error_text(&error)),
             wire::METHOD_SUBAGENT_TOOL_EXECUTE
             | wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE
             | wire::METHOD_SEND_MESSAGE_TOOL_EXECUTE
@@ -243,22 +225,33 @@ impl ShellState {
             }
             wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE => {
                 if !self.model_discovery {
-                    return Ok(json!({
-                        "error": "list_subagent_models requires the model-selection setting",
-                    }));
+                    return Ok(tool_error(&crate::domain::SubagentError::new(
+                        "MODEL_SELECTION_DISABLED",
+                        "list_subagent_models requires the model-discovery setting",
+                    )));
                 }
-                let arguments = request
+                let call = request
                     .get("call")
-                    .and_then(|call| call.get("arguments"))
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
+                    .ok_or_else(|| "subagent tool execute frame requires call".to_owned())?;
+                let caller = call
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "subagent tool requires a calling agent".to_owned())?;
+                let arguments = call.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let routes = match self.runtime.settings().allowed_routes() {
+                    Ok(routes) => routes,
+                    Err(error) => return Ok(tool_error(&error)),
+                };
+                let parent = self.runtime.manager.model_selection_of(caller);
                 let outbound = self.outbound;
                 match crate::tools::list_subagent_models(
                     &|service, method, body| require_json(outbound, service, method, body),
                     &arguments,
+                    routes.as_deref(),
+                    parent.as_ref(),
                 ) {
                     Ok(text) => Ok(json!({ "value": text })),
-                    Err(error) => Ok(json!({ "error": error })),
+                    Err(error) => Ok(tool_error(&error)),
                 }
             }
             wire::METHOD_SUBAGENT_TOOL_RENDER
@@ -439,77 +432,6 @@ impl ShellState {
         }
         Ok(json!({ "value": { "recorded": true } }))
     }
-
-    /// The settlement watcher's event entries (the listen map's two
-    /// ids): a status flip to idle settles a resident child; an error
-    /// boundary marks the failure the result fold reads.
-    pub fn on_status(&self, payload: &[u8]) {
-        let Ok(payload) = serde_json::from_slice::<Value>(payload) else {
-            return;
-        };
-        let Some(session_id) = payload
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        if payload.get("status").and_then(Value::as_str) == Some("idle") {
-            self.runtime.manager.settle_child(&session_id);
-        }
-    }
-
-    /// The error-boundary entry: marks the live failure (dsh
-    /// `observeLocalFailure`).
-    pub fn on_error(&self, payload: &[u8]) {
-        let Ok(payload) = serde_json::from_slice::<Value>(payload) else {
-            return;
-        };
-        let Some(session_id) = payload
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        self.runtime.manager.observe_error(&session_id);
-    }
-
-    /// The authoritative-result entry: observes the scoped
-    /// structured-output runtime's staged capture (dsh
-    /// `attachStructuredRuntime`'s `tools/result` listener arm; the
-    /// payload is the fr-tools mirror `{call, result}`).
-    pub fn on_tools_result(&self, payload: &[u8]) {
-        let Ok(payload) = serde_json::from_slice::<Value>(payload) else {
-            return;
-        };
-        let Some(call) = payload.get("call") else {
-            return;
-        };
-        let (Some(agent_id), Some(tool_name), Some(execution)) = (
-            call.get("agent").and_then(Value::as_str),
-            call.get("name").and_then(Value::as_str),
-            call.get("token").and_then(Value::as_u64),
-        ) else {
-            return;
-        };
-        let parent_execution = call
-            .get("parent")
-            .and_then(Value::as_u64)
-            .map(|token| token.to_string());
-        let is_error = payload
-            .get("result")
-            .and_then(|result| result.get("kind"))
-            .and_then(Value::as_str)
-            == Some("failure");
-        self.runtime.manager.observe_tool_result(
-            agent_id,
-            tool_name,
-            &execution.to_string(),
-            parent_execution.as_deref(),
-            is_error,
-        );
-    }
 }
 
 /// The coded refusal's message text (the dynamic-channel carrier).
@@ -578,14 +500,11 @@ pub(crate) unsafe extern "C" fn setup(
         return std::ptr::null_mut();
     }
     let (inherits_parent_context, continuable) = manager.provider_description_facts(&row.provider);
-    let presets_configured = row.agent_preset.is_some() || row.allowed_agent_presets.is_some();
-    if presets_configured && !manager.provider_agent_preset_supported(&row.provider) {
-        report_diagnostic(&format!(
-            "tool-subagent: provider \"{}\" does not support independent agent preset selection",
-            row.provider
-        ));
+    if let Some(error) = mount_configuration_error(&manager, &row) {
+        report_diagnostic(&error);
         return std::ptr::null_mut();
     }
+    let settings = crate::model_selection::ModelSelectionSettings::load();
     let model_discovery = row.model_discovery;
     let delegation_spec = crate::tools::DelegationSpec {
         name: &row.tool_name,
@@ -611,7 +530,13 @@ pub(crate) unsafe extern "C" fn setup(
         report_diagnostic("manager Arc held during setup");
         return std::ptr::null_mut();
     };
-    let runtime = Runtime::new(manager, row.tool_depth, model_discovery);
+    let runtime = Runtime::new(
+        manager,
+        row.tool_depth,
+        row.model_selection,
+        model_discovery,
+        settings,
+    );
     Box::into_raw(Box::new(ShellState {
         runtime,
         default_provider: row.provider,
@@ -623,33 +548,10 @@ pub(crate) unsafe extern "C" fn setup(
         delegation_tool_names,
         agent_preset: row.agent_preset,
         allowed_agent_presets: row.allowed_agent_presets,
+        model_selection: row.model_selection,
+        agent_options: row.agent_options,
     }))
     .cast::<std::ffi::c_void>()
-}
-
-/// One provider-face round trip: encode the body, require the service,
-/// and decode the JSON reply (the external provider registration's
-/// start/stop carrier).
-fn require_json(
-    outbound: Outbound,
-    service: &str,
-    method: u32,
-    body: &Value,
-) -> Result<Value, String> {
-    let bytes = serde_json::to_vec(body)
-        .map_err(|error| format!("provider payload encode failed: {error}"))?;
-    let reply = outbound
-        .require(service, method, &bytes)
-        .map_err(|(status, detail)| {
-            format!("require {service}.{method} failed with host status {status}: {detail}")
-        })?;
-    serde_json::from_slice(&reply).map_err(|error| format!("provider reply decode failed: {error}"))
-}
-
-/// The plugin's diagnostic sink (one stderr line: activation failures
-/// and refused reads the model must not silently mis-read).
-fn report_diagnostic(message: &str) {
-    let _ = writeln!(std::io::stderr(), "fr: subagent: {message}");
 }
 
 pub(crate) unsafe extern "C" fn call(
@@ -900,14 +802,34 @@ mod tests {
         // owns enforcement. The cap previously reached only the
         // depth-context text, so a `max-depth: 0` row still delegated.
         let args = serde_json::json!({ "prompt": "p", "description": "d" });
-        let body =
-            super::delegation_start_body("spawn", "parent-1", &args, "p", "d", Some(2), None);
+        let body = super::tools_face::delegation_start_body(&super::tools_face::DelegationStart {
+            provider: "spawn",
+            caller: "parent-1",
+            args: &args,
+            prompt: "p",
+            description: "d",
+            max_depth: Some(2),
+            agent_preset: None,
+            route: &crate::manager::ChildRoute::default(),
+            clear_inherited_effort: false,
+        });
         assert_eq!(body["provider"], "spawn");
         assert_eq!(body["label"], "d");
         assert_eq!(body["request"]["parentId"], "parent-1");
         assert_eq!(body["request"]["maxDepth"], 2);
 
-        let managed = super::delegation_start_body("acp", "parent-1", &args, "p", "d", None, None);
+        let managed =
+            super::tools_face::delegation_start_body(&super::tools_face::DelegationStart {
+                provider: "acp",
+                caller: "parent-1",
+                args: &args,
+                prompt: "p",
+                description: "d",
+                max_depth: None,
+                agent_preset: None,
+                route: &crate::manager::ChildRoute::default(),
+                clear_inherited_effort: false,
+            });
         assert!(
             managed["request"].get("maxDepth").is_none(),
             "provider-managed omits the cap: {managed}"
@@ -917,15 +839,17 @@ mod tests {
         let with_name = serde_json::json!({
             "prompt": "p", "description": "d", "name": "reviewer", "cwd": "/work",
         });
-        let body = super::delegation_start_body(
-            "spawn",
-            "p-1",
-            &with_name,
-            "p",
-            "d",
-            Some(1),
-            Some("reviewer"),
-        );
+        let body = super::tools_face::delegation_start_body(&super::tools_face::DelegationStart {
+            provider: "spawn",
+            caller: "p-1",
+            args: &with_name,
+            prompt: "p",
+            description: "d",
+            max_depth: Some(1),
+            agent_preset: Some("reviewer"),
+            route: &crate::manager::ChildRoute::default(),
+            clear_inherited_effort: false,
+        });
         assert_eq!(body["name"], "reviewer");
         assert!(body["request"].get("cwd").is_none(), "{body}");
     }
@@ -1014,8 +938,13 @@ mod tests {
     /// runtime faces the listing arm reads).
     fn shell_over_manager(manager: crate::manager::Manager) -> super::ShellState {
         let outbound = super::Outbound::new(fake_host_answering(b"{}", dougong_abi::STATUS_OK));
-        let runtime =
-            super::Runtime::new(manager, crate::manager::ConfiguredDepth::HostDefault, false);
+        let runtime = super::Runtime::new(
+            manager,
+            crate::manager::ConfiguredDepth::HostDefault,
+            false,
+            false,
+            crate::model_selection::ModelSelectionSettings::default(),
+        );
         super::ShellState {
             runtime,
             default_provider: "spawn".to_owned(),
@@ -1027,6 +956,8 @@ mod tests {
             delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
             agent_preset: None,
             allowed_agent_presets: None,
+            model_selection: false,
+            agent_options: crate::manager::ChildRoute::default(),
         }
     }
 
@@ -1165,7 +1096,13 @@ mod tests {
                 max_active: 8,
             },
         );
-        let runtime = crate::runtime::Runtime::new(manager, tool_depth, false);
+        let runtime = crate::runtime::Runtime::new(
+            manager,
+            tool_depth,
+            false,
+            false,
+            crate::model_selection::ModelSelectionSettings::default(),
+        );
         super::ShellState {
             runtime,
             default_provider: "spawn".to_owned(),
@@ -1177,6 +1114,8 @@ mod tests {
             delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
             agent_preset: None,
             allowed_agent_presets: None,
+            model_selection: false,
+            agent_options: crate::manager::ChildRoute::default(),
         }
     }
 
@@ -1499,8 +1438,13 @@ mod view_tests {
     fn structured_shell(schema: Value) -> (super::ShellState, String) {
         let (manager, child) = crate::manager_tests::structured_manager_fixture(schema);
         let outbound = super::Outbound::new(fake_host_answering(b"{}", dougong_abi::STATUS_OK));
-        let runtime =
-            super::Runtime::new(manager, crate::manager::ConfiguredDepth::HostDefault, false);
+        let runtime = super::Runtime::new(
+            manager,
+            crate::manager::ConfiguredDepth::HostDefault,
+            false,
+            false,
+            crate::model_selection::ModelSelectionSettings::default(),
+        );
         (
             super::ShellState {
                 runtime,
@@ -1513,6 +1457,8 @@ mod view_tests {
                 delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
                 agent_preset: None,
                 allowed_agent_presets: None,
+                model_selection: false,
+                agent_options: crate::manager::ChildRoute::default(),
             },
             child,
         )

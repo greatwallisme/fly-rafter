@@ -2,11 +2,210 @@
 //! The tool-facing execute/render arms and the section/identity context
 //! providers (the 0.4 subagent tool surface).
 
-use super::{ShellState, delegation_start_body, error_text, provider_for, require_json};
+use super::providers::require_json;
+use super::{ShellState, error_text, provider_for};
 use crate::wire;
 use serde_json::{Value, json};
 
+/// The route resolution one delegation call carries to its start body.
+struct ResolvedRoute {
+    /// The effective child route.
+    requested: crate::manager::ChildRoute,
+    /// Whether an explicit provider/model pair clears inherited effort.
+    clear_effort: bool,
+    /// The parent's current selection (the disabled-setting fallback).
+    parent_selection: Option<crate::manager::ChildRoute>,
+    /// Whether the Host setting supplied a default route.
+    settings_route: bool,
+}
+
 impl ShellState {
+    /// The delegation tool arm: resolves the preset and child route,
+    /// preflights external routes, and starts the activation.
+    fn execute_delegation_tool(
+        &self,
+        method: u32,
+        caller: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let provider = provider_for(method, &self.default_provider);
+        let prompt = args
+            .get("prompt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "subagent payload requires prompt".to_owned())?;
+        let description = args
+            .get("description")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "subagent payload requires description".to_owned())?;
+        let fork = method == wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE;
+        let preset = match self.resolve_agent_preset(args, fork) {
+            Ok(preset) => preset,
+            Err(error) => return Ok(tool_error(&error)),
+        };
+        let model_request = crate::model_selection::delegation_model_request(args);
+        let resolved = match self.resolve_delegation_route(caller, &model_request) {
+            Ok(resolved) => resolved,
+            Err(error) => return Ok(tool_error(&error)),
+        };
+        if let Err(error) = self.preflight_external_route(
+            provider,
+            &model_request,
+            &resolved.requested,
+            resolved.parent_selection.as_ref(),
+            resolved.settings_route,
+        ) {
+            return Ok(tool_error(&error));
+        }
+        let body = delegation_start_body(&DelegationStart {
+            provider,
+            caller,
+            args,
+            prompt,
+            description,
+            max_depth: self.runtime.resolve_max_depth(),
+            agent_preset: preset.as_deref(),
+            route: &resolved.requested,
+            clear_inherited_effort: resolved.clear_effort,
+        });
+        match self.runtime.start(&body) {
+            Ok(reply) => {
+                let name = reply
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                // The canonical tool value matches the declared output
+                // schema (the activation contract).
+                Ok(json!({ "value": { "kind": "activation", "name": name } }))
+            }
+            Err(error) => Ok(tool_error(&error)),
+        }
+    }
+
+    /// Resolves the child route for one delegation call (dsh
+    /// `requestedAgentOptions` + the Host setting defaults).
+    fn resolve_delegation_route(
+        &self,
+        caller: &str,
+        model_request: &crate::model_selection::DelegationModelRequest,
+    ) -> Result<ResolvedRoute, crate::domain::SubagentError> {
+        let routes = if self.model_selection && model_request.is_present() {
+            self.runtime.settings().allowed_routes()?
+        } else {
+            None
+        };
+        let settings_route = if self.model_selection
+            && !model_request.is_present()
+            && self.agent_options.provider.is_none()
+            && self.agent_options.model.is_none()
+        {
+            self.runtime.settings().default_route()
+        } else {
+            None
+        };
+        let configured = settings_route.as_ref().map_or_else(
+            || self.agent_options.clone(),
+            |route| crate::manager::ChildRoute {
+                provider: Some(route.provider.clone()),
+                model: Some(route.model.clone()),
+                reasoning_effort: None,
+                max_tokens: self.agent_options.max_tokens,
+            },
+        );
+        let parent_selection = self.runtime.manager.model_selection_of(caller);
+        let (requested, clear_effort) = crate::model_selection::requested_agent_options(
+            &configured,
+            model_request,
+            self.model_selection,
+            routes.as_deref(),
+            parent_selection.as_ref(),
+        )?;
+        Ok(ResolvedRoute {
+            requested,
+            clear_effort,
+            parent_selection,
+            settings_route: settings_route.is_some(),
+        })
+    }
+
+    /// Preflights an external provider's child route through the live LLM
+    /// runtime (dsh `preflightChildLlmRoute`).
+    fn preflight_external_route(
+        &self,
+        provider: &str,
+        model_request: &crate::model_selection::DelegationModelRequest,
+        requested: &crate::manager::ChildRoute,
+        parent_selection: Option<&crate::manager::ChildRoute>,
+        settings_route: bool,
+    ) -> Result<(), crate::domain::SubagentError> {
+        let requires_preflight = model_request.is_present()
+            || crate::model_selection::has_configured_llm_selection(&self.agent_options)
+            || settings_route;
+        let external = self
+            .runtime
+            .manager
+            .provider_is_external(provider)
+            .unwrap_or(false);
+        if !external || !requires_preflight {
+            return Ok(());
+        }
+        let effective_provider = requested
+            .provider
+            .clone()
+            .or_else(|| parent_selection.and_then(|p| p.provider.clone()));
+        let effective_model = requested
+            .model
+            .clone()
+            .or_else(|| parent_selection.and_then(|p| p.model.clone()));
+        let (Some(effective_provider), Some(effective_model)) =
+            (effective_provider, effective_model)
+        else {
+            return Err(crate::domain::SubagentError::new(
+                "MODEL_UNAVAILABLE",
+                "cannot select child LLM values without an effective provider and model",
+            ));
+        };
+        let route_changed = parent_selection.is_none_or(|p| {
+            p.provider.as_deref() != Some(effective_provider.as_str())
+                || p.model.as_deref() != Some(effective_model.as_str())
+        });
+        let inherit_parent_effort = !settings_route && !model_request.is_present();
+        let effort = requested
+            .reasoning_effort
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                if inherit_parent_effort && !route_changed {
+                    parent_selection
+                        .and_then(|p| p.reasoning_effort.as_ref())
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                } else {
+                    None
+                }
+            });
+        let mut config = json!({
+            "provider": effective_provider,
+            "model": effective_model,
+        });
+        if let Some(effort) = effort {
+            config["reasoningEffort"] = json!(effort);
+        }
+        self.runtime
+            .manager
+            .prepare_call(&config)
+            .map_err(|detail| crate::domain::SubagentError::new("MODEL_UNAVAILABLE", detail))?;
+        if !self.runtime.manager.provider_exists(provider) {
+            return Err(crate::domain::SubagentError::new(
+                "PROVIDER_CHANGED",
+                format!(
+                    "subagent provider \"{provider}\" changed while resolving the child LLM route; retry the delegation"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Resolves the model's `agent_preset` choice against the configured
     /// default and allowlist (dsh `SubagentPresetSelection.resolve`).
     ///
@@ -65,42 +264,8 @@ impl ShellState {
             .ok_or_else(|| "subagent tool requires a calling agent".to_owned())?;
         match method {
             wire::METHOD_SUBAGENT_TOOL_EXECUTE | wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE => {
-                let provider = provider_for(method, &self.default_provider);
                 let args = call.get("arguments").cloned().unwrap_or(Value::Null);
-                let prompt = args
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "subagent payload requires prompt".to_owned())?;
-                let description = args
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "subagent payload requires description".to_owned())?;
-                let fork = method == wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE;
-                let preset = match self.resolve_agent_preset(&args, fork) {
-                    Ok(preset) => preset,
-                    Err(error) => return Ok(tool_error(&error)),
-                };
-                let body = delegation_start_body(
-                    provider,
-                    caller,
-                    &args,
-                    prompt,
-                    description,
-                    self.runtime.resolve_max_depth(),
-                    preset.as_deref(),
-                );
-                match self.runtime.start(&body) {
-                    Ok(reply) => {
-                        let name = reply
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        // The canonical tool value matches the declared
-                        // output schema (the activation contract).
-                        Ok(json!({ "value": { "kind": "activation", "name": name } }))
-                    }
-                    Err(error) => Ok(tool_error(&error)),
-                }
+                self.execute_delegation_tool(method, caller, &args)
             }
             wire::METHOD_SEND_MESSAGE_TOOL_EXECUTE => {
                 let args = call.get("arguments").cloned().unwrap_or(Value::Null);
@@ -279,4 +444,65 @@ pub(super) fn tool_render(method: u32, request: &Value) -> Value {
             json!([{ "type": "text", "text": text }])
         }
     }
+}
+
+/// The inputs one delegation tool call turns into a `startActivation` body.
+pub(super) struct DelegationStart<'a> {
+    /// The provider the tool binds.
+    pub(super) provider: &'a str,
+    /// The calling agent id.
+    pub(super) caller: &'a str,
+    /// The parsed tool arguments.
+    pub(super) args: &'a Value,
+    /// The task prompt.
+    pub(super) prompt: &'a str,
+    /// The display label.
+    pub(super) description: &'a str,
+    /// The resolved depth cap.
+    pub(super) max_depth: Option<u64>,
+    /// The resolved independent child preset.
+    pub(super) agent_preset: Option<&'a str>,
+    /// The resolved child route.
+    pub(super) route: &'a crate::manager::ChildRoute,
+    /// Whether an explicit provider/model pair clears inherited effort.
+    pub(super) clear_inherited_effort: bool,
+}
+
+/// Builds the `startActivation` body one delegation tool call sends (dsh
+/// `tool-subagent`'s request literal).
+pub(super) fn delegation_start_body(spec: &DelegationStart<'_>) -> Value {
+    let mut request = json!({
+        "parentId": spec.caller,
+        "prompt": [{ "type": "text", "text": spec.prompt }],
+    });
+    if let Some(max_depth) = spec.max_depth {
+        request["maxDepth"] = json!(max_depth);
+    }
+    if let Some(preset) = spec.agent_preset {
+        request["agentPreset"] = json!(preset);
+    }
+    if let Some(provider) = &spec.route.provider {
+        request["routeProvider"] = json!(provider);
+    }
+    if let Some(model) = &spec.route.model {
+        request["routeModel"] = json!(model);
+    }
+    if let Some(effort) = spec.route.reasoning_effort.as_ref().and_then(Value::as_str) {
+        request["routeReasoningEffort"] = json!(effort);
+    }
+    if let Some(max_tokens) = spec.route.max_tokens {
+        request["routeMaxTokens"] = json!(max_tokens);
+    }
+    if spec.clear_inherited_effort {
+        request["clearInheritedEffort"] = json!(true);
+    }
+    let mut body = json!({
+        "provider": spec.provider,
+        "label": spec.description,
+        "request": request,
+    });
+    if let Some(name) = spec.args.get("name").and_then(Value::as_str) {
+        body["name"] = json!(name);
+    }
+    body
 }

@@ -187,6 +187,11 @@
     # unset -> jsonParse('true') -> true, a given value -> jsonParse(value)
     # (an illegal value refuses the assembly at compile time). The schema
     # rail default stays false.
+    - id: subagent-model-selection-settings
+      name: fr-subagent
+      config:
+        enabled: false
+        allowed-models: []
     - id: sdk-entry
       name: fr-sdk
       config:

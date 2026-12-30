@@ -91,7 +91,8 @@ impl ShellState {
                 capabilities,
                 self.tool_depth,
                 self.runtime.manager.config().max_depth,
-                false,
+                self.runtime.model_selection_enabled(),
+                crate::model_selection::has_configured_llm_selection(&self.agent_options),
             )?;
         }
         self.runtime

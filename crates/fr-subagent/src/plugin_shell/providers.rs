@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use super::{Seams, Value};
+use std::io::Write;
+
+use super::{Outbound, Seams, Value};
 use crate::manager::{Capabilities, Manager, Provider, ProviderKind};
 
 /// The spawn provider's detached contribution: a fresh child starts
@@ -113,4 +115,29 @@ pub(super) fn register_builtin_providers(manager: &Manager) -> Result<(), String
             .map_err(|error| format!("{}: {}", error.code, error.message))?;
     }
     Ok(())
+}
+
+/// One provider-face round trip: encode the body, require the service,
+/// and decode the JSON reply (the external provider registration's
+/// start/stop carrier).
+pub(super) fn require_json(
+    outbound: Outbound,
+    service: &str,
+    method: u32,
+    body: &Value,
+) -> Result<Value, String> {
+    let bytes = serde_json::to_vec(body)
+        .map_err(|error| format!("provider payload encode failed: {error}"))?;
+    let reply = outbound
+        .require(service, method, &bytes)
+        .map_err(|(status, detail)| {
+            format!("require {service}.{method} failed with host status {status}: {detail}")
+        })?;
+    serde_json::from_slice(&reply).map_err(|error| format!("provider reply decode failed: {error}"))
+}
+
+/// The plugin's diagnostic sink (one stderr line: activation failures
+/// and refused reads the model must not silently mis-read).
+pub(super) fn report_diagnostic(message: &str) {
+    let _ = writeln!(std::io::stderr(), "fr: subagent: {message}");
 }

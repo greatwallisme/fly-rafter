@@ -577,21 +577,31 @@ Plugins: 62.
 
 ## `fr-subagent`
 
-- 配置行 id：`subagent`
+- 配置行 id：`subagent`, `subagent-model-selection-settings`
 - 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
 - dump 状态：`schema`
 
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `provider` | string 或 表达式（!!js） | 是 | — | — | The registered provider the subagent tool starts runs on; any name registered at activation time (an unregistered name fails closed at delegation). |
-| `tool-name` | string 或 null 或 表达式（!!js） | 否 | subagent | — | Model-facing tool name; each loaded instance must use a distinct name. |
-| `model-selection` | boolean 或 null 或 表达式（!!js） | 否 | — | — | Expose optional child provider/model/reasoning_effort fields on the delegation tool; absent keeps them disabled. |
-| `model-discovery` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Register the shared list_subagent_models tool; enable on only one instance per scope. |
-| `interrupt` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Register interrupt_agent; false leaves the subagent service interruption API available. |
-| `agent-preset` | string 或 null 或 表达式（!!js） | 否 | — | — | Default independent child preset id; requires in-process spawn. |
-| `allowed-agent-presets` | array 或 null 或 表达式（!!js） | 否 | — | — | Non-empty preset-id allowlist exposed as the model's optional agent_preset enum; must include agent-preset when both are set. |
-| `max-depth` | integer 或 string 或 null 或 表达式（!!js） | 否 | — | — | Default delegation depth for tools without an explicit limit; "provider-managed" leaves the recursion budget to the provider. |
-| `max-active-subagents` | integer 或 null 或 表达式（!!js） | 否 | 8 | — | Maximum live children sharing uninterrupted continuable parent links (minimum 1, default 8). Workflow parallel agent() concurrency is bounded by workflow-ptc max-concurrent-agents and must not exceed this value, or excess starts fail with ACTIVATION_LIMIT_REACHED and abort the workflow. Overriding this row's config replaces the whole config object, so keep provider and any desired optional keys. |
+| `provider` | string | 是 | — | — | The registered provider the subagent tool starts runs on; any name registered at activation time (an unregistered name fails closed at delegation). |
+| `tool-name` | string 或 null | 否 | subagent | — | Model-facing tool name; each loaded instance must use a distinct name. |
+| `model-selection` | boolean 或 null | 否 | — | — | Expose optional child provider/model/reasoning_effort fields on the delegation tool; absent keeps them disabled. |
+| `model-discovery` | boolean 或 null | 否 | false | — | Register the shared list_subagent_models tool; enable on only one instance per scope. |
+| `interrupt` | boolean 或 null | 否 | true | — | Register interrupt_agent; false leaves the subagent service interruption API available. |
+| `agent-preset` | string 或 null | 否 | — | — | Default independent child preset id; requires in-process spawn. |
+| `allowed-agent-presets` | array 或 null | 否 | — | — | Non-empty preset-id allowlist exposed as the model's optional agent_preset enum; must include agent-preset when both are set. |
+| `agent-options` | object 或 null | 否 | — | — | Child LLM options applied to every delegation; omitted fields use child-loop defaults. |
+| `agent-options.provider` | string 或 null | 否 | — | — | Child LLM provider id default. |
+| `agent-options.model` | string 或 null | 否 | — | — | Child LLM model id default. |
+| `agent-options.reasoning-effort` | string 或 null | 否 | — | — | Child reasoning effort default; absent uses the model default. |
+| `agent-options.max-tokens` | integer 或 null | 否 | — | — | Child output-token ceiling (positive integer). |
+| `max-depth` | integer 或 string 或 null | 否 | — | — | Default delegation depth for tools without an explicit limit; "provider-managed" leaves the recursion budget to the provider. |
+| `max-active-subagents` | integer 或 null | 否 | 8 | — | Maximum live children sharing uninterrupted continuable parent links (minimum 1, default 8). Workflow parallel agent() concurrency is bounded by workflow-ptc max-concurrent-agents and must not exceed this value, or excess starts fail with ACTIVATION_LIMIT_REACHED and abort the workflow. Overriding this row's config replaces the whole config object, so keep provider and any desired optional keys. |
+| `enabled` | boolean | 是 | false | — | Whether explicit child route selection is enabled. |
+| `allowed-models` | array 或 null | 否 | [] | — | Exact child provider/model routes the setting authorizes. |
+| `default-model` | object 或 null | 否 | — | — | Route replacing parent inheritance for children started without route fields. |
+| `default-model.provider` | string | 是 | — | — | Default child LLM provider id. |
+| `default-model.model` | string | 是 | — | — | Default child LLM model id. |
 
 ## `fr-subprocess-ssh`
 

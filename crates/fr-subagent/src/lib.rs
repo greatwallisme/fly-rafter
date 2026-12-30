@@ -30,6 +30,7 @@ pub mod depth;
 pub mod descriptor;
 pub mod domain;
 pub mod manager;
+pub mod model_selection;
 pub mod names;
 pub mod outbound;
 pub mod plugin_shell;
@@ -50,7 +51,11 @@ pub mod catalog_gen;
 #[cfg(test)]
 pub(crate) mod manager_tests;
 #[cfg(test)]
+mod model_selection_tests;
+#[cfg(test)]
 mod tests_catalog;
+#[cfg(test)]
+mod tests_fork;
 #[cfg(test)]
 mod tests_manager_extra;
 #[cfg(test)]

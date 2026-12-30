@@ -45,7 +45,7 @@ pub struct ChildCreate {
 
 /// The four route fields the child inherits or overrides (dsh
 /// `AgentOptions`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChildRoute {
     /// The provider id.
     pub provider: Option<String>,
@@ -178,6 +178,36 @@ pub trait Seams: Send + Sync {
     /// The agent service's inbox refusal.
     fn agent_clear_inbox(&self, _id: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Applies one model selection to a live agent (dsh `agent.model.select`
+    /// / `setOptions`; the durable `model/selection` append is a separate
+    /// step).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's options refusal.
+    fn agent_set_options(&self, _id: &str, _selection: &Value) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Validates one LLM call config through the live runtime (dsh
+    /// `llm.resolveCallConfig`; the `llm#prepare-call` face).
+    ///
+    /// # Errors
+    ///
+    /// The LLM runtime's route or effort refusal.
+    fn llm_prepare_call(&self, _config: &Value) -> Result<Value, String> {
+        Ok(Value::Null)
+    }
+
+    /// Lists one provider's advertised models (dsh `llm.listModels`).
+    ///
+    /// # Errors
+    ///
+    /// The LLM runtime's listing refusal.
+    fn llm_list_models(&self, _provider: &str) -> Result<Vec<Value>, String> {
+        Ok(Vec::new())
     }
 
     /// Disposes one child session scope (the agent service `dispose`
@@ -461,11 +491,16 @@ pub(super) struct Activation {
 }
 
 /// The resolved child route (dsh `resolveChildAgentOptions`).
+///
+/// `clear_inherited_effort` marks an explicit provider/model pair without
+/// an effort: it clears configured and inherited effort even when the
+/// route is unchanged (the selected model resolves its default).
 #[must_use]
 pub fn resolve_child_route(
     parent_route: &ChildRoute,
     requested: &ChildRoute,
     route_changed_clears_effort: bool,
+    clear_inherited_effort: bool,
 ) -> ChildRoute {
     let mut resolved = ChildRoute {
         provider: requested
@@ -484,7 +519,9 @@ pub fn resolve_child_route(
     };
     let route_changed =
         resolved.provider != parent_route.provider || resolved.model != parent_route.model;
-    if route_changed && requested.reasoning_effort.is_none() && route_changed_clears_effort {
+    if clear_inherited_effort
+        || (route_changed && requested.reasoning_effort.is_none() && route_changed_clears_effort)
+    {
         resolved.reasoning_effort = None;
     }
     resolved
@@ -568,6 +605,10 @@ pub struct StartRequest {
     pub agent_preset: Option<String>,
     /// The per-child route overrides.
     pub route: ChildRoute,
+    /// Whether an explicit provider/model pair without an effort clears
+    /// configured and inherited effort (the dsh `reasoningEffort: undefined`
+    /// overlay).
+    pub clear_inherited_effort: bool,
     /// The optional structured-output schema.
     pub output_schema: Option<serde_json::Value>,
     /// The optional absolute recursion cap.

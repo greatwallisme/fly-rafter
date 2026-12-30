@@ -23,4 +23,5 @@ use manager_impl::DeliveryInFlight;
 pub use manager_impl::Manager;
 mod provider;
 use provider::{current_provider, is_terminal};
+mod selection;
 mod start;

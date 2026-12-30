@@ -469,6 +469,40 @@ impl Seams for WireSeams {
         Ok(())
     }
 
+    fn agent_set_options(&self, id: &str, selection: &Value) -> Result<(), String> {
+        let mut body = json!({
+            "sessionId": id,
+            "provider": selection.get("provider").cloned().unwrap_or(Value::Null),
+            "model": selection.get("model").cloned().unwrap_or(Value::Null),
+        });
+        if let Some(effort) = selection.get("reasoningEffort").and_then(Value::as_str) {
+            body["reasoningEffort"] = json!(effort);
+        }
+        self.require_json(agent::SERVICE_NAME, agent::METHOD_SET_OPTIONS, &body)?;
+        Ok(())
+    }
+
+    fn llm_prepare_call(&self, config: &Value) -> Result<Value, String> {
+        self.require_json(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_PREPARE_CALL,
+            &json!({ "request": config }),
+        )
+    }
+
+    fn llm_list_models(&self, provider: &str) -> Result<Vec<Value>, String> {
+        let reply = self.require_json(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_LIST_MODELS,
+            &json!({ "provider": provider }),
+        )?;
+        Ok(reply
+            .get("models")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
     fn agent_clear_inbox(&self, id: &str) -> Result<(), String> {
         self.require_json(
             agent::SERVICE_NAME,

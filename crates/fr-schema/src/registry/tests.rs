@@ -6,6 +6,10 @@ fn violations_empty(schema: &Schema, value: &serde_json::Value) -> bool {
 }
 
 fn integer_default(schema: &Schema, key: &str) -> Option<i64> {
+    let schema = match schema {
+        Schema::Union { alternatives, .. } => alternatives.first()?,
+        other => other,
+    };
     let Schema::Object { properties, .. } = schema else {
         return None;
     };
@@ -429,14 +433,30 @@ fn acp_rail_pins_the_deployment_route_and_page_size() {
 )]
 fn subagent_config_pins_the_dsh_capacity_defaults() {
     let schema = lookup("fr-subagent").expect("the subagent declaration");
+    let Schema::Union { alternatives, .. } = schema else {
+        panic!("the subagent declaration is a union of the service and settings rows");
+    };
     let Schema::Object {
         properties,
         additional_properties,
         ..
-    } = schema
+    } = &alternatives[0]
     else {
-        panic!("the subagent declaration is an object");
+        panic!("the subagent service arm is an object");
     };
+    assert!(
+        violations_empty(
+            &alternatives[1],
+            &serde_json::json!({
+                "enabled": false, "allowed-models": []
+            })
+        ),
+        "the settings arm accepts the shipped settings row"
+    );
+    assert!(
+        !violations_empty(&alternatives[1], &serde_json::json!({})),
+        "the settings arm requires enabled"
+    );
     assert!(!additional_properties);
     let names: Vec<_> = properties
         .iter()
@@ -452,6 +472,7 @@ fn subagent_config_pins_the_dsh_capacity_defaults() {
             "interrupt",
             "agent-preset",
             "allowed-agent-presets",
+            "agent-options",
             "max-depth",
             "max-active-subagents"
         ]
@@ -471,9 +492,18 @@ fn subagent_config_pins_the_dsh_capacity_defaults() {
         "a non-string provider refuses"
     );
     let projected = to_json_schema(schema);
-    let rows = projected
-        .pointer("/anyOf/0/properties")
-        .expect("projection properties");
+    // The projected union nests null/expression alternatives around the
+    // service arm; walk to the first object carrying the property map.
+    let mut node = &projected;
+    let rows = loop {
+        if let Some(properties) = node.get("properties") {
+            break properties;
+        }
+        node = node
+            .get("anyOf")
+            .and_then(|alternatives| alternatives.get(0))
+            .expect("projection properties reachable");
+    };
     assert_eq!(
         rows.get("tool-name").and_then(|row| row.get("default")),
         Some(&serde_json::json!("subagent"))

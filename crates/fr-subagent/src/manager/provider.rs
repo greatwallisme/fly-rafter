@@ -139,6 +139,13 @@ impl Manager {
             Err(_) => (false, false),
         }
     }
+    /// Whether the named provider supports child `agentOptions` overrides
+    /// (dsh `capabilities.agentOptions`).
+    #[must_use]
+    pub fn provider_agent_options_supported(&self, name: &str) -> bool {
+        self.provider(name)
+            .is_ok_and(|provider| provider.capabilities.agent_options)
+    }
     /// Whether the named provider supports independent child preset
     /// selection (dsh `capabilities.agentPreset && !inheritsParentContext`).
     #[must_use]

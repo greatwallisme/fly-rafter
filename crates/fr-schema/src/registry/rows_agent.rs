@@ -87,6 +87,19 @@ pub(super) fn agent_default_model_row() -> Schema {
 /// delegation). `provider` selects the `subagent` tool's default
 /// provider while the fork twin stays fixed (PRD 19.2 item 41).
 pub(super) fn subagent_row() -> Schema {
+    Schema::Union {
+        alternatives: vec![
+            subagent_service_row(),
+            subagent_model_selection_settings_row(),
+        ],
+        default: None,
+        description: None,
+    }
+}
+
+/// The `fr-subagent` service row shape (the dsh `tool-subagent` +
+/// `tool-subagent-control` config surface).
+fn subagent_service_row() -> Schema {
     object(vec![
         required_string_property(
             "provider",
@@ -121,6 +134,33 @@ pub(super) fn subagent_row() -> Schema {
             "Non-empty preset-id allowlist exposed as the model's optional agent_preset enum; must include agent-preset when both are set.",
         ),
         Property {
+            name: "agent-options".to_owned(),
+            required: false,
+            schema: described(
+                object(vec![
+                    optional_string_property("provider", "Child LLM provider id default."),
+                    optional_string_property("model", "Child LLM model id default."),
+                    optional_string_property(
+                        "reasoning-effort",
+                        "Child reasoning effort default; absent uses the model default.",
+                    ),
+                    Property {
+                        name: "max-tokens".to_owned(),
+                        required: false,
+                        schema: Schema::Integer {
+                            min: Some(1),
+                            max: Some(MAX_SAFE_INTEGER),
+                            default: None,
+                            description: Some(
+                                "Child output-token ceiling (positive integer).".to_owned(),
+                            ),
+                        },
+                    },
+                ]),
+                "Child LLM options applied to every delegation; omitted fields use child-loop defaults.",
+            ),
+        },
+        Property {
             name: "max-depth".to_owned(),
             required: false,
             schema: Schema::Union {
@@ -151,6 +191,58 @@ pub(super) fn subagent_row() -> Schema {
             8,
             "Maximum live children sharing uninterrupted continuable parent links (minimum 1, default 8). Workflow parallel agent() concurrency is bounded by workflow-ptc max-concurrent-agents and must not exceed this value, or excess starts fail with ACTIVATION_LIMIT_REACHED and abort the workflow. Overriding this row's config replaces the whole config object, so keep provider and any desired optional keys.",
         ),
+    ])
+}
+
+/// Attaches a description to one nested object schema.
+fn described(mut schema: Schema, description: &str) -> Schema {
+    if let Schema::Object {
+        description: slot, ..
+    } = &mut schema
+    {
+        *slot = Some(description.to_owned());
+    }
+    schema
+}
+
+/// The `subagent-model-selection-settings` row shape (the Host
+/// model-selection setting namespace; dsh
+/// `tool-subagent/model-selection-settings` Config).
+fn subagent_model_selection_settings_row() -> Schema {
+    object(vec![
+        Property {
+            name: "enabled".to_owned(),
+            required: true,
+            schema: Schema::Boolean {
+                default: Some(false),
+                description: Some("Whether explicit child route selection is enabled.".to_owned()),
+            },
+        },
+        Property {
+            name: "allowed-models".to_owned(),
+            required: false,
+            schema: Schema::Array {
+                items: Box::new(object(vec![
+                    required_string_property("provider", "Authorized LLM provider id."),
+                    required_string_property("model", "Authorized exact model id."),
+                ])),
+                default: Some(serde_json::json!([])),
+                description: Some(
+                    "Exact child provider/model routes the setting authorizes.".to_owned(),
+                ),
+            },
+        },
+        Property {
+            name: "default-model".to_owned(),
+            required: false,
+            schema: described(
+                object(vec![
+                    required_string_property("provider", "Default child LLM provider id."),
+                    required_string_property("model", "Default child LLM model id."),
+                ]),
+                "Route replacing parent inheritance for children started without route fields.",
+            ),
+        },
     ])
 }
 
