@@ -3,12 +3,12 @@
 //! `api/session-controller/src/index.ts` and its sub-controllers).
 //!
 //! Nineteen unary adapters compose the existing fr domain services over the
-//! [`Services`] seam: reads (`list`/`search`/`page`/`projections`/
-//! `modelCatalog`), writes (`create`/`rename`/`fork`/`prompt`/`cancel`/
-//! `updateQueue`), model selection (`selectModel`/`initializeDefaultModel`),
-//! and the workspace-desktop probes (fr has no native opener, so
-//! `canOpenWorkspacePath` answers false and `workspacePathApplications` an
-//! empty list — the dsh "no native handler" arm, never a fabricated value).
+//! [`Services`] seam: reads (`list`/`search`/`page`/`projections`), writes
+//! (`create`/`rename`/`fork`/`prompt`/`cancel`/`updateQueue`), model
+//! selection (`selectModel`), and the workspace-desktop probes (fr has no
+//! native opener, so `canOpenWorkspacePath` answers false and
+//! `workspacePathApplications` an empty list — the dsh "no native handler"
+//! arm, never a fabricated value).
 //!
 //! A domain failure answers the dsh error code with its details
 //! (`session/not-found`, `gateway/bad-request`, …); an unreachable composed
@@ -18,21 +18,25 @@
 
 use std::io::Write;
 
+mod create;
 mod events;
 mod history_window;
+mod list;
 pub mod promote;
 mod resource;
 mod search_stream;
 mod stream;
 
 #[cfg(test)]
+mod tests_parity;
+#[cfg(test)]
 mod tests_semantics;
 
 use serde_json::{Value, json};
 
 use fr_wire::services::{
-    agent, agent_default_model, agent_presets as agent_presets_wire, attachments, llm,
-    session_persistence, session_projections, session_title, workspace,
+    agent, agent_default_model, attachments, session_persistence, session_projections,
+    session_title, workspace,
 };
 
 use fr_wire::web_rpc::{RpcError, RpcResult};
@@ -77,18 +81,16 @@ pub fn dispatch(
         return None;
     }
     Some(match method {
-        "list" => list(services),
+        "list" => list::list(services),
         "events" => events::events(services, call.args),
         "projections" => projections(services, call.args),
-        "modelCatalog" => model_catalog(services),
-        "create" => create(services, call.args),
+        "create" => create::create(services, call.args),
         "rename" => rename(services, call.args),
         "fork" => fork(services, call.args),
         "prompt" => prompt(services, receipts, call.args),
         "cancel" => cancel(services, call.args),
         "updateQueue" => update_queue(services, call.args),
         "selectModel" => select_model(services, call.args),
-        "initializeDefaultModel" => initialize_default_model(services),
         "canOpenWorkspacePath" => RpcResult::value(json!(false)),
         "workspacePathApplications" => RpcResult::value(json!([])),
         "openWorkspacePath" => open_workspace_path(call.args),
@@ -147,218 +149,6 @@ fn require_string(args: &Value, field: &str) -> Result<String, RpcResult> {
 
 // ---- reads -----------------------------------------------------------
 
-/// Reads the visible stored-session rows (the dsh `ApiSessionList.list`).
-///
-/// Every persisted session is listed, subagent children included: dsh's
-/// `list` never filters by origin (only sessions without a `cwd` are
-/// skipped), and the browser hides child rows itself
-/// (`sessionVisible: session.origin === 'subagent' -> false`). The child
-/// rows are what lets the sidebar resolve a child's parent title and what
-/// makes a child selectable as a read-only addressed conversation.
-fn list(services: &dyn Services) -> RpcResult {
-    let Ok(listing) = services.call(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_LIST,
-        &json!({}),
-    ) else {
-        return internal("session listing failed: the session-persistence read is unavailable");
-    };
-    let rows = listing
-        .get("sessions")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    // The liveness of every listed session in one round trip (the dsh
-    // `ctx.sessions.get(...)` probe): `agentAvailable` is a live fact, and
-    // `running` is only meaningful for a live one.
-    let candidate_ids: Vec<&str> = rows
-        .iter()
-        .filter_map(|row| row.get("header"))
-        .filter(|header| header.get("cwd").is_some_and(|cwd| !cwd.is_null()))
-        .filter_map(|header| header.get("id").and_then(Value::as_str))
-        .collect();
-    let live = services
-        .call(
-            agent::SERVICE_NAME,
-            agent::METHOD_LIVE_SET,
-            &json!({ "sessionIds": candidate_ids }),
-        )
-        .ok()
-        .and_then(|reply| reply.get("live").cloned())
-        .unwrap_or_else(|| json!({}));
-    let mut items: Vec<Value> = Vec::with_capacity(rows.len());
-    for row in rows {
-        let Some(header) = row.get("header") else {
-            continue;
-        };
-        let Some(session_id) = header.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        // dsh `list` skips a record without a cwd: such a row has no
-        // display title and no workspace to attach to.
-        if header.get("cwd").is_none_or(Value::is_null) {
-            continue;
-        }
-        let updated_at = header
-            .get("createdAt")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        let available = live
-            .get(session_id)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        // The title source follows the dsh listing split (list.ts):
-        // `projectionsFor(header, session)` reads a LIVE session's title from
-        // the live title service (its just-committed fold, which the persisted
-        // cache lags), and a STORED session's title from the persisted
-        // projection cache by header alone (zero I/O; never a log decode).
-        // Reading the live service for a stored row would fold its whole log —
-        // the historical-log load stall.
-        let title = if available {
-            session_title_of(services, session_id)
-        } else {
-            session_title_hint(services, header)
-        };
-        items.push(session_summary(
-            header,
-            session_id,
-            updated_at,
-            available,
-            available && session_running(services, session_id),
-            title,
-        ));
-    }
-    items.sort_by(|left, right| {
-        let left_at = left
-            .get("updatedAt")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        let right_at = right
-            .get("updatedAt")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        right_at.cmp(&left_at)
-    });
-    RpcResult::value(json!({ "items": items }))
-}
-
-/// Whether one LIVE session's loop reports `Running` (the dsh
-/// `agents.get(id)?.status === 'running'`). Only asked for a session the
-/// batch liveness read already proved live: `METHOD_STATUS` builds a mailbox,
-/// which must never happen for a cold session.
-fn session_running(services: &dyn Services, session_id: &str) -> bool {
-    services
-        .call(
-            agent::SERVICE_NAME,
-            agent::METHOD_STATUS,
-            &json!({ "sessionId": session_id }),
-        )
-        .ok()
-        .and_then(|reply| {
-            reply
-                .get("status")
-                .and_then(Value::as_str)
-                .map(|s| s == "running")
-        })
-        .unwrap_or(false)
-}
-
-/// One `SessionSummary` row (the dsh `summarizeCold` projection, plus the
-/// live facts the dsh `summaryFor` arm carries).
-fn session_summary(
-    header: &Value,
-    session_id: &str,
-    updated_at: i64,
-    agent_available: bool,
-    running: bool,
-    title: Option<String>,
-) -> Value {
-    let mut summary = serde_json::Map::new();
-    summary.insert("sessionId".to_owned(), json!(session_id));
-    summary.insert("updatedAt".to_owned(), json!(updated_at));
-    summary.insert("agentAvailable".to_owned(), json!(agent_available));
-    summary.insert("running".to_owned(), json!(running));
-    summary.insert("blank".to_owned(), json!(false));
-    // The durable `session/title` fold (the dsh `summarizeCold` title field):
-    // a session that has folded no title yet omits the field so the client's
-    // `displayTitleOf` chain falls back to the cwd basename, then the id —
-    // never a fabricated title.
-    if let Some(title) = title {
-        summary.insert("title".to_owned(), json!(title));
-    }
-    for (wire, key) in [
-        ("parentSessionId", "parentSession"),
-        ("origin", "origin"),
-        ("cwd", "cwd"),
-    ] {
-        if let Some(value) = header.get(key).filter(|value| !value.is_null()) {
-            summary.insert(wire.to_owned(), value.clone());
-        }
-    }
-    Value::Object(summary)
-}
-
-/// Reads one session's folded title through the title service (the dsh
-/// `sessionTitle.get`; the `session/title` log fold). A session that has
-/// folded no title yet answers `None`.
-///
-/// The read is best-effort for the listing: a title-service refusal never
-/// fails the whole list — the row simply carries no title and the client
-/// falls back through `displayTitleOf`. This mirrors the dsh listing, where
-/// a session without a folded title renders the cwd basename.
-fn session_title_of(services: &dyn Services, session_id: &str) -> Option<String> {
-    let reply = services
-        .call(
-            session_title::SERVICE_NAME,
-            session_title::METHOD_GET,
-            &json!({ "id": session_id }),
-        )
-        .ok()?;
-    reply
-        .get("snapshot")
-        .and_then(|snapshot| snapshot.get("title"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-}
-
-/// Reads one stored session's title from the persisted projection cache by
-/// header alone — the dsh `list.ts::summarizeCold` /
-/// `sessionProjections.getProjectionsFromCache(header, keys, {acceptLowerFormatVersion: true})` arm.
-///
-/// Zero I/O (an in-memory storage-domain read) and never a log decode. A
-/// cache miss answers `None`, and the client falls through `displayTitleOf`
-/// to the cwd basename. This is the listing's correct title source for a
-/// STORED row: the live title service would fold that row's whole log, turning
-/// a listing of N stored sessions into N full-log cold reads (the
-/// historical-log load stall).
-///
-/// A cache READ failure (unreachable service, malformed header) still leaves
-/// the row titleless — never a failure of the whole listing — but it leaves a
-/// diagnostic trace (the dsh `projectionsFor` warn-and-serve-without-it arm),
-/// so a failing cache is visible instead of silently blanking every title.
-fn session_title_hint(services: &dyn Services, header: &Value) -> Option<String> {
-    let reply = match services.call(
-        projection_cache::SERVICE_NAME,
-        projection_cache::METHOD_GET_PROJECTIONS_FROM_CACHE,
-        &json!({ "header": header, "keys": ["title"], "acceptLowerFormatVersion": true }),
-    ) {
-        Ok(reply) => reply,
-        Err(error) => {
-            let session_id = header.get("id").and_then(Value::as_str).unwrap_or_default();
-            eprintln!(
-                "fr-web-api: session list: the projection cache title read for \"{session_id}\" \
-failed; serving the row without it: {error}"
-            );
-            return None;
-        }
-    };
-    reply
-        .get("snapshot")
-        .and_then(|snapshot| snapshot.get("values"))
-        .and_then(|values| values.get("title"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-}
 /// Reads one session's exact projections (the dsh `projections` arm): a live
 /// checkpoint block, the stored cache block, or `session/projections-unavailable`.
 fn projections(services: &dyn Services, args: &Value) -> RpcResult {
@@ -419,13 +209,17 @@ fn projections(services: &dyn Services, args: &Value) -> RpcResult {
 /// `pending: false` for every value.
 fn view_rows(services: &dyn Services, rows: Option<&Value>) -> Option<(Value, i64)> {
     let rows = rows.filter(|value| value.is_object())?;
-    let reply = services
-        .call(
-            session_projections::SERVICE_NAME,
-            session_projections::METHOD_VIEW,
-            &json!({ "rows": rows }),
-        )
-        .ok()?;
+    let reply = match services.call(
+        session_projections::SERVICE_NAME,
+        session_projections::METHOD_VIEW,
+        &json!({ "rows": rows }),
+    ) {
+        Ok(reply) => reply,
+        Err(error) => {
+            eprintln!("fr-web-api: projection view failed; serving no projection block: {error}");
+            return None;
+        }
+    };
     let values = reply.get("values").filter(|value| value.is_object())?;
     if values.as_object().is_some_and(serde_json::Map::is_empty) {
         return None;
@@ -437,428 +231,7 @@ fn view_rows(services: &dyn Services, rows: Option<&Value>) -> Option<(Value, i6
     Some((values.clone(), as_of))
 }
 
-/// Builds the browser model catalog (the dsh `buildModelCatalog`).
-fn model_catalog(services: &dyn Services) -> RpcResult {
-    let providers = services
-        .call(llm::SERVICE_NAME, llm::METHOD_LIST_PROVIDERS, &json!({}))
-        .unwrap_or_else(|_error| json!({ "providers": [] }));
-    let mut groups: Vec<Value> = Vec::new();
-    let mut failures: Vec<Value> = Vec::new();
-    let provider_rows = providers
-        .get("providers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for provider in provider_rows {
-        let Some(id) = provider.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let name = provider
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or(id)
-            .to_owned();
-        match services.call(
-            llm::SERVICE_NAME,
-            llm::METHOD_LIST_MODELS,
-            &json!({ "provider": id }),
-        ) {
-            Ok(reply) => {
-                let models = catalog_models(services, id, reply.get("models"));
-                if models.is_empty() {
-                    continue;
-                }
-                groups.push(json!({ "id": id, "name": name, "models": models }));
-            }
-            Err(error) => failures.push(json!({ "id": id, "name": name, "message": error })),
-        }
-    }
-    let routable: Vec<&str> = groups
-        .iter()
-        .filter_map(|group| group.get("id").and_then(Value::as_str))
-        .collect();
-    RpcResult::value(json!({
-        "default": Value::Null,
-        "routableProviders": routable,
-        "groups": groups,
-        "failures": failures,
-    }))
-}
-
-/// Maps one provider's model rows into catalog entries (reasoning efforts
-/// come from the exact-route metadata).
-fn catalog_models(services: &dyn Services, provider: &str, models: Option<&Value>) -> Vec<Value> {
-    let Some(rows) = models.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    rows.iter()
-        .filter_map(|model| {
-            let id = model.get("id").and_then(Value::as_str)?;
-            let name = model.get("name").and_then(Value::as_str).unwrap_or(id);
-            let mut entry = serde_json::Map::new();
-            entry.insert("id".to_owned(), json!(id));
-            entry.insert("name".to_owned(), json!(name));
-            if let Some(description) = model.get("description").and_then(Value::as_str) {
-                entry.insert("description".to_owned(), json!(description));
-            }
-            if let Ok(info) = services.call(
-                llm::SERVICE_NAME,
-                llm::METHOD_RESOLVE_MODEL_INFO,
-                &json!({ "provider": provider, "model": id }),
-            ) && let Some(reasoning) = info.get("reasoning").filter(|value| value.is_object())
-            {
-                entry.insert("reasoning".to_owned(), reasoning.clone());
-            }
-            Some(Value::Object(entry))
-        })
-        .collect()
-}
-
 // ---- writes ----------------------------------------------------------
-
-/// Creates (or reuses) a session (the dsh `SessionCommandController.create`).
-fn create(services: &dyn Services, args: &Value) -> RpcResult {
-    if args.get("workspaceId").is_some() && args.get("cwd").is_some() {
-        return bad_request("session.create accepts workspaceId or cwd, not both");
-    }
-    let workspace_id = args.get("workspaceId").and_then(Value::as_str);
-    // The dsh `SessionCommandController.create` location arms
-    // (`commands.ts:120-123`): a named workspace resolves to its path and
-    // is the session's cwd; an unknown id refuses `workspace/not-found`
-    // before anything is created.
-    let cwd = match create_location(services, workspace_id, args) {
-        Ok(cwd) => cwd,
-        Err(refusal) => return *refusal,
-    };
-    let session_id = args
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .map_or_else(mint_session_id, str::to_owned);
-    let requested_preset = args.get("agentPreset").and_then(Value::as_str);
-    // The composeAgent chain (W3-b; the dsh agent.ts :387-401 resolve +
-    // :276 conflict + :516-539 blank-reuse select): a named preset
-    // resolves against the registry before anything else; a reuse
-    // candidate rides the blank-reuse select arm.
-    let mut resolved_preset: Option<String> = None;
-    if let Some(requested) = requested_preset {
-        match services.call(
-            agent_presets_wire::SERVICE_NAME,
-            agent_presets_wire::METHOD_READ_DOCUMENT,
-            &json!({ "agentPreset": requested }),
-        ) {
-            // The registry's not-found/invalid refusals ride verbatim (the
-            // adapter projects them); readDocument doubles as the resolve
-            // face (the metadata read the resolve carries).
-            Err(text) => return preset_refusal(&text),
-            Ok(_) => resolved_preset = Some(requested.to_owned()),
-        }
-    } else {
-        // The default arm (the dsh `composeAgent(undefined)` resolve:
-        // `presets.resolve(undefined)` = the registry's defaultId, so a
-        // session naming none still mounts a composition). See
-        // [`resolve_default_preset`] for the arm's three outcomes.
-        match resolve_default_preset(services) {
-            Ok(Some(default_id)) => resolved_preset = Some(default_id),
-            Ok(None) => {}
-            Err(refusal) => return *refusal,
-        }
-    }
-    // The reuse candidate's preset chain: a named session whose
-    // turnBoundary shows a started turn refuses a named preset as
-    // `agent-preset/conflict` (the dsh assertPresetApplicable); a blank
-    // reuse whose projection differs selects through the registry
-    // (locked → falls through to a minted session, the dsh reuseLive
-    // arm).
-    if requested_preset.is_some()
-        && let Some(boundary) = projection_state_of(services, &session_id, "turnBoundary")
-    {
-        let started = boundary
-            .get("openTurnStartSeq")
-            .is_some_and(|open| !open.is_null())
-            || boundary
-                .get("lastTurn")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                > 0;
-        if started {
-            return RpcResult::failure(RpcError::new(
-                "agent-preset/conflict",
-                format!(
-                    "the deployment composes no agent preset roster, so session \"{session_id}\" cannot run preset \"{}\"",
-                    resolved_preset.as_deref().unwrap_or_default()
-                ),
-                json!({
-                    "sessionId": session_id,
-                    "requestedPreset": resolved_preset,
-                }),
-            ));
-        }
-    }
-    let mut request = json!({
-        "sessionId": session_id,
-        "cwd": cwd,
-        "meta": { "cwd": cwd },
-    });
-    if let Some(preset) = &resolved_preset {
-        request["meta"]["agentPreset"] = json!(preset);
-    }
-    // The route the created driver starts on (the dsh `agents.createSession`'s
-    // `agentOptions: this.agentOptions()`, `session-controller/src/agent.ts`).
-    // Without it the driver fails its first turn with its own
-    // `has no provider/model` diagnostic, which is exactly the W6-f defect.
-    let selection = default_selection(services);
-    apply_default_route(&mut request, selection.as_ref());
-    match services.call(agent::SERVICE_NAME, agent::METHOD_CREATE, &request) {
-        Ok(reply) => {
-            let created = reply
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .unwrap_or(&session_id)
-                .to_owned();
-            // The durable selection record (the dsh `agent.ts:537`
-            // `agent.session.append('agent-preset/selected', …)` inside
-            // `reuseSetup`, and the driver-side registry the projection
-            // fold advances on): without it the `agentPreset` projection
-            // stays null, the driver mount resolves nothing, and the
-            // session runs plain native while its header line and this
-            // reply both claim the preset (the 9g review's decisive
-            // finding). The record is a declared plugin-owned type (the
-            // `agent-preset/selected` durable append the select face
-            // also writes); a session-persistence failure refuses the
-            // create reply rather than answering a metadata lie.
-            if let Some(preset) = &resolved_preset
-                && services
-                    .call(
-                        session_persistence::SERVICE_NAME,
-                        session_persistence::METHOD_SESSION_APPEND,
-                        &json!({
-                            "id": created,
-                            "type": "agent-preset/selected",
-                            "data": { "agentPreset": preset },
-                        }),
-                    )
-                    .is_err()
-            {
-                return internal(
-                    "failed to record the session preset selection: the session append failed",
-                );
-            }
-            created_value(services, workspace_id, &created, resolved_preset.as_deref())
-        }
-        Err(error) => internal(format!("failed to create session: {error}")),
-    }
-}
-
-/// The successful create reply, including the dsh attach arm (a named
-/// workspace accounts the session right after the Agent exists,
-/// `commands.ts:137-147`; a refused attach answers
-/// `session/workspace-attach-failed` while the created session stays
-/// published).
-fn created_value(
-    services: &dyn Services,
-    workspace_id: Option<&str>,
-    created: &str,
-    preset: Option<&str>,
-) -> RpcResult {
-    if let Some(id) = workspace_id
-        && let Err(error) = services.call(
-            workspace::SERVICE_NAME,
-            workspace::METHOD_ATTACH_SESSION,
-            &json!({ "workspaceId": id, "sessionId": created }),
-        )
-    {
-        return failure(
-            "session/workspace-attach-failed",
-            format!(
-                "session \"{created}\" was created but could not attach to workspace \"{id}\": {error}"
-            ),
-            json!({ "sessionId": created, "workspaceId": id }),
-        );
-    }
-    let mut value = serde_json::Map::new();
-    value.insert("sessionId".to_owned(), json!(created));
-    if let Some(preset) = preset {
-        value.insert("agentPreset".to_owned(), json!(preset));
-    }
-    RpcResult::value(Value::Object(value))
-}
-
-/// The session's cwd for one create call (the dsh `commands.ts:120-123`
-/// location arms): a named workspace's path, else the explicit cwd, else
-/// the default directory.
-///
-/// # Errors
-///
-/// The workspace resolution refusing (`workspace/not-found` or the baseline
-/// read failure).
-fn create_location(
-    services: &dyn Services,
-    workspace_id: Option<&str>,
-    args: &Value,
-) -> Result<String, Box<RpcResult>> {
-    if let Some(id) = workspace_id {
-        return workspace_path_of(services, id);
-    }
-    Ok(args
-        .get("cwd")
-        .and_then(Value::as_str)
-        .filter(|cwd| !cwd.is_empty())
-        .map_or_else(default_cwd, str::to_owned))
-}
-
-/// Resolves one workspace id to its canonical path (the dsh
-/// `workspaceRegistry.get(id)?.path`).
-///
-/// # Errors
-///
-/// The baseline read failing (`gateway/internal`), or the id naming no
-/// workspace (`workspace/not-found`).
-fn workspace_path_of(
-    services: &dyn Services,
-    workspace_id: &str,
-) -> Result<String, Box<RpcResult>> {
-    let baseline = services
-        .call(
-            workspace::SERVICE_NAME,
-            workspace::METHOD_BASELINE,
-            &json!({}),
-        )
-        .map_err(|error| {
-            Box::new(internal(format!(
-                "failed to resolve workspace \"{workspace_id}\": {error}"
-            )))
-        })?;
-    let items = baseline
-        .get("items")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    items
-        .into_iter()
-        .find(|item| item.get("workspaceId").and_then(Value::as_str) == Some(workspace_id))
-        .and_then(|item| item.get("path").and_then(Value::as_str).map(str::to_owned))
-        .ok_or_else(|| {
-            Box::new(failure(
-                "workspace/not-found",
-                format!("workspace \"{workspace_id}\" not found"),
-                json!({ "workspaceId": workspace_id }),
-            ))
-        })
-}
-
-/// The dsh `composeAgent(undefined)` default resolve; three outcomes:
-///
-/// - `Ok(Some(id))`: a roster default the declaration still carries
-///   (the `readDocument` resolve face already validated it).
-/// - `Ok(None)`: no default to compose — the empty roster (the dsh
-///   `presets === undefined` arm) or an unreadable registry (the
-///   transport-failure judgment: degrade to plain native with a stderr
-///   line, never fabricate).
-/// - `Err(refusal)`: the non-empty roster stamps no default (a
-///   `selected-default` left the assembly), or the declared default
-///   refuses `readDocument`. The dsh `resolve(undefined)` throws
-///   not-found here; a silent plain-native downgrade would strip the
-///   composition from every new session with no operator signal.
-fn resolve_default_preset(services: &dyn Services) -> Result<Option<String>, Box<RpcResult>> {
-    let reply = match services.call(
-        agent_presets_wire::SERVICE_NAME,
-        agent_presets_wire::METHOD_ROSTER,
-        &json!({}),
-    ) {
-        Ok(reply) => reply,
-        Err(error) => {
-            eprintln!(
-                "fr-web-api: session create: the preset roster read failed; composing plain native: {error}"
-            );
-            return Ok(None);
-        }
-    };
-    let rows = reply
-        .get("presets")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let default_id = rows
-        .iter()
-        .find(|row| row.get("isDefault").and_then(Value::as_bool) == Some(true))
-        .and_then(|row| row.get("id"))
-        .and_then(Value::as_str);
-    match default_id {
-        // The empty roster is the dsh `presets === undefined` arm (no
-        // registry rows composed): plain native.
-        None if rows.is_empty() => Ok(None),
-        // A non-empty roster with no default stamp: the dsh resolve
-        // throw (`agent-preset/not-found` with the declared ids as
-        // `available`).
-        None => {
-            let available: Vec<&str> = rows
-                .iter()
-                .filter_map(|row| row.get("id").and_then(Value::as_str))
-                .collect();
-            Err(Box::new(RpcResult::failure(RpcError::new(
-                "agent-preset/not-found",
-                "the deployment composes no default agent preset",
-                json!({ "available": available }),
-            ))))
-        }
-        Some(default_id) => match services.call(
-            agent_presets_wire::SERVICE_NAME,
-            agent_presets_wire::METHOD_READ_DOCUMENT,
-            &json!({ "agentPreset": default_id }),
-        ) {
-            Err(text) => Err(Box::new(preset_refusal(&text))),
-            Ok(_) => Ok(Some(default_id.to_owned())),
-        },
-    }
-}
-
-/// Reads one projection state through the relay (the blank judgment's
-/// data source; `None` when the relay is absent or the state is null).
-fn projection_state_of(services: &dyn Services, session_id: &str, key: &str) -> Option<Value> {
-    let payload = json!({ "id": session_id, "key": key });
-    let reply = services
-        .call(
-            session_projections::SERVICE_NAME,
-            session_projections::METHOD_STATE_OF,
-            &payload,
-        )
-        .ok()?;
-    match reply.get("state") {
-        None | Some(Value::Null) => None,
-        Some(state) => Some(state.clone()),
-    }
-}
-
-/// Projects one registry refusal (the not-found/invalid documents ride
-/// verbatim; a transport failure is `gateway/internal` — the settings
-/// adapter's envelope-unwrapping judgment).
-fn preset_refusal(text: &str) -> RpcResult {
-    let mut candidate = serde_json::from_str::<Value>(text).ok();
-    if let Some(document) = candidate.as_ref()
-        && document.get("error").is_none()
-        && let Some(message) = document.get("message").and_then(Value::as_str)
-        && let Some(position) = message.find("failed: ")
-    {
-        candidate = serde_json::from_str(&message[position + "failed: ".len()..]).ok();
-    }
-    if let Some(error) = candidate
-        .as_ref()
-        .and_then(|document| document.get("error"))
-    {
-        return RpcResult::failure(RpcError::new(
-            error
-                .get("code")
-                .and_then(Value::as_str)
-                .unwrap_or(fr_wire::web_rpc::CODE_INTERNAL),
-            error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("the preset registry refused"),
-            error.get("details").cloned().unwrap_or_else(|| json!({})),
-        ));
-    }
-    internal(format!("failed to resolve the agent preset: {text}"))
-}
 
 /// Renames one session through the title service (the dsh `rename`).
 fn rename(services: &dyn Services, args: &Value) -> RpcResult {
@@ -1645,42 +1018,6 @@ fn select_model(services: &dyn Services, args: &Value) -> RpcResult {
     }
 }
 
-/// Picks the first available model as the default (the dsh
-/// `initializeDefaultModel`); a build with no configured provider answers
-/// `session/provider-models-unavailable`.
-fn initialize_default_model(services: &dyn Services) -> RpcResult {
-    let catalog = model_catalog(services);
-    let RpcResult::Ok(success) = &catalog else {
-        return catalog;
-    };
-    let Some(value) = &success.value else {
-        return RpcResult::void();
-    };
-    let first = value
-        .get("groups")
-        .and_then(Value::as_array)
-        .and_then(|groups| {
-            groups.iter().find_map(|group| {
-                let provider = group.get("id")?.as_str()?;
-                let model = group
-                    .get("models")?
-                    .as_array()?
-                    .first()?
-                    .get("id")?
-                    .as_str()?;
-                Some((provider.to_owned(), model.to_owned()))
-            })
-        });
-    let Some((provider, model)) = first else {
-        return failure(
-            "session/provider-models-unavailable",
-            "no provider advertises an available model",
-            json!({}),
-        );
-    };
-    RpcResult::value(json!({ "selected": { "provider": provider, "model": model } }))
-}
-
 /// Verifies one workspace path and opens it on the Host desktop (the dsh
 /// `openWorkspacePath`). fr has no native opener, so a verified path answers
 /// the fr-true structured unavailability rather than fabricating `opened`.
@@ -2296,4 +1633,4 @@ fn validate_address(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

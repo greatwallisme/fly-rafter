@@ -1,6 +1,7 @@
 /** The `/model` directory (W6-b, REQ-FR-WEB-W6B-8/9): the shared model
- * catalogue plus the current selection, over `session.modelCatalog` /
- * `session.selectModel` and the durable `modelSelection` projection.
+ * catalogue plus the current selection, over `models/catalog` (dsh 0.4 moved
+ * the catalogue out of the `session` namespace) / `session.selectModel` and
+ * the durable `modelSelection` projection.
  *
  * The current value comes from two real sources, in this order: the durable
  * projection's `next` (the user's pick, else the last sent route), and the
@@ -20,18 +21,38 @@ export interface ModelSelection {
   readonly reasoningEffort?: string
 }
 
+/** Emphasis of a model badge (dsh `LlmModelBadgeTone`). */
+export type ModelBadgeTone = 'neutral' | 'info' | 'success' | 'warning'
+
+/** One provider-authored selector label (dsh `LlmModelBadge`). */
+export interface ModelBadge {
+  readonly text: string | Readonly<Record<string, string>>
+  readonly tone: ModelBadgeTone
+}
+
+/** One model inside its provider group (dsh `ModelCatalogModel`). */
+export interface ModelCatalogModel {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  /** The exact-route reasoning metadata (effort-capable models only; the
+   * dsh catalog model's `reasoning`). */
+  readonly reasoning?: ModelReasoningMeta
+  /** Provider-authored label shown beside the model name (dsh 0.4 listing badge). */
+  readonly badge?: ModelBadge
+}
+
 /** One provider's successfully loaded models (the catalogue group). */
 export interface ModelProviderGroup {
   readonly id: string
   readonly name: string
-  readonly models: readonly {
-    readonly id: string
-    readonly name: string
-    readonly description?: string
-    /** The exact-route reasoning metadata (effort-capable models only; the
-     * dsh catalog model's `reasoning`). */
-    readonly reasoning?: ModelReasoningMeta
-  }[]
+  readonly models: readonly ModelCatalogModel[]
+}
+
+/** The badge's text for one locale (dsh `resolveText`: active locale, else English). */
+export function modelBadgeText(badge: ModelBadge, locale = 'zh'): string {
+  if (typeof badge.text === 'string') return badge.text
+  return badge.text[locale] ?? badge.text.en ?? Object.values(badge.text)[0] ?? ''
 }
 
 /** One model's reasoning-effort metadata (the dsh catalog `reasoning`). */
@@ -47,7 +68,7 @@ export interface ModelCatalogFailure {
   readonly message: string
 }
 
-/** The `session.modelCatalog` reply (dsh `ModelCatalog`). */
+/** The `models/catalog` reply (dsh `ModelCatalog`). */
 export interface ModelCatalogValue {
   readonly default: ModelSelection | null
   readonly routableProviders: readonly string[]
@@ -105,6 +126,7 @@ export function modelOptions(
         id: modelRowId(group.id, model.id),
         label: model.name,
         group: { name: group.id, label: group.name },
+        ...(model.badge === undefined ? {} : { badge: modelBadgeText(model.badge) }),
         ...(sameRoute ? { active: true } : {}),
       })
     }
@@ -199,7 +221,7 @@ export class ModelDirectory {
     this.state = { ...this.state, status: 'loading', error: null }
     this.publish(this.state)
     try {
-      const catalog = await callApi<ModelCatalogValue>(this.rpc, 'session/modelCatalog', {}, signal)
+      const catalog = await callApi<ModelCatalogValue>(this.rpc, 'models/catalog', {}, signal)
       if (this.disposed || generation !== this.generation) return this.state
       this.catalog = catalog
       this.state = {

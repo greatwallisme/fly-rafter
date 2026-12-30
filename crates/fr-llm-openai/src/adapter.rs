@@ -214,6 +214,7 @@ impl LlmAdapter for OpenAiAdapter {
                     name: model.name.clone(),
                     description: None,
                     input_modalities: Some(modality_faces(&model.input)),
+                    badge: None,
                 })
                 .collect(),
             _ => Vec::new(),

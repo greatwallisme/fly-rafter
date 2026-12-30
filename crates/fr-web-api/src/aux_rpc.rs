@@ -1748,6 +1748,8 @@ mod tests {
             ("agentPresets".to_owned(), "compositionInventory".to_owned()),
             ("agentPresets".to_owned(), "readDocument".to_owned()),
             ("agentPresets".to_owned(), "select".to_owned()),
+            ("models".to_owned(), "catalog".to_owned()),
+            ("models".to_owned(), "initializeDefaultModel".to_owned()),
         ]);
         dispatcher.extend(
             "create list catalog view history edit delete deleteInactive run deliveryLimits"
@@ -1838,14 +1840,12 @@ mod tests {
         assert!(is_excluded_directory(".git"));
         assert!(!is_excluded_directory("lib"));
     }
-
     #[test]
     fn visible_for_global_query_gates_hidden_segments() {
         assert!(!visible_for_global_query("a/.hidden", "q"));
         assert!(visible_for_global_query("a/.hidden", ".h"));
         assert!(visible_for_global_query("plain/file", "f"));
     }
-
     #[test]
     fn score_candidate_follows_the_dsh_table() {
         assert_eq!(score_candidate("doc/a.md", false, "a.md"), Some(1_000));

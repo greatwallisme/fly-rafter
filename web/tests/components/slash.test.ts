@@ -467,17 +467,17 @@ describe('model popup (REQ-FR-WEB-W6B-8/9)', () => {
   it('model_popup_parks_the_highlight_on_the_current_row', () => {
     const current = { provider: 'openai', model: 'gpt-x' }
     const options = modelOptions(CATALOG, current, message => `目录加载失败：${message}`)
-    expect(initialHighlight(options, '', 'fuzzy-label')).toBe(1)
+    expect(initialHighlight(options, '')).toBe(1)
   })
 
   it('model_popup_falls_back_to_the_first_row', () => {
     const options = modelOptions(CATALOG, null, message => message)
-    expect(initialHighlight(options, '', 'fuzzy-label')).toBe(0)
+    expect(initialHighlight(options, '')).toBe(0)
   })
 
   it('model_popup_filters_locally_without_refetching', () => {
     const options = modelOptions(CATALOG, null, message => message)
-    const filtered = filterOptions(options, 'gpt', 'fuzzy-label')
+    const filtered = filterOptions(options, 'gpt')
     expect(filtered).toHaveLength(1)
     expect(filtered[0].id).toBe('openai/gpt-x')
   })
@@ -498,7 +498,7 @@ describe('model popup (REQ-FR-WEB-W6B-8/9)', () => {
       focusComposer: () => {},
       publish: (next) => { state = next },
     })
-    controller.open('model', 'fuzzy-label', null)
+    controller.open('model', null)
     await Promise.resolve()
     await controller.select()
     expect(state.open).toBe(true)
@@ -737,7 +737,6 @@ describe('menu and popup rendering (REQ-FR-WEB-W6B-10)', () => {
       options: [
         { id: 'openai/gpt-x', label: 'GPT X', group: { name: 'openai', label: 'OpenAI' }, active: true },
       ] as readonly SelectOption[],
-      searchMode: 'fuzzy-label',
     }
     const html = renderToStaticMarkup(createElement(ModelSelect, {
       state,

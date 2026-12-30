@@ -59,6 +59,10 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("agentPresets", "compositionInventory"),
     ("agentPresets", "readDocument"),
     ("agentPresets", "select"),
+    // The dsh 0.4 `models` Remote namespace (settings-controller's
+    // `ModelController`; moved out of `session`).
+    ("models", "catalog"),
+    ("models", "initializeDefaultModel"),
     // The W4-a roster rows (appendix v3 §11.3 rows 429-444): the
     // workspace ten-method unary set plus the follow stream, and the
     // workspaceFiles four reads plus the changes stream (the
@@ -318,12 +322,6 @@ const METHODS: &[Method] = &[
         params: &[text("sessionId", true)],
         session_scoped: true,
     },
-    Method {
-        name: "modelCatalog",
-        mode: "unary",
-        params: &[],
-        session_scoped: false,
-    },
     // -- writes ----------------------------------------------------------
     Method {
         name: "create",
@@ -409,12 +407,6 @@ const METHODS: &[Method] = &[
             text("reasoningEffort", false),
         ],
         session_scoped: true,
-    },
-    Method {
-        name: "initializeDefaultModel",
-        mode: "unary",
-        params: &[],
-        session_scoped: false,
     },
     // -- desktop probes --------------------------------------------------
     Method {
@@ -1007,7 +999,6 @@ mod tests {
         "list",
         "events",
         "projections",
-        "modelCatalog",
         "create",
         "rename",
         "fork",
@@ -1015,7 +1006,6 @@ mod tests {
         "cancel",
         "updateQueue",
         "selectModel",
-        "initializeDefaultModel",
         "canOpenWorkspacePath",
         "workspacePathApplications",
         "openWorkspacePath",
@@ -1062,6 +1052,13 @@ mod tests {
             !names.contains(&"search"),
             "the unary session/search endpoint is removed"
         );
+        assert!(
+            !names.contains(&"modelCatalog") && !names.contains(&"initializeDefaultModel"),
+            "the 0.4 models namespace owns catalog/initializeDefaultModel, not session"
+        );
+        let aux: Vec<(&str, &str)> = AUX_NAMESPACES.to_vec();
+        assert!(aux.contains(&("models", "catalog")));
+        assert!(aux.contains(&("models", "initializeDefaultModel")));
         // Exactly three methods are streams after the searchStream move.
         let mut streams: Vec<&str> = exported
             .iter()

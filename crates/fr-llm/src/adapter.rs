@@ -337,6 +337,42 @@ pub enum ModelModality {
     Other(String),
 }
 
+/// A badge's text: one literal string for every locale, or translations
+/// keyed by lowercase language id with a required English entry (dsh
+/// `LocalizedText`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum LocalizedText {
+    /// One literal text for every locale.
+    Plain(String),
+    /// Translations keyed by lowercase language id.
+    Translations(std::collections::BTreeMap<String, String>),
+}
+
+/// Emphasis of a model badge (dsh `LlmModelBadgeTone`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LlmModelBadgeTone {
+    /// A plain fact.
+    Neutral,
+    /// Highlights the model.
+    Info,
+    /// Marks a benefit.
+    Success,
+    /// Asks for attention.
+    Warning,
+}
+
+/// Short provider-authored label shown beside one advertised model name
+/// (dsh `LlmModelBadge`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LlmModelBadge {
+    /// One literal text or per-language translations.
+    pub text: LocalizedText,
+    /// Emphasis of the label.
+    pub tone: LlmModelBadgeTone,
+}
+
 /// One model an adapter can advertise (dsh `LlmModelInfo`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlmModelInfo {
@@ -351,6 +387,9 @@ pub struct LlmModelInfo {
     /// Accepted request modalities; `None` means unknown, while an empty
     /// list is negative capability.
     pub input_modalities: Option<Vec<ModelModality>>,
+    /// Selector label advertised by catalog discovery; exact-route
+    /// resolution omits it (dsh `LlmModelInfo.badge`).
+    pub badge: Option<LlmModelBadge>,
 }
 
 /// Provider-owned context capacity for one exact route (dsh

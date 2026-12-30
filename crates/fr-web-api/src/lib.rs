@@ -21,6 +21,7 @@ pub mod config_batch;
 pub mod descriptors;
 pub mod export;
 pub mod interaction;
+pub mod models;
 pub mod plugin_shell;
 pub mod roster;
 pub mod routes;

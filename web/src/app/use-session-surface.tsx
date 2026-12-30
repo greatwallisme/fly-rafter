@@ -330,7 +330,7 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
   const refreshAfterChipWrite = useCallback(() => {
     if (selectedId === undefined) return
     chipWriteRefreshChain.current = chipWriteRefreshChain.current
-      .then(() => refreshSessionProjections(scheduleRpc, selectedId, undefined, true))
+      .then(() => refreshSessionProjections(scheduleRpc, selectedId, undefined, true).then(() => undefined))
       .catch(() => {})
   }, [scheduleRpc, selectedId])
   const composerBaseActions = useComposerBaseActions({

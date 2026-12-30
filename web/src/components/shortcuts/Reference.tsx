@@ -1,6 +1,7 @@
 /** Searchable editable shortcut reference and its General Settings row. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Button, IconCloseOutlineRegular, IconRefreshOutlineRegular, Modal, ShortcutKeys, Tooltip, Toast, focusWithoutRing, isBehindModal, rankByName } from '../ui-primitives/shortcut-deps.ts'
+import { Button, IconCloseOutlineRegular, IconRefreshOutlineRegular, Modal, ShortcutKeys, Tooltip, Toast, focusWithoutRing, isBehindModal } from '../ui-primitives/shortcut-deps.ts'
+import { TextSearchIndex } from '../ui-primitives/text-search.ts'
 import type { PropsLocale, PropsStore } from './types.ts'
 import type { ShortcutCatalogEntry, ShortcutPlatform, Shortcuts } from './types.ts'
 import { ShortcutEditor } from './Editor.tsx'
@@ -144,8 +145,7 @@ export function ShortcutReference({
   ].sort((left, right) => Number(left.id === 'response.stop') - Number(right.id === 'response.stop')
     || (coreActionOrder.get(left.id) ?? coreActionOrder.size) - (coreActionOrder.get(right.id) ?? coreActionOrder.size)
     || Number(left.id > right.id) - Number(left.id < right.id))
-  const ranked = rankByName(entries.flatMap(row => row.names.map(name => ({ name, label: row.label, row }))), query.trim())
-  const matches = [...new Set(ranked.map(match => match.row))]
+  const matches = new TextSearchIndex(entries, row => ({ fuzzy: [row.label, ...row.names] })).search(query.trim())
   const modifiedCount = Object.keys(config.document.profiles[`${runtime}:${platform}`] ?? {}).length
   useLayoutEffect(() => {
     const input = search.current

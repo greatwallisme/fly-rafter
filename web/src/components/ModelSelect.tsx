@@ -37,8 +37,8 @@ export function ModelSelect(props: ModelSelectProps): JSX.Element | null {
   const cardRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const rows = useMemo(
-    () => filterOptions(state.options, state.search, state.searchMode),
-    [state.options, state.search, state.searchMode],
+    () => filterOptions(state.options, state.search),
+    [state.options, state.search],
   )
   const groups = useMemo(() => groupOptions(rows), [rows])
 
@@ -159,6 +159,7 @@ export function ModelSelect(props: ModelSelectProps): JSX.Element | null {
                           onMouseEnter={() => { props.onHighlight(index) }}
                         >
                           <span className="cmdLabel">{option.label}</span>
+                          {option.badge !== undefined ? <sup className="cmdBadge">{option.badge}</sup> : null}
                           {option.detail !== undefined ? <span className="cmdDetail">{option.detail}</span> : null}
                           {option.active === true ? <span className="cmdCheck" aria-hidden="true">✓</span> : null}
                         </div>

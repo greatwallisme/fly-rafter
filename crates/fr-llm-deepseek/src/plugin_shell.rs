@@ -698,7 +698,7 @@ fn wire_listing_cache(dependencies: &mut crate::types::Dependencies) {
     // The advisory catalog (the dsh `llm-deepseek-api-key` `discoverModels`):
     // the listed catalog projected through `catalogModelInfo`, which the
     // runtime's `llm#listModels` then answers. Without this the runtime
-    // advertises no DeepSeek entry, so `session/modelCatalog` and the browser
+    // advertises no DeepSeek entry, so `models/catalog` and the browser
     // `/model` menu stay empty even though the route serves turns.
     {
         let base_options = std::sync::Arc::clone(&base_options);
@@ -1418,7 +1418,7 @@ mod tests {
 
     /// The advisory catalog must answer the route's declared models (the dsh
     /// `llm-deepseek-api-key` `discoverModels`): without this wiring the
-    /// runtime advertises no `DeepSeek` entry, so `session/modelCatalog` and the
+    /// runtime advertises no `DeepSeek` entry, so `models/catalog` and the
     /// browser `/model` menu stay empty even though the route serves turns.
     #[test]
     fn the_production_catalog_answers_the_declared_models() {

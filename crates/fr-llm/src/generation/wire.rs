@@ -224,6 +224,10 @@ pub struct WireModelSummary {
     /// Optional user-facing distinction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Provider-authored selector label from catalog discovery (dsh
+    /// `LlmModelInfo.badge`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<crate::adapter::LlmModelBadge>,
 }
 
 /// The `listModels` request body.
@@ -248,6 +252,7 @@ impl From<&crate::adapter::LlmModelInfo> for WireModelSummary {
             id: info.id.clone(),
             name: info.name.clone(),
             description: info.description.clone(),
+            badge: info.badge.clone(),
         }
     }
 }

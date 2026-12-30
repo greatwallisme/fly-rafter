@@ -1190,6 +1190,7 @@ fn adapter_source_serves_provider_and_model_catalogs() {
                 name: "Model One".to_owned(),
                 description: Some("first".to_owned()),
                 input_modalities: None,
+                badge: None,
             }])
         }
     }

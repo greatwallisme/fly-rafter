@@ -45,6 +45,9 @@ DeepSeek provider：Anthropic Messages wire 协议适配（序列化、SSE 翻�
 - e2e：`cargo test -p fr --test headless_run`（本地 SSE mock 驱动真实 provider 链）。
 - 主合约：`task-req-fr-llm-provider.spec.md`（REQ-FR-LLM）。
 
+## 0.4 对齐（Phase 10 切片 2a）
+- `listing.rs`：解析 `client_metadata[APP_IDENTITY.product].badge`（`fly-rafter` 产品键；文本字符串或含 `en` 的语言映射，trim 后 1–12 字素、可见非空白、无 Cc/Zl/Zp/Bidi 控制字符；tone 缺省/未知为 neutral）；非法徽标记 `ListedBadge::Invalid` 且不隐藏模型。`CatalogModel.badge` + `resolve_listed_catalog` 仅对 listing 可用条目层叠徽标；`catalog_model_info` 投影 `LlmModelInfo.badge`。
+
 ## 0.4 对齐（Phase 9 切片 2）
 - `listing.rs` / `listing_cache.rs` / `listed_catalog.rs`：`/models` 列表解析、凭据作用域缓存（首次等待、过期后台刷新、失败保留）、列表层叠内置目录；配置 `models-timeout-ms`（5000）/`models-max-age-ms`（600000），`wire_listing_cache` 接入 `options`/`connect`/`discover_models`。
 - `models.rs`：目录字段 `imageTargetBytes`（默认 2 MiB、硬上限 32 MiB）；`request_pricing.rs` 返回 `max_image_bytes=32 MiB` 与 `image_target_bytes`。

@@ -16,7 +16,8 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 - `src/routes.rs` — exact 路由字节语义（`/api/file` 状态族、deliverables 缺省应答）。
 - `src/export.rs` — `/api/session.export` ZIP 构建与参数校验。
 - `src/bodies.rs` — 大响应体游标表（dougong 单次回复 16 MiB 上限的分块拉取）。
-- `src/session.rs` + `src/session/tests.rs` — `session` RPC 命名空间（W2-b：16 unary 方法组合既有 domain 服务）。
+- `src/session.rs` + `src/session/tests.rs` — `session` RPC 命名空间（W2-b：unary 方法组合既有 domain 服务；`session/list.rs` 为 list 读面，`session/create.rs` 为 create 写面，`session/tests_parity.rs` 为 Phase 10 列表/创建放置钉测）。
+- `src/models.rs` + `src/models/tests.rs` — dsh 0.4 `models` Remote 命名空间（`catalog`/`initializeDefaultModel`；`config_batch::dispatch` 认领）。
 - `src/session/search_stream.rs` — `session/searchStream` 流式搜索（dsh 0.4 取代 unary `session/search`；映射 `matches`/`done` 帧与 archived/seen/expanded/continuation 过滤）。
 - `src/session/events.rs` + `src/session/tests_events.rs` — `session/events`（dsh 0.4 取代 `session/page`：回复 `{records, cursor, hasMore}`，省略 `throughSeq` 选观察日志末尾）与 `session.follow` 的 `activate`（dsh `session-follow-activation`：仅 `true` 时在开帧快照后恢复冷普通 Agent，失败受控，subagent 永不普通激活）。
 - `session/fork`：普通 fork 的 meta 不带 `parentSession`（独立会话）。
@@ -50,3 +51,8 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 - `workspace/updateEnvironment` 转发 `environments.setResources`（未知环境 → `workspace/environment-not-found`，消息 `environment "<id>" not found`；资源校验失败 → `workspace/environment-resources-invalid`，details 带请求 `resources`）；`workspace/checkResources` 转发 `environments.unavailable` 回 `{unavailable}`；`workspace/baseline` 与 follow 帧透传 `environments`/`environment`/`environmentRemoved`。
 - `workspaceFiles` 五 RPC 改带 `workspaceFileScopeId` + `WorkspaceLocation`（`{path, hostId?}`）：`path`/`baseFile` 必须为绝对路径（POSIX/盘符/UNC，无 NUL）否则 `gateway/bad-request`；`hostId` 非空无 NUL 且 fr 无远程 fs 提供者一律 `workspace-file/host-not-authorized`；`list`/`changes` 仍以 session scope 根 `contains` 限定；`readBytes` 支持绝对 `baseFile` 目标。`workspaceFiles/search` 第六 RPC 未实现（记录偏差）。
 - `workspace/archiveSession` 透传可选 `stopActivity`；新增 `workspace/archiveAllSessions`（未知 workspace → `workspace/not-found`）；`registry_error` 解码结构化错误（对象或 JSON 字符串）为 `{code, message, details}`，使 `workspace/session-active`/`workspace/sessions-active` 原样上抛。
+
+## 0.4 对齐（Phase 10 切片 2a）
+- `models` 命名空间：`models/catalog` 回 `{default,routableProviders,groups,failures}`（`default` 来自 `agent-default-model#currentSelection`，模型带 listing `badge`）；`models/initializeDefaultModel` 无模型时 `models/provider-models-unavailable`；`session` 不再导出 `modelCatalog`/`initializeDefaultModel`。
+- `session/list` 每行带 `projections` 摘要（live `session-projections#checkpoint`+`view` → `sequenced`；cold `session-projection-cache#getProjectionsFromCache` → `cached`，标题回落保留）；`blank` 取自 `sessionListMetadata.blank`（缺省 false）；`updatedAt = max(createdAt, sessionListMetadata.lastPromptAt)`。
+- `session/create` 命名会话：不存在 → 按命名 id 创建；已存在 → 仅未归档、属于请求 Workspace（如给出）、空白（live `turnBoundary` 未开始或 cold 缓存 `sessionListMetadata.blank=true`）时复用，否则铸造新 id 且不改原会话。

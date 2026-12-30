@@ -1,8 +1,13 @@
 //! `DeepSeek` `GET /models` listing: one authenticated request and per-entry
 //! decoding (dsh `listing.ts`).
 
-use fr_llm::adapter::ModelModality;
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use fr_llm::adapter::{LlmModelBadge, LlmModelBadgeTone, LocalizedText, ModelModality};
+use fr_llm::attribution::APP_IDENTITY;
 use fr_llm::error::LlmError;
+use regex::Regex;
 use serde_json::Value;
 
 /// Code of a listing deadline's timeout reason (dsh `LISTING_TIMEOUT`).
@@ -46,8 +51,22 @@ pub struct ListedFacts {
     pub tool_update: Option<ListedToolUpdate>,
 }
 
-/// One decoded listing entry (dsh `ListingEntry`; the badge and client
-/// requirement declarations are recorded for Phase 12).
+/// Longest badge text this build displays, in user-perceived characters,
+/// for every translation (dsh `MAX_BADGE_TEXT_LENGTH`).
+pub const MAX_BADGE_TEXT_LENGTH: usize = 12;
+
+/// A badge one listing entry declares, or why this build cannot display it
+/// (dsh `ListedBadge`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListedBadge {
+    /// A valid badge.
+    Badge(LlmModelBadge),
+    /// The declaration cannot be displayed; the entry stays listed.
+    Invalid(String),
+}
+
+/// One decoded listing entry (dsh `ListingEntry`; the client requirement
+/// declaration is recorded for Phase 12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListingEntry {
     /// Wire model id.
@@ -57,6 +76,9 @@ pub struct ListingEntry {
     /// Declared capabilities, or `None` when the Messages transport cannot
     /// drive the model.
     pub facts: Option<ListedFacts>,
+    /// Selector badge declared under `client_metadata[product].badge`; absent
+    /// when the entry declares none, and never a reason to hide the entry.
+    pub badge: Option<ListedBadge>,
 }
 
 /// A decoded listing with at least one entry (dsh `ModelListing`).
@@ -96,6 +118,154 @@ fn capacity(value: Option<&Value>) -> Result<Option<u64>, ()> {
             .map(Some)
             .ok_or(())
     })
+}
+
+/// The pattern for a visible badge character: anything outside whitespace and
+/// default ignorable code points (dsh `VISIBLE_BADGE_CHARACTER`). A failed
+/// static compilation falls back to the plain non-whitespace check.
+static VISIBLE_BADGE_CHARACTER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"[^\p{White_Space}\p{Default_Ignorable_Code_Point}]").ok());
+
+/// Whether a string holds a visible badge character.
+fn visible_badge_character(text: &str) -> bool {
+    (*VISIBLE_BADGE_CHARACTER).as_ref().map_or_else(
+        || text.chars().any(|character| !character.is_whitespace()),
+        |pattern| pattern.is_match(text),
+    )
+}
+
+/// Whether a language id is lowercase segments joined by hyphens (dsh
+/// `LANGUAGE_ID`: `^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$`).
+fn language_id_ok(language: &str) -> bool {
+    let mut segments = language.split('-');
+    let Some(first) = segments.next() else {
+        return false;
+    };
+    if !(2..=8).contains(&first.len()) || !first.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        return false;
+    }
+    segments.all(|segment| {
+        (1..=8).contains(&segment.len())
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    })
+}
+
+/// Whether one code point is unreadable in a single-line badge: a control
+/// character, a line/paragraph separator, or a bidirectional control (dsh
+/// `UNREADABLE_BADGE_CHARACTER`).
+const fn unreadable_badge_character(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// One trimmed, visible badge text on one line, without control characters
+/// and at most [`MAX_BADGE_TEXT_LENGTH`] graphemes (dsh `badgeText`).
+fn badge_text(value: &Value) -> Option<String> {
+    let raw = value.as_str()?;
+    let text = raw.trim();
+    let length = unicode_segmentation::UnicodeSegmentation::graphemes(text, true).count();
+    if length == 0
+        || length > MAX_BADGE_TEXT_LENGTH
+        || !visible_badge_character(text)
+        || raw.chars().any(unreadable_badge_character)
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+/// A literal badge text, or translations keyed by lowercase language id that
+/// include English (dsh `localizedBadgeText`).
+fn localized_badge_text(value: &Value) -> Option<LocalizedText> {
+    if value.is_string() {
+        return badge_text(value).map(LocalizedText::Plain);
+    }
+    let variants = fields_of(value)?;
+    let mut translations = BTreeMap::new();
+    for (language, variant) in variants {
+        let text = badge_text(variant)?;
+        if !language_id_ok(language) {
+            return None;
+        }
+        translations.insert(language.clone(), text);
+    }
+    if !translations.contains_key("en") {
+        return None;
+    }
+    Some(LocalizedText::Translations(translations))
+}
+
+/// One optional object field: absent/null, not an object, or the object
+/// itself (dsh `optionalFields`'s three outcomes).
+enum OptionalField<'a> {
+    /// The field is absent or null.
+    Absent,
+    /// The field is present but not an object.
+    Invalid,
+    /// The field is an object.
+    Object(&'a serde_json::Map<String, Value>),
+}
+
+fn optional_fields(value: Option<&Value>) -> OptionalField<'_> {
+    match value {
+        None | Some(Value::Null) => OptionalField::Absent,
+        Some(value) => fields_of(value).map_or(OptionalField::Invalid, OptionalField::Object),
+    }
+}
+
+/// The badge declaration under `client_metadata[product].badge` (dsh
+/// `badgeOf`).
+fn badge_of(entry: &serde_json::Map<String, Value>) -> Option<ListedBadge> {
+    let own_name = format!("client_metadata[\"{}\"]", APP_IDENTITY.product);
+    let metadata = match optional_fields(entry.get("client_metadata")) {
+        OptionalField::Object(metadata) => metadata,
+        OptionalField::Absent => return None,
+        OptionalField::Invalid => {
+            return Some(ListedBadge::Invalid(
+                "client_metadata is not an object".to_owned(),
+            ));
+        }
+    };
+    let own = match optional_fields(metadata.get(APP_IDENTITY.product)) {
+        OptionalField::Object(own) => own,
+        OptionalField::Absent => return None,
+        OptionalField::Invalid => {
+            return Some(ListedBadge::Invalid(format!("{own_name} is not an object")));
+        }
+    };
+    let declared = match optional_fields(own.get("badge")) {
+        OptionalField::Object(declared) => declared,
+        OptionalField::Absent => return None,
+        OptionalField::Invalid => {
+            return Some(ListedBadge::Invalid(format!(
+                "{own_name}.badge is not an object"
+            )));
+        }
+    };
+    let Some(text) = declared.get("text").and_then(localized_badge_text) else {
+        return Some(ListedBadge::Invalid(format!(
+            "{own_name}.badge.text is not a string or an object of lowercase language ids including \"en\", \
+             each text 1 to {MAX_BADGE_TEXT_LENGTH} characters on one line"
+        )));
+    };
+    let tone = match declared.get("tone").and_then(Value::as_str) {
+        Some("info") => LlmModelBadgeTone::Info,
+        Some("success") => LlmModelBadgeTone::Success,
+        Some("warning") => LlmModelBadgeTone::Warning,
+        _ => LlmModelBadgeTone::Neutral,
+    };
+    Some(ListedBadge::Badge(LlmModelBadge { text, tone }))
 }
 
 fn capabilities_of(entry: &serde_json::Map<String, Value>) -> Option<ListedFacts> {
@@ -183,6 +353,7 @@ pub fn parse_model_listing(body: &Value) -> Result<ModelListing, LlmError> {
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned),
             facts: capabilities_of(entry),
+            badge: badge_of(entry),
         });
     }
     if entries.is_empty() {

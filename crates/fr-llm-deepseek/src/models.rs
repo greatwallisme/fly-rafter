@@ -1,6 +1,6 @@
 //! Default `DeepSeek` model catalog (dsh `models.ts`, entries verbatim).
 
-use fr_llm::adapter::ModelModality;
+use fr_llm::adapter::{LlmModelBadge, ModelModality};
 use fr_wire::call_config::{SystemPromptUpdate, ToolUpdate};
 
 use crate::defaults::DEFAULT_CONTEXT_WINDOW;
@@ -39,6 +39,9 @@ pub struct CatalogModel {
     pub system_prompt_update: Option<SystemPromptUpdate>,
     /// Mid-conversation tool declaration handling.
     pub tool_update: Option<ToolUpdate>,
+    /// Provider-authored selector badge from the last successful listing
+    /// (dsh `ListedCatalog.badges`); absent without a declared badge.
+    pub badge: Option<LlmModelBadge>,
 }
 
 /// Default `DeepSeek` model catalog (dsh `models.ts` `DEFAULT_MODELS`); a
@@ -57,6 +60,7 @@ pub fn default_models() -> [CatalogModel; 2] {
             image_target_bytes: None,
             system_prompt_update: Some(SystemPromptUpdate::InHistory),
             tool_update: Some(ToolUpdate::AdditionOnly),
+            badge: None,
         },
         CatalogModel {
             id: "deepseek-v4-pro".into(),
@@ -73,6 +77,7 @@ pub fn default_models() -> [CatalogModel; 2] {
             image_target_bytes: None,
             system_prompt_update: None,
             tool_update: None,
+            badge: None,
         },
     ]
 }

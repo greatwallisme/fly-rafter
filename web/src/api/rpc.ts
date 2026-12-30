@@ -60,6 +60,13 @@ export interface SessionSummaryRow {
   readonly parentSessionId?: string
   readonly origin?: 'subagent'
   readonly cwd?: string
+  /** Summary projection hints (dsh `SessionProjectionHints`): live blocks are
+   * `sequenced`, cached header-only blocks are `cached`. */
+  readonly projections?: {
+    readonly kind: 'cached' | 'sequenced'
+    readonly asOfSeq: number
+    readonly values: Readonly<Record<string, unknown>>
+  }
 }
 
 /** The `session.list` reply. */

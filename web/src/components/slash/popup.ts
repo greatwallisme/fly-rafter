@@ -8,6 +8,8 @@
  * never touches the input machine.
  */
 
+import { TextSearchIndex } from '../ui-primitives/text-search.ts'
+
 /** One option row of the shell. */
 export interface SelectOption {
   readonly id: string
@@ -20,9 +22,6 @@ export interface SelectOption {
   /** The row the shell's highlight parks on when the panel opens. */
   readonly active?: boolean
 }
-
-/** The shell's search policy. */
-export type PopupSearchMode = 'substring' | 'fuzzy-label'
 
 /** Command-owned search copy. */
 export interface PopupSearchLabels {
@@ -44,8 +43,6 @@ export interface PopupState {
   readonly search: string
   /** Command-owned copy for this opening; null uses generic shell labels. */
   readonly searchLabels: PopupSearchLabels | null
-  /** Search policy resolved from the command spec at opening. */
-  readonly searchMode: PopupSearchMode
   /** Highlight index into the filtered row list. */
   readonly active: number
   /** A settlement is in flight: further select/search/highlight no-op. */
@@ -62,7 +59,6 @@ export const POPUP_CLOSED: PopupState = {
   options: [],
   search: '',
   searchLabels: null,
-  searchMode: 'substring',
   active: 0,
   submitting: false,
   error: null,
@@ -85,47 +81,19 @@ export function groupOptions(options: readonly SelectOption[]): readonly {
 }
 
 /**
- * Rank rows by label with a case-insensitive substring score (exact, then
- * prefix, then substring), preserving group order (the dsh `rankByName`
- * contract as this shell uses it).
- */
-function rankByLabel(rows: readonly SelectOption[], needle: string): readonly SelectOption[] {
-  const scored: { option: SelectOption, score: number, order: number }[] = []
-  for (const [order, option] of rows.entries()) {
-    const label = option.label.toLowerCase()
-    const score = label === needle
-      ? 0
-      : label.startsWith(needle) ? 1 : label.includes(needle) ? 2 : -1
-    if (score >= 0) scored.push({ option, score, order })
-  }
-  scored.sort((left, right) => left.score - right.score || left.order - right.order)
-  return scored.map(entry => entry.option)
-}
-
-/**
- * Filter rows using substring matching, or rank labels within each group.
- * A blank search keeps every row; fuzzy matching preserves group order.
+ * Filter and rank rows within each group: labels match fuzzily, details as
+ * substrings. Blank search keeps every row; groups keep their order (the
+ * dsh 0.4 shared-search contract, `filterOptions`).
  * @param options - the loaded rows.
  * @param search - the shell's search text.
- * @param mode - the command's policy; defaults to substring over label and detail.
  * @returns the original option objects in the order shown and used for selection.
  */
 export function filterOptions(
   options: readonly SelectOption[],
   search: string,
-  mode: PopupSearchMode = 'substring',
 ): readonly SelectOption[] {
-  const query = search.trim().toLowerCase()
-  const groups = groupOptions(options)
-  const ordered = groups.some(group => group.group !== undefined)
-    ? groups.flatMap(group => group.rows)
-    : options
-  if (query === '') return ordered
-  if (mode === 'fuzzy-label') {
-    return groups.flatMap(group => rankByLabel(group.rows, query))
-  }
-  return ordered.filter(option =>
-    option.label.toLowerCase().includes(query) || (option.detail?.toLowerCase().includes(query) ?? false))
+  return groupOptions(options).flatMap(group =>
+    new TextSearchIndex(group.rows, option => ({ fuzzy: [option.label], substring: [option.detail] })).search(search))
 }
 
 /**
@@ -133,8 +101,8 @@ export function filterOptions(
  * current value when the live search still shows it, else the top row.
  * @returns the index, or 0 for an empty list.
  */
-export function initialHighlight(options: readonly SelectOption[], search: string, mode: PopupSearchMode): number {
-  const rows = filterOptions(options, search, mode)
+export function initialHighlight(options: readonly SelectOption[], search: string): number {
+  const rows = filterOptions(options, search)
   const active = rows.findIndex(option => option.active === true)
   return active >= 0 ? active : 0
 }
@@ -174,10 +142,9 @@ export class PopupController {
   /**
    * Open the shell for one command (dsh `PopupSelectController.open`).
    * @param command - the command name without the leading slash.
-   * @param searchMode - the command's filter policy.
    * @param searchLabels - the command's localized search copy, when it has any.
    */
-  open(command: string, searchMode: PopupSearchMode, searchLabels: PopupSearchLabels | null): void {
+  open(command: string, searchLabels: PopupSearchLabels | null): void {
     this.stopFetch()
     const controller = new AbortController()
     this.abort = controller
@@ -187,7 +154,6 @@ export class PopupController {
       command,
       status: 'pending',
       searchLabels,
-      searchMode,
     })
     void this.load(controller)
   }
@@ -211,7 +177,7 @@ export class PopupController {
   /** Move the virtual highlight with wrap-around over the filtered rows. */
   move(direction: 1 | -1): void {
     if (!this.state.open || this.state.submitting || this.state.status !== 'ready') return
-    const rows = filterOptions(this.state.options, this.state.search, this.state.searchMode)
+    const rows = filterOptions(this.state.options, this.state.search)
     if (rows.length === 0) return
     const next = (this.state.active + direction + rows.length) % rows.length
     if (next === this.state.active) return
@@ -221,7 +187,7 @@ export class PopupController {
   /** Park the highlight on one filtered row (pointer hover). */
   highlight(index: number): void {
     if (!this.state.open || this.state.submitting || this.state.status !== 'ready') return
-    const rows = filterOptions(this.state.options, this.state.search, this.state.searchMode)
+    const rows = filterOptions(this.state.options, this.state.search)
     if (index < 0 || index >= rows.length || index === this.state.active) return
     this.set({ ...this.state, active: index })
   }
@@ -234,7 +200,7 @@ export class PopupController {
    */
   async select(index?: number): Promise<void> {
     if (!this.state.open || this.state.submitting || this.state.status !== 'ready') return
-    const rows = filterOptions(this.state.options, this.state.search, this.state.searchMode)
+    const rows = filterOptions(this.state.options, this.state.search)
     const at = index ?? this.state.active
     const option = rows[at]
     // A load-failure row carries no group and no selectable provider; the
@@ -284,7 +250,6 @@ export class PopupController {
   /** Load the options once and park the highlight on the current row. */
   private async load(controller: AbortController): Promise<void> {
     const command = this.state.command
-    const mode = this.state.searchMode
     try {
       const options = await this.deps.options(controller.signal)
       if (this.disposed || controller.signal.aborted || this.state.command !== command) return
@@ -292,7 +257,7 @@ export class PopupController {
         ...this.state,
         status: 'ready',
         options,
-        active: initialHighlight(options, this.state.search, mode),
+        active: initialHighlight(options, this.state.search),
         error: null,
       })
     } catch (error) {

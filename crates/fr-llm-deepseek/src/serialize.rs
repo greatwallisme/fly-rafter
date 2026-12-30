@@ -767,6 +767,7 @@ mod tests {
             image_target_bytes: None,
             system_prompt_update: in_history.then_some(SystemPromptUpdate::InHistory),
             tool_update: None,
+            badge: None,
         }
     }
 

@@ -158,6 +158,30 @@ export class AppStore {
     this.update({ sessions: { ...this.state.sessions, rows, selectedId } })
   }
 
+  /** Merge one refreshed projection block into a session row (the dsh
+   * `refreshProjections` summary update: blankness follows the refreshed
+   * `sessionListMetadata`). */
+  applySessionProjectionValues(sessionId: string, values: Readonly<Record<string, unknown>>): void {
+    const rows = this.state.sessions.rows.map((row) => {
+      if (row.sessionId !== sessionId) return row
+      const metadata = values.sessionListMetadata
+      const blank = typeof metadata === 'object' && metadata !== null
+        && typeof (metadata as { blank?: unknown }).blank === 'boolean'
+        ? (metadata as { blank: boolean }).blank
+        : row.blank
+      return {
+        ...row,
+        blank,
+        projections: {
+          kind: row.projections?.kind ?? 'cached',
+          asOfSeq: row.projections?.asOfSeq ?? 0,
+          values,
+        },
+      }
+    })
+    this.update({ sessions: { ...this.state.sessions, rows } })
+  }
+
   /** Record a session-list read failure (the backend code verbatim). */
   setSessionError(error: string | undefined): void {
     this.update({ sessions: { ...this.state.sessions, error } })

@@ -29,6 +29,8 @@ serde_json.workspace = true
 # Stale-file-id and normalized-image classification (dsh request-files.ts
 # regex families; regex is already in the workspace lock graph via fr-llm).
 regex.workspace = true
+# Badge text length counts user-perceived characters (dsh `Intl.Segmenter`).
+unicode-segmentation.workspace = true
 # Namespace digest of the upload index (2026-10-26 Q67-B; the one exception
 # to the zero-new-crate posture, already in the lock graph transitively).
 sha2.workspace = true

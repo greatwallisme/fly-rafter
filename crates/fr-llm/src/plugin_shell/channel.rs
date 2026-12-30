@@ -667,6 +667,10 @@ impl GenerationSource for ChannelSource {
                                 .and_then(serde_json::Value::as_str)
                                 .map(str::to_owned),
                             input_modalities: None,
+                            badge: model
+                                .get("badge")
+                                .cloned()
+                                .and_then(|value| serde_json::from_value(value).ok()),
                         })
                     })
                     .collect()

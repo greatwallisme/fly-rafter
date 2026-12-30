@@ -205,6 +205,7 @@ fn vision_connection() -> ConnectionOptions {
         image_target_bytes: None,
         system_prompt_update: None,
         tool_update: None,
+        badge: None,
     }];
     connection
 }

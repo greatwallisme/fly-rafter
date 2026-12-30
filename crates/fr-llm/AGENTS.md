@@ -44,6 +44,9 @@ LLM seam：`llm` 服务工件 + 行为库（流结算、错误分类、重试策
 - e2e：`cargo test -p fr --test provider_wiring`。
 - 主合约：`task-req-fr-llm-provider.spec.md`（REQ-FR-LLM）。
 
+## 0.4 对齐（Phase 10 切片 2a）
+- `adapter.rs`：`LocalizedText`（untagged 字符串/语言映射）、`LlmModelBadgeTone`（lowercase）、`LlmModelBadge`；`LlmModelInfo.badge` 与 `WireModelSummary.badge` 透传 listing 徽标（`llm#listModels` → 浏览器目录）。
+
 ## 0.4 对齐（Phase 9 切片 2）
 - `error.rs`：`LLM_FAILURE_CODES`（54 内置码）+ `is_builtin_failure_code`；`LlmError::try_new` 仅接受内置码/`HTTP_<digits>`，任意 provider 码走 `from_failure`/`from_static`；`INVALID_TOOL_ARGUMENTS` 在默认重试列表（6 项）并有 `invalid_tool_arguments`/`invalid_tool_arguments_problem`。
 - `adapter.rs`：`GenerateOptions.purpose: Option<String>` 由 producer 常量声明（无共享 `CallPurpose`）；`ImageRequestTarget` 带 `max_image_bytes`/`image_target_bytes`。

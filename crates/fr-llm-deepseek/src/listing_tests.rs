@@ -2,11 +2,11 @@
 
 use crate::listed_catalog::resolve_listed_catalog;
 use crate::listing::{
-    ListedFacts, ListedPromptUpdate, ListedToolUpdate, ListingEntry, ModelListing,
+    ListedBadge, ListedFacts, ListedPromptUpdate, ListedToolUpdate, ListingEntry, ModelListing,
     model_listing_url, parse_model_listing,
 };
 use crate::listing_cache::{ListingDependencies, ListingSettings, ModelListingCache};
-use fr_llm::adapter::ModelModality;
+use fr_llm::adapter::{LlmModelBadge, LlmModelBadgeTone, LocalizedText, ModelModality};
 use fr_llm::error::LlmError;
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +25,7 @@ fn supported() -> Vec<crate::models::CatalogModel> {
         image_target_bytes: Some(2 * 1024 * 1024),
         system_prompt_update: Some(fr_wire::call_config::SystemPromptUpdate::InHistory),
         tool_update: Some(fr_wire::call_config::ToolUpdate::InHistory),
+        badge: None,
     }]
 }
 
@@ -42,6 +43,7 @@ fn listing_layers_over_the_supported_catalog_and_hides_unusable_entries() {
                     system_prompt_update: Some(ListedPromptUpdate::LeadingOnly),
                     tool_update: Some(ListedToolUpdate::AdditionOnly),
                 }),
+                badge: None,
             },
             ListingEntry {
                 id: "new-model".to_owned(),
@@ -53,11 +55,13 @@ fn listing_layers_over_the_supported_catalog_and_hides_unusable_entries() {
                     system_prompt_update: None,
                     tool_update: None,
                 }),
+                badge: None,
             },
             ListingEntry {
                 id: "unusable".to_owned(),
                 name: None,
                 facts: None,
+                badge: None,
             },
         ],
         skipped: 0,
@@ -141,6 +145,160 @@ fn parse_model_listing_decodes_usable_and_unusable_entries() {
 }
 
 #[test]
+fn listing_parses_localized_badge_and_tone() {
+    let usable = json!({ "anthropic_messages": {} });
+    let body = json!({
+        "data": [
+            {
+                "id": "localized",
+                "api_capabilities": usable,
+                "client_metadata": { "fly-rafter": { "badge": {
+                    "text": { "en": "New", "zh": "新" },
+                    "tone": "info",
+                } } },
+            },
+            {
+                "id": "literal",
+                "api_capabilities": usable,
+                "client_metadata": { "fly-rafter": { "badge": { "text": "Beta" } } },
+            },
+            {
+                "id": "unknown-tone",
+                "api_capabilities": usable,
+                "client_metadata": { "fly-rafter": { "badge": {
+                    "text": "New",
+                    "tone": "mystery",
+                } } },
+            },
+            {
+                "id": "missing-en",
+                "api_capabilities": usable,
+                "client_metadata": { "fly-rafter": { "badge": { "text": { "zh": "新" } } } },
+            },
+            {
+                "id": "multiline",
+                "api_capabilities": usable,
+                "client_metadata": { "fly-rafter": { "badge": { "text": "New\nLine" } } },
+            },
+            {
+                "id": "too-long",
+                "api_capabilities": usable,
+                "client_metadata": { "fly-rafter": { "badge": { "text": "1234567890123" } } },
+            },
+            {
+                "id": "none",
+                "api_capabilities": usable,
+            },
+        ]
+    });
+    let listing = parse_model_listing(&body).expect("listing");
+    let badge = |id: &str| {
+        listing
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .expect("entry")
+            .badge
+            .clone()
+    };
+    assert_eq!(
+        badge("localized"),
+        Some(ListedBadge::Badge(LlmModelBadge {
+            text: LocalizedText::Translations(
+                [
+                    ("en".to_owned(), "New".to_owned()),
+                    ("zh".to_owned(), "新".to_owned())
+                ]
+                .into_iter()
+                .collect()
+            ),
+            tone: LlmModelBadgeTone::Info,
+        }))
+    );
+    assert_eq!(
+        badge("literal"),
+        Some(ListedBadge::Badge(LlmModelBadge {
+            text: LocalizedText::Plain("Beta".to_owned()),
+            tone: LlmModelBadgeTone::Neutral,
+        }))
+    );
+    assert_eq!(
+        badge("unknown-tone"),
+        Some(ListedBadge::Badge(LlmModelBadge {
+            text: LocalizedText::Plain("New".to_owned()),
+            tone: LlmModelBadgeTone::Neutral,
+        }))
+    );
+    for id in ["missing-en", "multiline", "too-long"] {
+        assert!(
+            matches!(badge(id), Some(ListedBadge::Invalid(_))),
+            "{id} badge is invalid: {:?}",
+            badge(id)
+        );
+    }
+    assert_eq!(badge("none"), None);
+}
+
+#[test]
+fn listed_catalog_layers_badges_over_supported() {
+    let facts = ListedFacts {
+        input_modalities: vec![ModelModality::Text],
+        context_window: None,
+        max_output_tokens: None,
+        system_prompt_update: None,
+        tool_update: None,
+    };
+    let badge = |text: &str, tone: LlmModelBadgeTone| {
+        Some(ListedBadge::Badge(LlmModelBadge {
+            text: LocalizedText::Plain(text.to_owned()),
+            tone,
+        }))
+    };
+    let listing = ModelListing {
+        entries: vec![
+            ListingEntry {
+                id: "deepseek-flash".to_owned(),
+                name: None,
+                facts: Some(facts.clone()),
+                badge: badge("New", LlmModelBadgeTone::Info),
+            },
+            ListingEntry {
+                id: "new-model".to_owned(),
+                name: None,
+                facts: Some(facts.clone()),
+                badge: badge("Beta", LlmModelBadgeTone::Success),
+            },
+            ListingEntry {
+                id: "bad-badge".to_owned(),
+                name: None,
+                facts: Some(facts),
+                badge: Some(ListedBadge::Invalid("bad".to_owned())),
+            },
+        ],
+        skipped: 0,
+    };
+    let catalog = resolve_listed_catalog(Some(&listing), &crate::models::default_models(), 128_000);
+    let of = |id: &str| catalog.iter().find(|model| model.id == id).expect("model");
+    assert_eq!(
+        of("deepseek-flash").badge,
+        Some(LlmModelBadge {
+            text: LocalizedText::Plain("New".to_owned()),
+            tone: LlmModelBadgeTone::Info,
+        })
+    );
+    assert_eq!(
+        of("new-model").badge,
+        Some(LlmModelBadge {
+            text: LocalizedText::Plain("Beta".to_owned()),
+            tone: LlmModelBadgeTone::Success,
+        })
+    );
+    assert_eq!(of("bad-badge").badge, None);
+    // The supported entry the listing does not offer keeps no badge.
+    assert_eq!(of("deepseek-v4-pro").badge, None);
+}
+
+#[test]
 fn parse_model_listing_refuses_missing_data_and_empty_entries() {
     assert_eq!(
         parse_model_listing(&json!({})).expect_err("no data").code(),
@@ -160,6 +318,7 @@ fn listing(id: &str) -> ModelListing {
             id: id.to_owned(),
             name: None,
             facts: None,
+            badge: None,
         }],
         skipped: 0,
     }

@@ -1,10 +1,10 @@
 //! A listed catalog: this build's model knowledge layered under the last
 //! successful `/models` listing.
 //!
-//! (dsh `listed-catalog.ts`; the client requirement gating, model overrides,
-//! and badges are recorded for Phase 12).
+//! (dsh `listed-catalog.ts`; the client requirement gating and model
+//! overrides are recorded for Phase 12).
 
-use crate::listing::{ListedPromptUpdate, ListedToolUpdate, ModelListing};
+use crate::listing::{ListedBadge, ListedPromptUpdate, ListedToolUpdate, ModelListing};
 use crate::models::CatalogModel;
 use fr_wire::call_config::{SystemPromptUpdate, ToolUpdate};
 
@@ -22,6 +22,7 @@ fn layered(model: CatalogModel, layer: CatalogModel) -> CatalogModel {
         image_target_bytes: layer.image_target_bytes.or(model.image_target_bytes),
         system_prompt_update: layer.system_prompt_update.or(model.system_prompt_update),
         tool_update: layer.tool_update.or(model.tool_update),
+        badge: layer.badge.or(model.badge),
     };
     if !merged
         .input_modalities
@@ -73,6 +74,7 @@ pub fn resolve_listed_catalog(
                 image_target_bytes: None,
                 system_prompt_update: None,
                 tool_update: None,
+                badge: None,
             });
         // A declared `leading-only` mode removes the inherited capability.
         let mut inherited = base.clone();
@@ -98,6 +100,10 @@ pub fn resolve_listed_catalog(
             tool_update: match facts.tool_update {
                 Some(ListedToolUpdate::InHistory) => Some(ToolUpdate::InHistory),
                 Some(ListedToolUpdate::AdditionOnly) => Some(ToolUpdate::AdditionOnly),
+                _ => None,
+            },
+            badge: match &entry.badge {
+                Some(ListedBadge::Badge(badge)) => Some(badge.clone()),
                 _ => None,
             },
         };

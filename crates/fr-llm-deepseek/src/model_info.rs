@@ -61,6 +61,7 @@ pub fn catalog_model_info(provider: &str, model: &CatalogModel) -> LlmModelInfo 
                 .clone()
                 .unwrap_or_else(|| vec![ModelModality::Text]),
         ),
+        badge: model.badge.clone(),
     }
 }
 

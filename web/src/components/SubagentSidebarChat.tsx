@@ -54,7 +54,7 @@ export function SubagentSidebarChat(props: {
     // the last write.
     refreshAfterWrite: () => {
       chipWriteRefreshChain.current = chipWriteRefreshChain.current
-        .then(() => refreshSessionProjections(props.rpc, id, undefined, true))
+        .then(() => refreshSessionProjections(props.rpc, id, undefined, true).then(() => undefined))
         .catch(() => {})
     },
   })

@@ -321,6 +321,7 @@ mod tests {
             image_target_bytes: None,
             system_prompt_update: None,
             tool_update: None,
+            badge: None,
         };
         ConnectionOptions {
             base_url: "https://api.deepseek.com/anthropic".to_owned(),

@@ -266,6 +266,7 @@ fn resolve_models(models: Option<&[CatalogModel]>) -> Result<Vec<CatalogModel>, 
             }),
             system_prompt_update: model.system_prompt_update,
             tool_update: model.tool_update,
+            badge: None,
         });
     }
     Ok(resolved)
@@ -704,6 +705,7 @@ mod tests {
             image_target_bytes: None,
             system_prompt_update: None,
             tool_update: None,
+            badge: None,
         };
         // Duplicate ids reject.
         let options = ConfigOptions {
@@ -792,6 +794,7 @@ mod tests {
             image_target_bytes: Some(crate::defaults::MAX_IMAGE_BYTES + 1),
             system_prompt_update: None,
             tool_update: None,
+            badge: None,
         };
         let options = ConfigOptions {
             models: Some(vec![entry]),

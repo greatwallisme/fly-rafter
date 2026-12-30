@@ -188,7 +188,7 @@ export function useSlashSurfaces(options: UseSlashSurfacesOptions): SlashSurface
       }
       popup.close()
       void directory.load().then(() => {
-        popup.open('model', 'fuzzy-label', MODEL_SEARCH_LABELS)
+        popup.open('model', MODEL_SEARCH_LABELS)
       }, (error: unknown) => {
         appStore.toast(error instanceof Error ? error.message : String(error))
       })

@@ -3,6 +3,8 @@ import { workspaceBaseline } from '../api/workspace.ts'
 import { notifyWorkspaceChanged } from '../api/workspace-events.ts'
 import type { WebClient } from '../api/index.ts'
 import { ApiError } from '../api/index.ts'
+import { reusableBlankSession } from './new-session.ts'
+import { refreshSessionProjections } from '../api/projection-refresh.ts'
 import { useChatPreferences } from '../components/chat-preferences.ts'
 import type { AppStore } from '../state/app-store.ts'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -63,21 +65,34 @@ export function useSessionPresets(input: useSessionPresetsInput) {
       // instead of leaving it under Ungrouped while the hero chip shows the
       // cwd basename.
       let resolvedWorkspaceId = workspaceId
-      if (resolvedWorkspaceId === undefined) {
-        try {
-          const baseline = await workspaceBaseline(scheduleRpc)
-          const selectedId = appStore.getSnapshot().sessions.selectedId
-          const selectedRow = appStore.getSnapshot().sessions.rows.find(row => row.sessionId === selectedId)
-          const byCwd = selectedRow?.cwd === undefined
-            ? undefined
-            : baseline.items.find(item => item.path === selectedRow.cwd)
-          resolvedWorkspaceId = byCwd?.workspaceId ?? baseline.items[0]?.workspaceId
-        } catch {
-          // A baseline read failure leaves the create on its previous
-          // no-workspace arm; the create itself still reports its own error.
-        }
+      let baseline: Awaited<ReturnType<typeof workspaceBaseline>> | undefined
+      try {
+        baseline = await workspaceBaseline(scheduleRpc)
+      } catch {
+        // A baseline read failure leaves the create on its previous
+        // no-workspace arm; the create itself still reports its own error.
       }
+      if (resolvedWorkspaceId === undefined && baseline !== undefined) {
+        const selectedId = appStore.getSnapshot().sessions.selectedId
+        const selectedRow = appStore.getSnapshot().sessions.rows.find(row => row.sessionId === selectedId)
+        const byCwd = selectedRow?.cwd === undefined
+          ? undefined
+          : baseline.items.find(item => item.path === selectedRow.cwd)
+        resolvedWorkspaceId = byCwd?.workspaceId ?? baseline.items[0]?.workspaceId
+      }
+      // New Session reuses the first reusable blank Session in the
+      // Workspace's main folder (dsh `createInWorkspace`); the Host creates
+      // a fresh Agent when none exists or the named one is declined.
+      const blank = baseline === undefined || resolvedWorkspaceId === undefined
+        ? undefined
+        : reusableBlankSession({
+          baseline,
+          rows: appStore.getSnapshot().sessions.rows,
+          workspaceId: resolvedWorkspaceId,
+          ...(composed === undefined ? {} : { agentPreset: composed }),
+        })
       const createdSession = await client.sessions.create({
+        ...(blank === undefined ? {} : { sessionId: blank }),
         ...(composed === undefined ? {} : { agentPreset: composed }),
         ...(resolvedWorkspaceId === undefined ? {} : { workspaceId: resolvedWorkspaceId }),
       })
@@ -93,6 +108,18 @@ export function useSessionPresets(input: useSessionPresetsInput) {
       }
       appStore.selectSession(sessionId)
       await refreshSessions()
+      // A named blank the Host declined (started since observed or locked)
+      // may still read as blank from the stale list cache: reload its
+      // projections and update the row (the dsh `createNamed`
+      // `refreshProjections(named)` arm).
+      if (blank !== undefined && sessionId !== blank) {
+        try {
+          const values = await refreshSessionProjections(scheduleRpc, blank, undefined, true)
+          appStore.applySessionProjectionValues(blank, values)
+        } catch {
+          // Best-effort: the next list refresh re-reads the cache.
+        }
+      }
       notifyWorkspaceChanged()
     } catch (error) {
       const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)

@@ -28,11 +28,14 @@ import {
   type PermissionCatalog,
 } from '../../api/permissions.ts'
 import {
+  modelBadgeText,
   modelRowId,
+  type ModelBadge,
   type ModelCatalogValue,
   type ModelReasoningMeta,
   type ModelSelection,
 } from '../../api/model-directory.ts'
+import { Tag } from '../ui-primitives/index.ts'
 import type { RpcCaller } from '../../transport/rpc.ts'
 
 /** One model row's reasoning metadata (the exact-route info the catalogue
@@ -84,8 +87,8 @@ function usePermissionCatalog(rpc: RpcCaller, enabled: boolean): PermissionCatal
   return catalog
 }
 
-/** Read the session `modelCatalog` (default + groups) once per session. A
- * refusal leaves `undefined`; the chip then shows the projection's model id. */
+/** Read `models/catalog` (default + groups) once per session. A refusal
+ * leaves `undefined`; the chip then shows the projection's model id. */
 function useModelCatalog(rpc: RpcCaller, sessionId: string | undefined): ModelCatalogValue | undefined {
   const [catalog, setCatalog] = useState<ModelCatalogValue | undefined>(undefined)
   useEffect(() => {
@@ -94,7 +97,7 @@ function useModelCatalog(rpc: RpcCaller, sessionId: string | undefined): ModelCa
       return
     }
     let cancelled = false
-    void callApi<ModelCatalogValue>(rpc, 'session/modelCatalog', {}).then(
+    void callApi<ModelCatalogValue>(rpc, 'models/catalog', {}).then(
       (value) => { if (!cancelled) setCatalog(value) },
       () => { if (!cancelled) setCatalog(undefined) },
     )
@@ -109,6 +112,8 @@ export interface ModelOption {
   readonly model: string
   readonly name: string
   readonly reasoning?: ModelReasoningMeta
+  /** Provider-authored selector label from the catalog listing. */
+  readonly badge?: ModelBadge
 }
 
 /** The composer base state the chips + status strip render. */
@@ -177,6 +182,7 @@ export function useComposerBase(params: {
           model: model.id,
           name: model.name,
           ...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
+          ...(model.badge === undefined ? {} : { badge: model.badge }),
         })
       }
     }
@@ -314,6 +320,7 @@ export interface ModelMenuRow {
   readonly id: string
   readonly label: string
   readonly selected: boolean
+  readonly badge?: string
 }
 
 /** The model menu's rows: the catalogue rows, the current selection's row
@@ -324,7 +331,12 @@ export function modelMenuRows(
 ): readonly ModelMenuRow[] {
   return options.map((option) => {
     const id = modelRowId(option.provider, option.model)
-    return { id, label: option.name, selected: id === selectedId }
+    return {
+      id,
+      label: option.name,
+      selected: id === selectedId,
+      ...(option.badge === undefined ? {} : { badge: modelBadgeText(option.badge) }),
+    }
   })
 }
 
@@ -400,6 +412,9 @@ export function ModelChip(props: {
           setPane('root')
         }}
       >
+        {current?.badge !== undefined
+          ? <Tag tone={current.badge.tone} className="cbChipBadge">{modelBadgeText(current.badge)}</Tag>
+          : null}
         <span className="cbChipLabel">{props.labelText}</span>
         <svg className="cbChipChevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m3 4.5 3 3 3-3" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
@@ -458,6 +473,9 @@ export function ModelChip(props: {
                             onClick={() => { chooseModel(option) }}
                           >
                             <span className="cbMenuItemLabel">{option.name}</span>
+                            {option.badge !== undefined
+                              ? <Tag tone={option.badge.tone} className="cbMenuItemBadge">{modelBadgeText(option.badge)}</Tag>
+                              : null}
                             {selected
                               ? (
                                   <svg className="cbMenuItemCheck" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" strokeLinecap="round" strokeLinejoin="round" /></svg>

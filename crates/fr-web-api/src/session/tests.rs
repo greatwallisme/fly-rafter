@@ -17,17 +17,17 @@ use crate::services::{DirEntryRow, FileInfo, FsTarget, Services, SessionHeaderRo
 /// A scripted domain face: `(service, method)` → canned reply, plus a record
 /// of every call it served.
 #[derive(Default)]
-pub(super) struct Scripted {
+pub struct Scripted {
     replies: BTreeMap<(String, u32), Result<Value, String>>,
     calls: std::sync::Mutex<Vec<(String, u32, Value)>>,
 }
 
 impl Scripted {
-    pub(super) fn with(mut self, service: &str, method: u32, reply: Result<Value, String>) -> Self {
+    pub fn with(mut self, service: &str, method: u32, reply: Result<Value, String>) -> Self {
         self.replies.insert((service.to_owned(), method), reply);
         self
     }
-    pub(super) fn calls(&self) -> Vec<(String, u32, Value)> {
+    pub fn calls(&self) -> Vec<(String, u32, Value)> {
         self.calls.lock().expect("lock").clone()
     }
 }
@@ -101,7 +101,7 @@ pub(super) fn run(services: &dyn Services, method: &str, args: &Value) -> RpcRes
 }
 
 /// The result's error code, or `"ok"` for a success.
-pub(super) fn code(result: &RpcResult) -> &str {
+pub fn code(result: &RpcResult) -> &str {
     match result {
         RpcResult::Ok(_) => "ok",
         RpcResult::Err(failure) => &failure.error.code,
@@ -109,7 +109,7 @@ pub(super) fn code(result: &RpcResult) -> &str {
 }
 
 /// The result's failure (panics on a success), for the error-path assertions.
-pub(super) fn failure_of(result: RpcResult) -> fr_wire::web_rpc::RpcFailure {
+pub fn failure_of(result: RpcResult) -> fr_wire::web_rpc::RpcFailure {
     match result {
         RpcResult::Err(failure) => failure,
         RpcResult::Ok(_) => panic!("expected a failure, got a success"),
@@ -117,7 +117,7 @@ pub(super) fn failure_of(result: RpcResult) -> fr_wire::web_rpc::RpcFailure {
 }
 
 /// The result's value (panics on a failure).
-pub(super) fn value(result: RpcResult) -> Value {
+pub fn value(result: RpcResult) -> Value {
     match result {
         RpcResult::Ok(success) => success.value.unwrap_or(Value::Null),
         RpcResult::Err(failure) => panic!("expected success, got {:?}", failure.error.code),
@@ -926,32 +926,6 @@ fn projections_answer_null_for_an_absent_session() {
 }
 
 #[test]
-fn model_catalog_composes_providers_models_and_reasoning() {
-    let services = Scripted::default()
-        .with(
-            llm::SERVICE_NAME,
-            llm::METHOD_LIST_PROVIDERS,
-            Ok(json!({ "providers": [{ "id": "alpha", "name": "Alpha" }] })),
-        )
-        .with(
-            llm::SERVICE_NAME,
-            llm::METHOD_LIST_MODELS,
-            Ok(json!({ "models": [{ "id": "a-1", "name": "A One" }] })),
-        )
-        .with(
-            llm::SERVICE_NAME,
-            llm::METHOD_RESOLVE_MODEL_INFO,
-            Ok(json!({ "reasoning": { "efforts": [{"id": "high", "name": "High"}] } })),
-        );
-    let catalog = value(run(&services, "modelCatalog", &json!({})));
-    assert_eq!(catalog["routableProviders"], json!(["alpha"]));
-    let group = &catalog["groups"][0];
-    assert_eq!(group["id"], "alpha");
-    assert_eq!(group["models"][0]["id"], "a-1");
-    assert_eq!(group["models"][0]["reasoning"]["efforts"][0]["id"], "high");
-}
-
-#[test]
 fn can_open_and_workspace_applications_are_fr_true_unavailability() {
     let services = Scripted::default();
     assert_eq!(
@@ -969,63 +943,26 @@ fn can_open_and_workspace_applications_are_fr_true_unavailability() {
 }
 
 #[test]
-fn create_rejects_workspace_and_cwd_together_and_forwards_a_create() {
-    assert_eq!(
-        code(&run(
-            &Scripted::default(),
-            "create",
-            &json!({ "workspaceId": "w1", "cwd": "/x" })
-        )),
-        "gateway/bad-request"
-    );
-
-    // The composeAgent chain resolves the named preset through the
-    // registry (the readDocument resolve face) before the create (W3-b).
-    let services = Scripted::default()
-        .with(
-            agent_presets::SERVICE_NAME,
-            agent_presets::METHOD_READ_DOCUMENT,
-            Ok(json!({"agentPreset": "p", "content": "plugins: []"})),
-        )
-        .with(
-            agent::SERVICE_NAME,
-            agent::METHOD_CREATE,
-            Ok(json!({ "sessionId": "session-fixed" })),
-        )
-        .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_SESSION_APPEND,
-            Ok(json!({})),
-        );
-    let created = value(run(
-        &services,
-        "create",
-        &json!({ "sessionId": "session-fixed", "cwd": "/work", "agentPreset": "p" }),
-    ));
-    assert_eq!(created["sessionId"], "session-fixed");
-    assert_eq!(created["agentPreset"], "p");
-    let (_, _, payload) = services
-        .calls()
-        .into_iter()
-        .find(|(service, method, _)| {
-            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
-        })
-        .expect("create forwarded");
-    assert_eq!(payload["cwd"], "/work");
-    assert_eq!(payload["meta"]["cwd"], "/work");
-}
-
-#[test]
 fn create_resolves_the_workspace_path_and_attaches_the_session() {
     // The dsh `commands.ts:120-147` arm: a named workspace supplies the cwd
     // and accounts the created session; an unknown id refuses notch-found
     // before anything is created.
     let services = Scripted::default()
         .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({ "sessions": [] })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": {} })),
+        )
+        .with(
             fr_wire::services::workspace::SERVICE_NAME,
             fr_wire::services::workspace::METHOD_BASELINE,
             Ok(json!({
-                "items": [{ "workspaceId": "w1", "path": "/work/ws", "sessionIds": [] }],
+                "items": [{ "workspaceId": "w1", "path": "/work/ws", "sessionIds": ["session-fixed"] }],
                 "archivedSessionIds": [],
                 "pinnedSessionIds": [],
             })),
@@ -1099,6 +1036,16 @@ fn create_refuses_an_unknown_workspace_before_creation() {
 #[test]
 fn create_answers_workspace_attach_failed_when_the_attach_refuses() {
     let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({ "sessions": [] })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": {} })),
+        )
         .with(
             fr_wire::services::workspace::SERVICE_NAME,
             fr_wire::services::workspace::METHOD_BASELINE,
@@ -1440,44 +1387,6 @@ fn fork_carries_the_default_model_selection() {
     assert_eq!(create["provider"], "p1");
     assert_eq!(create["model"], "m1");
     assert_eq!(create["reasoningEffort"], "high");
-}
-
-#[test]
-fn create_carries_the_default_model_selection() {
-    // The W6-f defect: a web-created session carried no route, so its first
-    // turn died on the driver's `has no provider/model` diagnostic. The
-    // create arm now spreads the composition's default selection, exactly as
-    // the dsh `agents.createSession` spreads `agentOptions`.
-    let services = Scripted::default()
-        .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_LIST,
-            Ok(json!({ "items": [] })),
-        )
-        .with(
-            agent_default_model::SERVICE_NAME,
-            agent_default_model::METHOD_CURRENT_SELECTION,
-            Ok(json!({ "provider": "deepseek-official", "model": "deepseek-flash" })),
-        )
-        .with(
-            agent::SERVICE_NAME,
-            agent::METHOD_CREATE,
-            Ok(json!({ "sessionId": "session-new" })),
-        );
-    value(run(
-        &services,
-        "create",
-        &json!({ "sessionId": "session-new", "cwd": "/tmp" }),
-    ));
-    let (_, _, create) = services
-        .calls()
-        .into_iter()
-        .find(|(service, method, _)| {
-            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
-        })
-        .expect("create");
-    assert_eq!(create["provider"], "deepseek-official");
-    assert_eq!(create["model"], "deepseek-flash");
 }
 
 #[test]
@@ -1919,39 +1828,6 @@ fn an_unknown_session_method_is_invocation_unavailable() {
     assert_eq!(
         code(&run(&Scripted::default(), "bogus", &json!({}))),
         "gateway/invocation-unavailable"
-    );
-}
-
-#[test]
-fn initialize_default_model_picks_the_first_routable_model() {
-    let services = Scripted::default()
-        .with(
-            llm::SERVICE_NAME,
-            llm::METHOD_LIST_PROVIDERS,
-            Ok(json!({ "providers": [{ "id": "alpha", "name": "Alpha" }] })),
-        )
-        .with(
-            llm::SERVICE_NAME,
-            llm::METHOD_LIST_MODELS,
-            Ok(json!({ "models": [{ "id": "a-1", "name": "A One" }] })),
-        )
-        .with(
-            llm::SERVICE_NAME,
-            llm::METHOD_RESOLVE_MODEL_INFO,
-            Ok(json!({})),
-        );
-    let selected = value(run(&services, "initializeDefaultModel", &json!({})));
-    assert_eq!(selected["selected"]["provider"], "alpha");
-    assert_eq!(selected["selected"]["model"], "a-1");
-
-    let none = Scripted::default().with(
-        llm::SERVICE_NAME,
-        llm::METHOD_LIST_PROVIDERS,
-        Ok(json!({ "providers": [] })),
-    );
-    assert_eq!(
-        code(&run(&none, "initializeDefaultModel", &json!({}))),
-        "session/provider-models-unavailable"
     );
 }
 
@@ -3127,44 +3003,6 @@ fn an_unknown_create_preset_refuses_without_creating() {
             .any(|(service, method, _)| service == agent::SERVICE_NAME
                 && *method == agent::METHOD_CREATE),
         "no create without a resolved preset"
-    );
-}
-
-#[test]
-fn reusing_a_started_session_with_a_named_preset_conflicts() {
-    let services = Scripted::default()
-        .with(
-            agent_presets::SERVICE_NAME,
-            agent_presets::METHOD_READ_DOCUMENT,
-            Ok(json!({"agentPreset": "ptc", "content": "plugins: []"})),
-        )
-        .with(
-            session_projections::SERVICE_NAME,
-            session_projections::METHOD_STATE_OF,
-            Ok(json!({"state": {"openTurnStartSeq": 4, "lastTurn": 1}})),
-        );
-    let failure = failure_of(run(
-        &services,
-        "create",
-        &json!({ "sessionId": "session-started", "cwd": "/work", "agentPreset": "ptc" }),
-    ));
-    assert_eq!(failure.error.code, "agent-preset/conflict");
-    assert_eq!(
-        failure.error.message,
-        "the deployment composes no agent preset roster, so session \"session-started\" cannot run preset \"ptc\""
-    );
-    assert_eq!(
-        failure.error.details,
-        json!({"sessionId": "session-started", "requestedPreset": "ptc"})
-    );
-    // The create never ran.
-    assert!(
-        !services
-            .calls()
-            .iter()
-            .any(|(service, method, _)| service == agent::SERVICE_NAME
-                && *method == agent::METHOD_CREATE),
-        "no create past the conflict"
     );
 }
 

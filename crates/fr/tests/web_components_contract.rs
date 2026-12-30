@@ -1976,7 +1976,7 @@ fn the_model_popup_shell_carries_the_dsh_popup_contract() {
 fn the_model_directory_reads_the_catalogue_and_selects() {
     let directory = read_web("src/api/model-directory.ts");
     for anchor in [
-        "session/modelCatalog",
+        "models/catalog",
         "session/selectModel",
         "export function currentSelection",
         "if (projected?.next !== undefined && projected.next !== null) return projected.next",

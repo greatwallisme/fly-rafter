@@ -27,8 +27,7 @@
 //! attribution (dsh `requestHeaders` wins the collision, D13 face).
 //!
 //! The replay-degrade observation hook of the dsh options is not carried:
-//! the fr conversion layers degrade unusable replay state silently (their
-//! documented face), so a callback seam here would observe nothing.
+//! the fr conversion layers degrade unusable replay state silently.
 
 mod route_image;
 #[cfg(test)]
@@ -546,6 +545,7 @@ impl LlmAdapter for AnthropicAdapter {
                     name: model.name.clone(),
                     description: None,
                     input_modalities: Some(modality_faces(&model.input)),
+                    badge: None,
                 })
                 .collect(),
             _ => Vec::new(),

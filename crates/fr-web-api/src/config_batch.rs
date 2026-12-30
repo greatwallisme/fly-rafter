@@ -5,6 +5,8 @@
 //! - `credentials` — the batch masked reads and the writes.
 //! - `llm` — the provider directory and the draft discovery.
 //! - `agentPresets` — the roster, the document, and the selection.
+//! - `models` — the deployment model catalog and default-model initialization
+//!   (dsh 0.4 moved both out of the `session` namespace).
 //!
 //! The dsh controllers add payload validation and the refusal mapping; the
 //! services carry the business logic — this adapter is the same forwarder
@@ -324,6 +326,7 @@ pub fn dispatch(services: &dyn Services, endpoint: &str, args: &Value) -> Option
         "credentials" => credentials_dispatch(services, method, args),
         "llm" => llm_dispatch(services, method, args),
         "agentPresets" => agent_presets_dispatch(services, method, args),
+        "models" => crate::models::dispatch(services, method, args),
         _ => None,
     }
 }
