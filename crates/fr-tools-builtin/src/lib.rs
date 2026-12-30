@@ -83,6 +83,7 @@ pub mod skill_filesystem;
 pub mod skill_runtime;
 pub mod skill_tools;
 pub mod sre_tools;
+pub mod subagent_wait;
 pub mod terminal_render;
 pub mod terminal_tools;
 pub mod todo;
@@ -101,3 +102,6 @@ pub mod web_search_exa;
 pub mod web_search_perplexity;
 pub mod web_tools;
 pub mod wsd_tools;
+
+#[cfg(test)]
+mod subagent_wait_tests;

@@ -1049,18 +1049,6 @@ fn encode<T: Serialize>(reply: &T) -> Result<Vec<u8>, ServiceError> {
 /// (Q8A, 2026-11-04): decodes leniently so the earlier wire shapes
 /// (`null`, `{}`, an empty payload) keep draining everything, and a
 /// missing `agent` key maps to no filter.
-fn settled_agent_filter(payload: &[u8]) -> Result<Option<String>, ServiceError> {
-    if payload.is_empty() {
-        return Ok(None);
-    }
-    let value: serde_json::Value = decode(payload, "settled")?;
-    let agent = value
-        .get("agent")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    Ok(agent)
-}
-
 /// The fail-closed denial of a dead pre-execute endpoint.
 fn endpoint_denial(stage: &str, service: &str, method: u32, text: &str) -> PreToolDecision {
     PreToolDecision::Deny {
@@ -1791,7 +1779,7 @@ impl ToolsService {
                 encode(&serde_json::json!({}))
             }
             METHOD_SETTLED => {
-                let agent = settled_agent_filter(payload)?;
+                let agent = step::settled_agent_filter(payload)?;
                 let drained = self.drain_settles(agent.as_deref());
                 encode(&drained)
             }
@@ -1889,6 +1877,7 @@ impl ToolsService {
             fr_wire::services::tools::METHOD_CAPTURE_STEP => self.serve_capture_step(payload),
             fr_wire::services::tools::METHOD_RELEASE_STEP => self.serve_release_step(payload),
             fr_wire::services::tools::METHOD_SET_AGENT_TOOLS => self.serve_set_agent_tools(payload),
+            fr_wire::services::tools::METHOD_AVAILABLE_NAMES => self.serve_available_names(payload),
             METHOD_SET_PTC_TRANSPORT
             | METHOD_LIST_ALL
             | METHOD_DEFER_CONTEXTS

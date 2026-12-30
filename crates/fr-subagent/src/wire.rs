@@ -67,6 +67,8 @@ pub const METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE: u32 =
 /// The `list_subagent_models` tool render.
 pub const METHOD_LIST_SUBAGENT_MODELS_TOOL_RENDER: u32 =
     shared::METHOD_LIST_SUBAGENT_MODELS_TOOL_RENDER;
+/// The `wait_agent` tool render.
+pub const METHOD_WAIT_AGENT_TOOL_RENDER: u32 = shared::METHOD_WAIT_AGENT_TOOL_RENDER;
 /// The `subagentCatalog` projection fold relay.
 pub const METHOD_FOLD_CATALOG: u32 = shared::METHOD_FOLD_CATALOG;
 /// The `subagentTiming` projection fold relay.
@@ -87,6 +89,8 @@ pub const METHOD_VIEW_AGENT_PRESET: u32 = shared::METHOD_VIEW_AGENT_PRESET;
 pub const METHOD_CONTEXT_DEPTH_TEXT: u32 = shared::METHOD_CONTEXT_DEPTH_TEXT;
 /// The `subagent:delegation` context text provider.
 pub const METHOD_CONTEXT_DELEGATION_TEXT: u32 = shared::METHOD_CONTEXT_DELEGATION_TEXT;
+/// The `subagent:identity` context text provider.
+pub const METHOD_CONTEXT_IDENTITY_TEXT: u32 = shared::METHOD_CONTEXT_IDENTITY_TEXT;
 /// The `tool:structured_output` section text provider.
 pub const METHOD_SECTION_STRUCTURED_TEXT: u32 = shared::METHOD_SECTION_STRUCTURED_TEXT;
 /// The `tool:subagent` section text provider.

@@ -1165,8 +1165,8 @@ fn headless_list_agents_crosses_the_real_tools_pipeline() {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
     assert_eq!(
-        body, "(no subagents)",
-        "the render endpoint's dsh empty state reaches the model"
+        body, "Subagent capacity: running=0, limit=8\nlead [running] — root agent",
+        "the render endpoint's dsh 0.4 capacity + root row reaches the model"
     );
 }
 

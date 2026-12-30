@@ -492,6 +492,7 @@ pub fn spawn_request(label: &str) -> StartRequest {
     StartRequest {
         provider: "spawn".to_owned(),
         label: label.to_owned(),
+        name: None,
         child_id: None,
         parent_id: "parent-1".to_owned(),
         prompt: vec![json!({ "type": "text", "text": "the task" })],
@@ -959,7 +960,7 @@ fn interrupt_requests_return_without_waiting() {
 }
 
 #[test]
-fn interrupt_rejects_the_four_unauthorized_shapes() {
+fn interrupt_rejects_the_three_unauthorized_shapes() {
     let (seams, manager) = harness(Config {
         max_depth: 1,
         max_active: 8,
@@ -1000,19 +1001,12 @@ fn interrupt_rejects_the_four_unauthorized_shapes() {
         .expect_err("self-interrupt refuses");
     assert!(error.message.contains("cannot interrupt itself"), "{error}");
 
-    // (3) A user authority naming another parent session.
-    let error = manager
-        .interrupt(
-            &receipt.child_id,
-            &InterruptAuthority::User {
-                parent_session_id: "someone-else".to_owned(),
-            },
-        )
-        .expect_err("the wrong parent refuses");
-    assert!(
-        error.message.contains("belongs to another parent session"),
-        "{error}"
-    );
+    // (3) A trusted user authority is admitted without a parent claim
+    // (dsh `{ kind: 'user' }`; Remote callers authorize on the target
+    // Session before reaching the service).
+    manager
+        .interrupt(&receipt.child_id, &InterruptAuthority::User)
+        .expect("the trusted user authority interrupts");
 
     // (4) A live ancestor that is not in the target's lineage.
     seams
@@ -1175,15 +1169,20 @@ fn list_agents_renders_children_descendants_and_the_empty_state() {
         max_active: 8,
     });
 
-    // The empty state renders the dsh line over an empty catalog.
+    // The empty state renders the capacity line plus the root row.
     parent_fixture(&seams);
     let rows = manager
         .list_children("parent-1")
         .expect("the catalog reads");
     assert_eq!(rows, Vec::new());
+    let empty = json!({
+        "running": 0,
+        "limit": 8,
+        "agents": [crate::control::root_entry(false)],
+    });
     assert_eq!(
-        crate::control::render(&[], crate::control::Scope::Children),
-        "(no subagents)"
+        crate::control::render_list_agents(&empty),
+        "Subagent capacity: running=0, limit=8\nlead [inactive] — root agent"
     );
 
     let first = manager
@@ -1192,23 +1191,24 @@ fn list_agents_renders_children_descendants_and_the_empty_state() {
     let second = manager
         .start_local(&spawn_request("review"))
         .expect("the second child starts");
+    assert_eq!(first.name, "agent-1");
+    assert_eq!(second.name, "agent-2");
     let rows = manager
         .list_descendants("parent-1")
         .expect("the tree lists");
-    let rendered = crate::control::render(&rows, crate::control::Scope::Descendants);
-    assert!(
-        rendered.contains(&format!(
-            "{} [inactive] parent=parent-1 depth=1 — research",
-            first.child_id
-        )),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains(&format!(
-            "{} [inactive] parent=parent-1 depth=1 — review",
-            second.child_id
-        )),
-        "{rendered}"
+    let mut agents = vec![crate::control::root_entry(false)];
+    for row in &rows {
+        if let Some(entry) = crate::control::list_agents_entry(row, false) {
+            agents.push(entry);
+        }
+    }
+    let value = json!({ "running": 0, "limit": 8, "agents": agents });
+    assert_eq!(
+        crate::control::render_list_agents(&value),
+        "Subagent capacity: running=0, limit=8\n\
+         lead [inactive] — root agent\n\
+         agent-1 [inactive] — research\n\
+         agent-2 [inactive] — review"
     );
 }
 
@@ -1280,19 +1280,27 @@ fn list_agents_emits_diagnostic_rows_and_live_status() {
     let rows = manager
         .list_descendants("parent-1")
         .expect("the tree lists");
-    let rendered = crate::control::render(&rows, crate::control::Scope::Descendants);
+    let mut agents = vec![crate::control::root_entry(false)];
+    for row in &rows {
+        let running = match row {
+            crate::control::Row::Child(child) => manager.is_running(&child.id),
+            crate::control::Row::Diagnostic(_) => false,
+        };
+        if let Some(entry) = crate::control::list_agents_entry(row, running) {
+            agents.push(entry);
+        }
+    }
+    let value = json!({ "running": 1, "limit": 8, "agents": agents });
+    let rendered = crate::control::render_list_agents(&value);
     assert!(
-        rendered.contains("running-child [running] parent=parent-1 depth=1 — live work"),
+        rendered.contains("agent-1 [running] — live work"),
         "{rendered}"
     );
     assert!(
-        rendered.contains("grand-child [diagnostic: unavailable] parent=running-child depth=2"),
+        rendered.contains("agent-1/agent-2 [unavailable]"),
         "{rendered}"
     );
-    assert!(
-        rendered.contains("odd-child [diagnostic: unsupported] parent=parent-1 depth=1"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("odd-child [unsupported]"), "{rendered}");
 }
 
 #[test]

@@ -39,13 +39,13 @@ fn catalog_writer_emits_version_three_with_a_sibling_unique_default_name() {
     let restarted = Manager::new(Arc::<FakeSeams>::clone(&seams) as Arc<dyn Seams>, config);
     assert_eq!(
         restarted
-            .reserve_child_name("parent-1")
+            .reserve_child_name("parent-1", None)
             .expect("seeded reservation"),
         "agent-3"
     );
     assert_eq!(
         restarted
-            .reserve_child_name("parent-1")
+            .reserve_child_name("parent-1", None)
             .expect("in-flight reservation"),
         "agent-4"
     );

@@ -585,7 +585,11 @@ Plugins: 62.
 |---|---|---|---|---|---|
 | `provider` | string 或 表达式（!!js） | 是 | — | — | The registered provider the subagent tool starts runs on; any name registered at activation time (an unregistered name fails closed at delegation). |
 | `tool-name` | string 或 null 或 表达式（!!js） | 否 | subagent | — | Model-facing tool name; each loaded instance must use a distinct name. |
-| `model-selection` | boolean 或 null 或 表达式（!!js） | 否 | — | — | Expose the advisory list_subagent_models tool over the live LLM catalog; absent keeps it disabled. |
+| `model-selection` | boolean 或 null 或 表达式（!!js） | 否 | — | — | Expose optional child provider/model/reasoning_effort fields on the delegation tool; absent keeps them disabled. |
+| `model-discovery` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Register the shared list_subagent_models tool; enable on only one instance per scope. |
+| `interrupt` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Register interrupt_agent; false leaves the subagent service interruption API available. |
+| `agent-preset` | string 或 null 或 表达式（!!js） | 否 | — | — | Default independent child preset id; requires in-process spawn. |
+| `allowed-agent-presets` | array 或 null 或 表达式（!!js） | 否 | — | — | Non-empty preset-id allowlist exposed as the model's optional agent_preset enum; must include agent-preset when both are set. |
 | `max-depth` | integer 或 string 或 null 或 表达式（!!js） | 否 | — | — | Default delegation depth for tools without an explicit limit; "provider-managed" leaves the recursion budget to the provider. |
 | `max-active-subagents` | integer 或 null 或 表达式（!!js） | 否 | 8 | — | Maximum live children sharing uninterrupted continuable parent links (minimum 1, default 8). Workflow parallel agent() concurrency is bounded by workflow-ptc max-concurrent-agents and must not exceed this value, or excess starts fail with ACTIVATION_LIMIT_REACHED and abort the workflow. Overriding this row's config replaces the whole config object, so keep provider and any desired optional keys. |
 

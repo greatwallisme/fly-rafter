@@ -204,6 +204,7 @@ pub const METHOD_TODO_REMINDER_FOLD: u32 = 929;
 /// `fr-agent-preset` deferred pre-step listener calls this at
 /// settlement).
 pub const METHOD_TODO_REMINDER_PRE_STEP: u32 = 930;
+pub use crate::subagent_wait::METHOD_SUBAGENT_WAIT;
 /// The `sidechat:policy` section name (dsh `SIDECHAT_SECTION_NAME`).
 pub const SIDECHAT_SECTION_NAME: &str = "sidechat:policy";
 /// The `sidechat:policy` text (dsh 0.4.0 `client-ui-sidechat/src/policy.ts`
@@ -1509,14 +1510,17 @@ impl BuiltinTools {
                 return self.serve_sidechat_section_text(&request, true);
             }
             METHOD_SIDE_CONVERSATIONS_VIEW => {
-                let state: crate::side_conversations::State =
-                    serde_json::from_value(state_of(&request)?).map_err(|error| {
-                        format!("sideConversations view state decode failed: {error}")
-                    })?;
+                let state: crate::side_conversations::State = serde_json::from_value(
+                    crate::render::state_of(&request)?,
+                )
+                .map_err(|error| format!("sideConversations view state decode failed: {error}"))?;
                 json!({ "value": state.view() })
             }
             METHOD_TODO_REMINDER_FOLD => {
                 json!({ "state": crate::todo_reminder::fold_request(&request) })
+            }
+            METHOD_SUBAGENT_WAIT => {
+                return crate::subagent_wait::serve(self.schedule_link.as_ref(), &request);
             }
             METHOD_TODO_REMINDER_PRE_STEP => {
                 let session = request
@@ -1899,26 +1903,14 @@ fn serve_terminal_finalize(tools: &BuiltinTools, request: &Value) -> Result<Vec<
     .map_err(|error| format!("finalize reply encode failed: {error}"))
 }
 
-/// The push-state part of one view request (`{state}`).
-///
-/// # Errors
-///
-/// Returns the shape refusal text when the payload carries no state.
-fn state_of(request: &Value) -> Result<Value, String> {
-    request
-        .get("state")
-        .cloned()
-        .ok_or_else(|| "projection view requires a state".to_owned())
-}
-
 /// The `todos` unit's wire view (dsh `view: state => state`).
 fn view_todos(request: &Value) -> Result<Value, String> {
-    state_of(request)
+    crate::render::state_of(request)
 }
 
 /// The `goal` unit's wire view (dsh `view: state => state.current`).
 fn view_goal(request: &Value) -> Result<Value, String> {
-    Ok(state_of(request)?
+    Ok(crate::render::state_of(request)?
         .get("current")
         .cloned()
         .unwrap_or(Value::Null))
@@ -1926,16 +1918,18 @@ fn view_goal(request: &Value) -> Result<Value, String> {
 
 /// The `userQuestions` unit's wire view (`view: state => state.questions`).
 fn view_user_questions(request: &Value) -> Result<Value, String> {
-    let state: crate::user_questions::FoldState = serde_json::from_value(state_of(request)?)
-        .map_err(|error| format!("userQuestions view state decode failed: {error}"))?;
+    let state: crate::user_questions::FoldState =
+        serde_json::from_value(crate::render::state_of(request)?)
+            .map_err(|error| format!("userQuestions view state decode failed: {error}"))?;
     serde_json::to_value(state.questions)
         .map_err(|error| format!("userQuestions view encode failed: {error}"))
 }
 
 /// The `plan` unit's wire view (the plan-mode `wire_view` crop).
 fn view_plan(request: &Value) -> Result<Value, String> {
-    let state: crate::plan_mode::PlanUnitState = serde_json::from_value(state_of(request)?)
-        .map_err(|error| format!("plan view state decode failed: {error}"))?;
+    let state: crate::plan_mode::PlanUnitState =
+        serde_json::from_value(crate::render::state_of(request)?)
+            .map_err(|error| format!("plan view state decode failed: {error}"))?;
     Ok(crate::plan_mode::wire_view(&state))
 }
 

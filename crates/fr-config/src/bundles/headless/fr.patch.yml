@@ -174,6 +174,6 @@
       name: fr-subagent
       config:
         provider: spawn
-        model-selection: true
+        interrupt: false
     - id: headless-entry
       name: fr-headless

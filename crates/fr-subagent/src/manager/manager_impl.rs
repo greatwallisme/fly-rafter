@@ -3,6 +3,7 @@ use super::{
     current_provider, is_terminal,
 };
 use crate::domain::SubagentError;
+use crate::names::{address, join_path, parent_agent_path};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -609,18 +610,24 @@ impl Manager {
     ) -> Result<Vec<crate::control::Row>, SubagentError> {
         let mut rows = Vec::new();
         let mut visited = std::collections::BTreeSet::new();
-        let mut stack: Vec<(crate::catalog::CatalogEntry, String, u64)> = self
+        let mut stack: Vec<(crate::catalog::CatalogEntry, String, u64, Option<String>)> = self
             .list_children(root_session_id)?
             .into_iter()
             .rev()
-            .map(|entry| (entry, root_session_id.to_owned(), 1))
+            .map(|entry| (entry, root_session_id.to_owned(), 1, Some(String::new())))
             .collect();
         visited.insert(root_session_id.to_owned());
-        while let Some((entry, parent_id, depth)) = stack.pop() {
+        while let Some((entry, parent_id, depth, parent_path)) = stack.pop() {
             if visited.contains(&entry.id) {
                 continue;
             }
             visited.insert(entry.id.clone());
+            let path = parent_path.as_deref().and_then(|parent_path| {
+                entry
+                    .name
+                    .as_deref()
+                    .map(|name| crate::names::join_path(parent_path, name))
+            });
             let children: Vec<crate::catalog::CatalogEntry> = if entry.mode == "external" {
                 Vec::new()
             } else {
@@ -636,6 +643,7 @@ impl Manager {
                         rows.push(crate::control::Row::Diagnostic(
                             crate::control::DiagnosticRow {
                                 id: entry.id.clone(),
+                                path,
                                 reason,
                                 parent: Some(parent_id),
                                 depth: Some(depth),
@@ -649,6 +657,7 @@ impl Manager {
                 rows.push(crate::control::Row::Diagnostic(
                     crate::control::DiagnosticRow {
                         id: entry.id.clone(),
+                        path: path.clone(),
                         reason: "unsupported",
                         parent: Some(parent_id),
                         depth: Some(depth),
@@ -665,11 +674,11 @@ impl Manager {
                 rows.extend(crate::control::project_child(
                     &entry,
                     status,
-                    Some((&parent_id, depth)),
+                    Some((&parent_id, depth, parent_path.as_deref())),
                 ));
             }
             for child in children.into_iter().rev() {
-                stack.push((child, entry.id.clone(), depth + 1));
+                stack.push((child, entry.id.clone(), depth + 1, path.clone()));
             }
         }
         Ok(rows)
@@ -990,6 +999,178 @@ impl Manager {
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned))
     }
+    /// The slash-separated name path of one live tree member (dsh
+    /// `pathOf`): `Some("")` for the root, the activation's stored path
+    /// for a resident descendant, `None` when unnamed or not resident.
+    #[must_use]
+    pub(super) fn path_of(&self, member: &str, root: &str) -> Option<String> {
+        if member == root {
+            return Some(String::new());
+        }
+        self.resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(member)
+            .and_then(|activation| activation.path.clone())
+    }
+    /// The slash-separated path of one session's direct child from the
+    /// tree root, read from the creator's catalog (dsh `resolveCreationAncestry`
+    /// path assembly).
+    pub(super) fn child_path_for(&self, parent_id: &str, child_id: &str) -> Option<String> {
+        let root = self
+            .lineage_of(parent_id)
+            .last()
+            .cloned()
+            .unwrap_or_else(|| parent_id.to_owned());
+        let parent_path = self.path_of(parent_id, &root)?;
+        let name = self
+            .list_children(parent_id)
+            .ok()?
+            .into_iter()
+            .find(|entry| entry.id == child_id)?
+            .name?;
+        Some(join_path(&parent_path, &name))
+    }
+    /// The full path a new child of `parent_id` with sibling `name` gets
+    /// (dsh `joinAgentPath(this.pathOf(parent, root), reservation.name)`).
+    #[must_use]
+    pub(super) fn path_for_new_child(&self, parent_id: &str, name: &str) -> Option<String> {
+        let root = self
+            .lineage_of(parent_id)
+            .last()
+            .cloned()
+            .unwrap_or_else(|| parent_id.to_owned());
+        let parent_path = self.path_of(parent_id, &root)?;
+        Some(join_path(&parent_path, name))
+    }
+    /// The model-facing names of one live tree member and its direct
+    /// creator (dsh `namesOf`).
+    ///
+    /// # Errors
+    ///
+    /// `UNAUTHORIZED` when the caller or its runtime owner is unavailable.
+    pub fn names_of(&self, agent: &str) -> Result<crate::manager::MemberNames, SubagentError> {
+        let root = self.root_of(agent)?;
+        if root == agent {
+            return Ok(crate::manager::MemberNames {
+                self_name: crate::tool_texts_v4::ROOT_AGENT_NAME.to_owned(),
+                parent: None,
+            });
+        }
+        let activation = {
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            resident.get(agent).cloned()
+        };
+        let Some(activation) = activation else {
+            return Err(SubagentError::new(
+                "UNAUTHORIZED",
+                "agent has no active runtime owner",
+            ));
+        };
+        let self_name = address(activation.path.as_deref(), agent);
+        let parent_id = activation.parent_id.clone();
+        let parent_path = activation
+            .path
+            .as_deref()
+            .and_then(parent_agent_path)
+            .map(str::to_owned)
+            .or_else(|| self.path_of(&parent_id, &root));
+        let parent = address(parent_path.as_deref(), &parent_id);
+        Ok(crate::manager::MemberNames {
+            self_name,
+            parent: Some(parent),
+        })
+    }
+    /// The shared concurrency capacity of the caller's subagent tree
+    /// (dsh `capacityOf`).
+    ///
+    /// # Errors
+    ///
+    /// `UNAUTHORIZED` when the caller has no active runtime owner.
+    pub fn capacity_of(&self, caller: &str) -> Result<crate::manager::Capacity, SubagentError> {
+        let root = self.root_of(caller)?;
+        let resident_pool = {
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            resident
+                .get(caller)
+                .map(|activation| Arc::clone(&activation.pool))
+        };
+        let running = resident_pool.map_or_else(
+            || {
+                self.roots
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&root)
+                    .map_or(0, |pool| pool.live_slots())
+            },
+            |pool| pool.live_slots(),
+        );
+        Ok(crate::manager::Capacity {
+            running,
+            limit: self.config.max_active,
+        })
+    }
+    /// Resolve a model-supplied agent reference within the caller's tree
+    /// (dsh `resolveName`): `lead`, a slash-separated name path from the
+    /// root, or a Session id.
+    ///
+    /// # Errors
+    ///
+    /// `AGENT_NAME_NOT_FOUND` when a slash-separated address names no
+    /// member; the caller's root or a catalog read refusal.
+    pub fn resolve_name(&self, caller: &str, name: &str) -> Result<String, SubagentError> {
+        let root = self.root_of(caller)?;
+        if name == crate::tool_texts_v4::ROOT_AGENT_NAME {
+            return Ok(root);
+        }
+        if let Some(found) = self.resolve_agent_path(&root, name)? {
+            return Ok(found);
+        }
+        if name.contains('/') {
+            return Err(SubagentError::new(
+                "AGENT_NAME_NOT_FOUND",
+                format!(
+                    "agent name {} was not found in this subagent tree; use list_agents to see the names",
+                    serde_json::to_string(name).unwrap_or_default()
+                ),
+            ));
+        }
+        Ok(name.to_owned())
+    }
+    /// Walk the catalog chain along one name path (dsh
+    /// `resolveAgentPath`).
+    fn resolve_agent_path(&self, root: &str, name: &str) -> Result<Option<String>, SubagentError> {
+        let segments: Vec<&str> = name.split('/').collect();
+        if segments.is_empty()
+            || !segments
+                .iter()
+                .all(|segment| crate::catalog::is_agent_name(segment))
+        {
+            return Ok(None);
+        }
+        let mut current = root.to_owned();
+        for (index, segment) in segments.iter().enumerate() {
+            let children = self.list_children(&current)?;
+            let Some(child) = children
+                .into_iter()
+                .find(|entry| entry.name.as_deref() == Some(*segment))
+            else {
+                return Ok(None);
+            };
+            if index + 1 < segments.len() && child.mode != "continuable" && child.mode != "one-shot"
+            {
+                return Ok(None);
+            }
+            current = child.id;
+        }
+        Ok(Some(current))
+    }
     /// The parent's persisted delegation depth (dsh
     /// `delegationDepthOf` over the live header).
     pub(super) fn parent_depth(&self, parent_id: &str) -> Result<u64, SubagentError> {
@@ -1158,19 +1339,24 @@ impl Manager {
     /// Reserves a sibling-unique child name for `parent_id` (dsh
     /// `SiblingNameReservations.reserve`): the parent's committed catalog
     /// names merged with this manager's in-flight reservations pick the
-    /// first free default `agent-N`.
+    /// requested name or the first free default `agent-N`.
     ///
     /// # Errors
     ///
     /// `CATALOG_UNAVAILABLE` when the parent's committed catalog cannot be
-    /// read (a blind reservation could duplicate a committed name). Crate
-    /// visible so the restart arm (an empty in-flight registry seeding from
-    /// the committed catalog) is testable without a provider registry.
+    /// read (a blind reservation could duplicate a committed name);
+    /// `INVALID_AGENT_NAME` / `DUPLICATE_AGENT_NAME` for a requested name.
+    /// Crate visible so the restart arm (an empty in-flight registry seeding
+    /// from the committed catalog) is testable without a provider registry.
     #[expect(
         clippy::significant_drop_tightening,
         reason = "the committed catalog names merge under the registry lock so a concurrent creation cannot reserve the same default name between the read and the pick"
     )]
-    pub(crate) fn reserve_child_name(&self, parent_id: &str) -> Result<String, SubagentError> {
+    pub(crate) fn reserve_child_name(
+        &self,
+        parent_id: &str,
+        requested: Option<&str>,
+    ) -> Result<String, SubagentError> {
         // Read the committed catalog before taking the registry lock: the
         // two locks never nest.
         let committed = self
@@ -1187,11 +1373,45 @@ impl Manager {
                     used.insert(name.clone());
                 }
             }
-            let name = crate::catalog::next_default_name(used.iter().map(String::as_str));
+            let name = match requested {
+                Some(requested) => {
+                    if !crate::catalog::is_agent_name(requested) {
+                        return Err(SubagentError::new(
+                            "INVALID_AGENT_NAME",
+                            format!(
+                                "agent name {} is invalid; use 1-32 lower-case letters, digits, or hyphens starting with a letter, other than \"lead\"",
+                                serde_json::to_string(requested).unwrap_or_default()
+                            ),
+                        ));
+                    }
+                    if used.contains(requested) {
+                        return Err(SubagentError::new(
+                            "DUPLICATE_AGENT_NAME",
+                            format!(
+                                "agent name {} is already used by another subagent you created; choose another name",
+                                serde_json::to_string(requested).unwrap_or_default()
+                            ),
+                        ));
+                    }
+                    requested.to_owned()
+                }
+                None => crate::catalog::next_default_name(used.iter().map(String::as_str)),
+            };
             used.insert(name.clone());
             name
         };
         Ok(name)
+    }
+    /// Returns a reserved name to the pool after a failed start (dsh
+    /// `SiblingNameReservation.release`).
+    pub(crate) fn release_child_name(&self, parent_id: &str, name: &str) {
+        let mut names = self
+            .catalog_names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(used) = names.get_mut(parent_id) {
+            used.remove(name);
+        }
     }
     /// Appends the durable direct-child fact to the parent log (dsh
     /// `establishCatalogChild`): a version-3 row carrying the reserved name.
@@ -1200,16 +1420,16 @@ impl Manager {
         parent_id: &str,
         child_id: &str,
         label: &str,
+        name: &str,
     ) -> Result<(), SubagentError> {
         let created_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_millis());
-        let name = self.reserve_child_name(parent_id)?;
         let row = crate::catalog::local_row(
             child_id,
             u64::try_from(created_at).unwrap_or(0),
             label,
-            &name,
+            name,
         );
         self.seams
             .session_append(parent_id, crate::wire::CATALOG_EVENT, &row)

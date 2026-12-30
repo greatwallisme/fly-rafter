@@ -182,7 +182,7 @@
       name: fr-subagent
       config:
         provider: spawn
-        model-selection: true
+        interrupt: false
     # The runtime MCP mount face (Q11A): one single-instance plugin owns
     # every ACP session's dynamic connections.
     - id: mcp-mount

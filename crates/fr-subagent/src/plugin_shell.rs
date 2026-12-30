@@ -28,7 +28,11 @@ use crate::projection_endpoint::{
 use crate::runtime::Runtime;
 use crate::wire;
 
+mod config;
 mod external;
+mod tools_face;
+use config::RowConfig;
+use tools_face::{tool_error, tool_render};
 
 /// The descriptor the loader consumes.
 const DESCRIPTOR: &[u8] = concat!(
@@ -52,99 +56,6 @@ const EVENT_ERROR_ID: u32 = 2;
 const EVENT_TOOLS_RESULT_ID: u32 = 3;
 /// Local listen-table id: one external provider run settlement.
 const EVENT_EXTERNAL_SETTLED_ID: u32 = 4;
-
-/// The parsed row config (the fr-subagent rail vocabulary): the
-/// provider the `subagent` tool starts runs on. The single fr row
-/// mounts both in-process providers; the fork twin stays fixed
-/// (PRD 19.2 item 41). Any registered name is accepted (Q7A); an
-/// unregistered name fails closed at delegation.
-struct RowConfig {
-    provider: String,
-    /// The configured delegation-depth policy (`max-depth`).
-    tool_depth: ConfiguredDepth,
-    /// Whether the advisory `list_subagent_models` tool mounts.
-    model_selection: bool,
-    /// The model-facing delegation tool name (`tool-name`).
-    tool_name: String,
-    /// Maximum live children sharing continuable parent links
-    /// (`max-active-subagents`).
-    max_active: u64,
-}
-
-impl RowConfig {
-    /// Parses the ABI v7 config bytes; the provider is required
-    /// (fail-closed, mirroring the rail), absent or JSON `null` is a
-    /// refusal.
-    fn parse(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.is_empty() {
-            return Err("fr-subagent config: provider is required".to_owned());
-        }
-        let value: serde_json::Value = serde_json::from_slice(bytes)
-            .map_err(|error| format!("fr-subagent config: {error}"))?;
-        if value.is_null() {
-            return Err("fr-subagent config: provider is required".to_owned());
-        }
-        let provider = match value.get("provider") {
-            Some(serde_json::Value::String(provider)) if !provider.is_empty() => provider.clone(),
-            Some(_) => return Err("fr-subagent config: provider must be a string".to_owned()),
-            None => return Err("fr-subagent config: provider is required".to_owned()),
-        };
-        // An explicit `null` is the schema's "key omitted" spelling (the
-        // union admits it), so it takes the same arm as an absent key.
-        let tool_depth = match value.get("max-depth") {
-            None | Some(serde_json::Value::Null) => ConfiguredDepth::HostDefault,
-            Some(serde_json::Value::String(word)) if word == "provider-managed" => {
-                ConfiguredDepth::ProviderManaged
-            }
-            Some(value) => {
-                // The same safe-integer check the wire `maxDepth` takes:
-                // a bare `as_u64` would accept values past
-                // `MAX_SAFE_INTEGER` that the rail's integer bound
-                // refuses, so a patch could install a cap no delegation
-                // can express.
-                let depth =
-                    crate::depth::assert_max_depth(Some(value)).map_err(|_wire_refusal| {
-                        // The row spells the same refusal in its own key
-                        // vocabulary (the wire text names `maxDepth`).
-                        "fr-subagent config: max-depth must be a non-negative integer or \
-                         \"provider-managed\""
-                            .to_owned()
-                    })?;
-                depth.map_or(ConfiguredDepth::HostDefault, ConfiguredDepth::Numeric)
-            }
-        };
-        let model_selection = match value.get("model-selection") {
-            None => false,
-            Some(serde_json::Value::Bool(enabled)) => *enabled,
-            Some(_) => {
-                return Err("fr-subagent config: model-selection must be a boolean".to_owned());
-            }
-        };
-        let tool_name = match value.get("tool-name") {
-            None | Some(serde_json::Value::Null) => "subagent".to_owned(),
-            Some(serde_json::Value::String(name)) if !name.is_empty() => name.clone(),
-            Some(_) => {
-                return Err("fr-subagent config: tool-name must be a non-empty string".to_owned());
-            }
-        };
-        let max_active = match value.get("max-active-subagents") {
-            None | Some(serde_json::Value::Null) => 8,
-            Some(number) => number
-                .as_u64()
-                .filter(|active| *active >= 1)
-                .ok_or_else(|| {
-                    "fr-subagent config: max-active-subagents must be a positive integer".to_owned()
-                })?,
-        };
-        Ok(Self {
-            provider,
-            tool_depth,
-            model_selection,
-            tool_name,
-            max_active,
-        })
-    }
-}
 
 /// The provider the delegation method starts runs on: the configured
 /// default for the `subagent` tool, the fixed fork provider for the
@@ -177,16 +88,22 @@ fn delegation_start_body(
     let mut request = json!({
         "parentId": caller,
         "prompt": [{ "type": "text", "text": prompt }],
-        "cwd": args.get("cwd").and_then(Value::as_str),
     });
     if let Some(max_depth) = max_depth {
         request["maxDepth"] = json!(max_depth);
     }
-    json!({
+    if let Some(preset) = args.get("agent_preset").and_then(Value::as_str) {
+        request["agentPreset"] = json!(preset);
+    }
+    let mut body = json!({
         "provider": provider,
         "label": description,
         "request": request,
-    })
+    });
+    if let Some(name) = args.get("name").and_then(Value::as_str) {
+        body["name"] = json!(name);
+    }
+    body
 }
 
 /// The shell state: the runtime service face over the continuation
@@ -202,6 +119,13 @@ pub struct ShellState {
     /// The row's model-facing delegation tool name (the depth context
     /// text names it).
     default_tool_name: String,
+    /// The row's concurrency limit (the guidance text reports it).
+    max_active: u64,
+    /// Whether this instance registers `list_subagent_models`.
+    model_discovery: bool,
+    /// The delegation tool names the guidance section interpolates
+    /// (the configured tool name plus the fixed fork twin).
+    delegation_tool_names: Vec<String>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -293,13 +217,9 @@ impl ShellState {
             | wire::METHOD_INTERRUPT_TOOL_EXECUTE => self.tool_execute(method, request),
             wire::METHOD_LIST_AGENTS_TOOL_EXECUTE => {
                 // The tools pipeline's execute frame is `{call:
-                // WireExecution}` — the same shape `tool_execute` unwraps;
-                // the listing body reads the top-level `{agent, args}`
-                // face (bug.md: passing the raw frame made the tool fail
-                // closed on every call). The reply carries the pipeline's
-                // `WireBodyReply` value arm around the entry array: a bare
-                // `{"text": …}` matches neither arm and every call fails
-                // at reply decode.
+                // WireExecution}` — the same shape `tool_execute` unwraps.
+                // The reply carries the pipeline's `WireBodyReply` value
+                // arm around the capacity + agents object.
                 let call = request
                     .get("call")
                     .ok_or_else(|| "subagent tool execute frame requires call".to_owned())?;
@@ -307,17 +227,16 @@ impl ShellState {
                     .get("agent")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "subagent tool requires a calling agent".to_owned())?;
-                let entries = self
+                match self
                     .runtime
-                    .list_agents_execute(&json!({
-                        "agent": caller,
-                        "args": call.get("arguments").cloned().unwrap_or(Value::Null),
-                    }))
-                    .map_err(|error| error_text(&error))?;
-                Ok(json!({ "value": entries }))
+                    .list_agents_execute(&json!({ "agent": caller }))
+                {
+                    Ok(value) => Ok(json!({ "value": value })),
+                    Err(error) => Ok(tool_error(&error)),
+                }
             }
             wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE => {
-                if !self.runtime.model_selection_enabled() {
+                if !self.model_discovery {
                     return Ok(json!({
                         "error": "list_subagent_models requires the model-selection setting",
                     }));
@@ -340,7 +259,8 @@ impl ShellState {
             | wire::METHOD_SUBAGENT_FORK_TOOL_RENDER
             | wire::METHOD_SEND_MESSAGE_TOOL_RENDER
             | wire::METHOD_INTERRUPT_TOOL_RENDER
-            | wire::METHOD_LIST_AGENTS_TOOL_RENDER => Ok(tool_render(method, request)),
+            | wire::METHOD_LIST_AGENTS_TOOL_RENDER
+            | wire::METHOD_WAIT_AGENT_TOOL_RENDER => Ok(tool_render(method, request)),
             wire::METHOD_FOLD_CATALOG => Ok(fold_catalog(request)),
             wire::METHOD_VIEW_CATALOG => Ok(view_catalog(request)),
             wire::METHOD_VIEW_TIMING => Ok(view_timing(request)),
@@ -355,10 +275,9 @@ impl ShellState {
             wire::METHOD_FOLD_AGENT_PRESET => Ok(fold_agent_preset_projection(request)),
             wire::METHOD_CONTEXT_DEPTH_TEXT => self.depth_context_text(request),
             wire::METHOD_CONTEXT_DELEGATION_TEXT => self.delegation_context_text(request),
+            wire::METHOD_CONTEXT_IDENTITY_TEXT => self.identity_context_text(request),
             wire::METHOD_SECTION_STRUCTURED_TEXT => self.structured_section_text(request),
-            wire::METHOD_SECTION_DELEGATION_TEXT => Ok(Value::String(
-                crate::tools::delegation_section_text().to_owned(),
-            )),
+            wire::METHOD_SECTION_DELEGATION_TEXT => self.delegation_section_text(request),
             wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE => {
                 self.structured_output_tool_execute(request)
             }
@@ -366,93 +285,6 @@ impl ShellState {
                 Ok(json!(crate::structured::render_recorded()))
             }
             other => Err(format!("fr-subagent provides no service method {other}")),
-        }
-    }
-
-    /// The three tool execute arms: the two delegation tools, the
-    /// adjacent-messaging tool, and the interrupt tool.
-    ///
-    /// # Errors
-    ///
-    /// The missing-field refusal or the coded domain refusal.
-    fn tool_execute(&self, method: u32, request: &Value) -> Result<Value, String> {
-        // The tools pipeline's execute frame is `{call: WireExecution}` —
-        // the caller is `call.agent` and the parsed arguments are
-        // `call.arguments`.
-        let call = request
-            .get("call")
-            .ok_or_else(|| "subagent tool execute frame requires call".to_owned())?;
-        let caller = call
-            .get("agent")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "subagent tool requires a calling agent".to_owned())?;
-        match method {
-            wire::METHOD_SUBAGENT_TOOL_EXECUTE | wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE => {
-                let provider = provider_for(method, &self.default_provider);
-                let args = call.get("arguments").cloned().unwrap_or(Value::Null);
-                let prompt = args
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "subagent payload requires prompt".to_owned())?;
-                let description = args
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "subagent payload requires description".to_owned())?;
-                let body = delegation_start_body(
-                    provider,
-                    caller,
-                    &args,
-                    prompt,
-                    description,
-                    self.runtime.resolve_max_depth(),
-                );
-                let reply = self
-                    .runtime
-                    .start(&body)
-                    .map_err(|error| error_text(&error))?;
-                let child_id = reply
-                    .get("childId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                // The canonical tool value matches the declared output
-                // schema (the activation contract).
-                Ok(json!({ "value": { "kind": "activation", "subagentId": child_id } }))
-            }
-            wire::METHOD_SEND_MESSAGE_TOOL_EXECUTE => {
-                let args = call.get("arguments").cloned().unwrap_or(Value::Null);
-                let target = args
-                    .get("agent_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "send_message payload requires agent_id".to_owned())?;
-                let message = args
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "send_message payload requires message".to_owned())?;
-                let reply = self
-                    .runtime
-                    .send(&json!({
-                        "sender": caller,
-                        "targetId": target,
-                        "content": [{ "type": "text", "text": message }],
-                    }))
-                    .map_err(|error| error_text(&error))?;
-                Ok(json!({ "value": reply }))
-            }
-            _ => {
-                let args = call.get("arguments").cloned().unwrap_or(Value::Null);
-                let target = args
-                    .get("agent_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "interrupt_agent payload requires agent_id".to_owned())?;
-                let reply = self
-                    .runtime
-                    .interrupt(&json!({
-                        "targetSessionId": target,
-                        "authority": { "kind": "ancestor", "agent": caller },
-                    }))
-                    .map_err(|error| error_text(&error))?;
-                Ok(json!({ "value": reply }))
-            }
         }
     }
 
@@ -679,60 +511,6 @@ fn error_text(error: &crate::domain::SubagentError) -> String {
     format!("{}: {}", error.code, error.message)
 }
 
-/// The four tool render arms (dsh `render` callbacks): the activation
-/// pair reads `value.subagentId`; the messaging pair reads
-/// `args.agent_id`; the listing arm stringifies the rendered rows.
-fn tool_render(method: u32, request: &Value) -> Value {
-    match method {
-        wire::METHOD_SUBAGENT_TOOL_RENDER | wire::METHOD_SUBAGENT_FORK_TOOL_RENDER => {
-            let value = request.get("value").cloned().unwrap_or_else(|| json!({}));
-            let subagent_id = value
-                .get("subagentId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            json!(crate::tools::render_activation(subagent_id))
-        }
-        wire::METHOD_SEND_MESSAGE_TOOL_RENDER => {
-            let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
-            let agent_id = args
-                .get("agent_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            json!(crate::tools::render_delivered(agent_id))
-        }
-        wire::METHOD_INTERRUPT_TOOL_RENDER => {
-            let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
-            let agent_id = args
-                .get("agent_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            json!(crate::tools::render_interrupt(agent_id))
-        }
-        wire::METHOD_LIST_AGENTS_TOOL_RENDER => {
-            // The render arm consumes the execute arm's entry array (dsh
-            // `render(args, entries)`); the scope rides the request args.
-            let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
-            let scope = crate::control::Scope::resolve(&args);
-            let entries = request
-                .get("value")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            json!([{
-                "type": "text",
-                "text": crate::control::render_entries(&entries, scope),
-            }])
-        }
-        _ => {
-            let value = request.get("value").cloned().unwrap_or_else(|| json!([]));
-            let text = value
-                .as_str()
-                .map_or_else(|| value.to_string(), str::to_owned);
-            json!([{ "type": "text", "text": text }])
-        }
-    }
-}
-
 pub(crate) unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
     // SAFETY: the host guarantees a cap-sized out-buffer and a writable
     // len slot (export-table contract).
@@ -789,13 +567,29 @@ pub(crate) unsafe extern "C" fn setup(
             max_active: row.max_active,
         },
     ));
-    if let Err(error) = register_all(&outbound, &manager, row.model_selection, &row.tool_name) {
-        report_diagnostic(&error);
-        return std::ptr::null_mut();
-    }
     if let Err(error) = register_builtin_providers(&manager) {
         report_diagnostic(&error);
         return std::ptr::null_mut();
+    }
+    let (inherits_parent_context, continuable) = manager.provider_description_facts(&row.provider);
+    let model_discovery = row.model_discovery;
+    let delegation_spec = crate::tools::DelegationSpec {
+        name: &row.tool_name,
+        fork: false,
+        inherits_parent_context,
+        continuable,
+        model_selection: row.model_selection,
+        model_discovery,
+        preset_choices: row.allowed_agent_presets.as_deref(),
+        preset_default: row.agent_preset.as_deref(),
+    };
+    if let Err(error) = register_all(&outbound, &manager, &delegation_spec, row.interrupt) {
+        report_diagnostic(&error);
+        return std::ptr::null_mut();
+    }
+    let mut delegation_tool_names = vec![row.tool_name.clone()];
+    if row.tool_name != "subagent_fork" {
+        delegation_tool_names.push("subagent_fork".to_owned());
     }
     // The runtime owns the manager by value; the shell reaches the
     // manager's watch-face methods through the runtime.
@@ -803,13 +597,16 @@ pub(crate) unsafe extern "C" fn setup(
         report_diagnostic("manager Arc held during setup");
         return std::ptr::null_mut();
     };
-    let runtime = Runtime::new(manager, row.tool_depth, row.model_selection);
+    let runtime = Runtime::new(manager, row.tool_depth, model_discovery);
     Box::into_raw(Box::new(ShellState {
         runtime,
         default_provider: row.provider,
         tool_depth: row.tool_depth,
         outbound,
         default_tool_name: row.tool_name,
+        max_active: row.max_active,
+        model_discovery,
+        delegation_tool_names,
     }))
     .cast::<std::ffi::c_void>()
 }
@@ -1105,7 +902,17 @@ mod tests {
         assert_eq!(row.max_active, 2);
         // The registration specs follow the configured name (the tool the
         // model sees and the depth context that names it).
-        let specs = crate::tools::tool_registration_specs(&row.tool_name);
+        let spec = crate::tools::DelegationSpec {
+            name: &row.tool_name,
+            fork: false,
+            inherits_parent_context: false,
+            continuable: true,
+            model_selection: false,
+            model_discovery: false,
+            preset_choices: None,
+            preset_default: None,
+        };
+        let specs = crate::tools::tool_registration_specs(&spec, "subagent_fork", true, false);
         let names: Vec<&str> = specs
             .iter()
             .filter_map(|spec| spec.get("name").and_then(serde_json::Value::as_str))
@@ -1161,10 +968,14 @@ mod tests {
             managed["request"].get("maxDepth").is_none(),
             "provider-managed omits the cap: {managed}"
         );
-        // The cwd argument forwards verbatim when present.
-        let with_cwd = serde_json::json!({ "prompt": "p", "description": "d", "cwd": "/work" });
-        let body = super::delegation_start_body("spawn", "p-1", &with_cwd, "p", "d", Some(1));
-        assert_eq!(body["request"]["cwd"], "/work");
+        // The 0.4 tool takes no cwd argument: the manager resolves the
+        // parent's directory; the requested name rides the body top level.
+        let with_name = serde_json::json!({
+            "prompt": "p", "description": "d", "name": "reviewer", "cwd": "/work",
+        });
+        let body = super::delegation_start_body("spawn", "p-1", &with_name, "p", "d", Some(1));
+        assert_eq!(body["name"], "reviewer");
+        assert!(body["request"].get("cwd").is_none(), "{body}");
     }
 
     #[test]
@@ -1203,13 +1014,18 @@ mod tests {
 
     #[test]
     fn list_agents_tool_execute_unwraps_the_pipeline_frame() {
-        // The tools pipeline's execute frame is `{call:{agent,arguments}}`
-        // (the shape tool_execute documents); the listing arm must unwrap
-        // the same frame instead of reading top-level fields (bug.md).
-        // The reply is the pipeline's `WireBodyReply` value arm around the
-        // declared output schema (the entry array), never a bare text
-        // object: the body decode rejects any other shape.
-        let state = test_shell();
+        // The tools pipeline's execute frame is `{call:{agent,arguments}}`;
+        // the listing arm unwraps the same frame and answers the 0.4
+        // capacity + agents object under the value arm.
+        let (seams, manager) = crate::manager_tests::harness(crate::manager::Config {
+            max_depth: 1,
+            max_active: 8,
+        });
+        crate::manager_tests::parent_fixture(&seams);
+        let child = manager
+            .start_local(&crate::manager_tests::spawn_request("research"))
+            .expect("the child starts");
+        let state = shell_over_manager(manager);
         let reply = state
             .serve(
                 wire::METHOD_LIST_AGENTS_TOOL_EXECUTE,
@@ -1217,21 +1033,19 @@ mod tests {
             )
             .expect("the listing answers over the real pipeline frame");
         let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
-        assert_eq!(parsed["value"], serde_json::json!([]));
+        assert_eq!(parsed["value"]["running"], 1);
+        assert_eq!(parsed["value"]["limit"], 8);
+        assert_eq!(
+            parsed["value"]["agents"],
+            serde_json::json!([
+                { "name": "lead", "status": "inactive", "description": "root agent" },
+                { "name": child.name, "status": "inactive", "description": "research" },
+            ])
+        );
         assert!(
             parsed.get("text").is_none(),
-            "the body value is the entry array, not a rendered text object"
+            "the body value is the capacity object, not a rendered text object"
         );
-
-        // The descendants scope rides the same frame.
-        let reply = state
-            .serve(
-                wire::METHOD_LIST_AGENTS_TOOL_EXECUTE,
-                br#"{"call":{"agent":"parent-1","arguments":{"scope":"descendants"}}}"#,
-            )
-            .expect("the descendants scope answers");
-        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
-        assert_eq!(parsed["value"], serde_json::json!([]));
 
         // A frame without the call wrapper refuses with the same shape
         // the other tool arms use.
@@ -1242,6 +1056,24 @@ mod tests {
             error.contains("requires call"),
             "the refusal names the missing frame: {error}"
         );
+    }
+
+    /// One shell over a real manager fixture (the fake seams back the
+    /// runtime faces the listing arm reads).
+    fn shell_over_manager(manager: crate::manager::Manager) -> super::ShellState {
+        let outbound = super::Outbound::new(fake_host_answering(b"{}", dougong_abi::STATUS_OK));
+        let runtime =
+            super::Runtime::new(manager, crate::manager::ConfiguredDepth::HostDefault, false);
+        super::ShellState {
+            runtime,
+            default_provider: "spawn".to_owned(),
+            tool_depth: crate::manager::ConfiguredDepth::HostDefault,
+            outbound,
+            default_tool_name: "subagent".to_owned(),
+            max_active: 8,
+            model_discovery: false,
+            delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
+        }
     }
 
     /// A refused session read must not be read as "depth zero": with a
@@ -1295,43 +1127,47 @@ mod tests {
 
     #[test]
     fn list_agents_render_projects_the_entries_into_dsh_lines() {
-        // The render endpoint consumes the execute arm's entry array and
-        // answers one text block (the dsh `render(args, entries)` arm).
+        // The render endpoint consumes the execute arm's capacity +
+        // agents object and answers one text block (dsh `render`).
         let state = test_shell();
         let reply = state
             .serve(
                 wire::METHOD_LIST_AGENTS_TOOL_RENDER,
-                br#"{"args":{},"value":[]}"#,
+                br#"{"args":{},"value":{"running":0,"limit":8,"agents":[]}}"#,
             )
             .expect("the empty listing renders");
         let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
         assert_eq!(
             parsed,
-            serde_json::json!([{ "type": "text", "text": "(no subagents)" }])
+            serde_json::json!([{ "type": "text", "text": "Subagent capacity: running=0, limit=8" }])
         );
 
-        let entries = serde_json::json!([
-            { "kind": "child", "id": "child-1", "label": "research", "status": "running",
-              "parent": "root-1", "depth": 1 },
-            { "kind": "child", "id": "child-2", "label": "review", "status": "inactive",
-              "parent": "child-1", "depth": 2 },
-            { "kind": "diagnostic", "id": "child-3", "reason": "corrupt",
-              "parent": "child-1", "depth": 2 },
-        ]);
-        let frame = serde_json::json!({ "args": { "scope": "descendants" }, "value": entries });
+        let frame = serde_json::json!({
+            "args": {},
+            "value": {
+                "running": 1,
+                "limit": 8,
+                "agents": [
+                    { "name": "lead", "status": "inactive", "description": "root agent" },
+                    { "name": "reviewer", "status": "running", "description": "research" },
+                    { "name": "reviewer/checker", "status": "corrupt" },
+                ],
+            },
+        });
         let reply = state
             .serve(
                 wire::METHOD_LIST_AGENTS_TOOL_RENDER,
                 &serde_json::to_vec(&frame).expect("the frame encodes"),
             )
-            .expect("the descendants listing renders");
+            .expect("the listing renders");
         let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
         assert_eq!(
             parsed[0]["text"],
             serde_json::json!(
-                "child-1 [running] parent=root-1 depth=1 — research\n\
-                 child-2 [inactive] parent=child-1 depth=2 — review\n\
-                 child-3 [diagnostic: corrupt] parent=child-1 depth=2"
+                "Subagent capacity: running=1, limit=8\n\
+                 lead [inactive] — root agent\n\
+                 reviewer [running] — research\n\
+                 reviewer/checker [corrupt]"
             )
         );
     }
@@ -1382,6 +1218,9 @@ mod tests {
             tool_depth,
             outbound,
             default_tool_name: "subagent".to_owned(),
+            max_active: 8,
+            model_discovery: false,
+            delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
         }
     }
 
@@ -1713,6 +1552,9 @@ mod view_tests {
                 tool_depth: crate::manager::ConfiguredDepth::HostDefault,
                 outbound,
                 default_tool_name: "subagent".to_owned(),
+                max_active: 8,
+                model_discovery: false,
+                delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
             },
             child,
         )

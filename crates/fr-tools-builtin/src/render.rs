@@ -279,6 +279,18 @@ fn stream_value(stream: Option<&Value>) -> String {
     )
 }
 
+/// The push-state part of one projection view request (`{state}`).
+///
+/// # Errors
+///
+/// Returns the shape refusal text when the payload carries no state.
+pub(crate) fn state_of(request: &Value) -> Result<Value, String> {
+    request
+        .get("state")
+        .cloned()
+        .ok_or_else(|| "projection view requires a state".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

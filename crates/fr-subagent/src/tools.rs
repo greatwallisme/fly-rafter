@@ -1,16 +1,16 @@
-// Rust guideline compliant 2026-11-06
-//! The six model-facing tool definitions (dsh `tool-subagent`,
-//! `tool-subagent-control`, and `list-models.ts` 1:1).
+// Rust guideline compliant 2026-12-30
+//! The model-facing subagent tool definitions (dsh 0.4.0-rc.1
+//! `tool-subagent`, `tool-subagent-control`, and `list-models.ts` 1:1).
 //!
 //! The schema shapes, the verbatim descriptions, the render arms, and
-//! the execution bodies over the runtime face. The tool schemas ride the
-//! dsh `docs/tool-catalog.md` rows the builtin-tools contract freezes;
-//! the definitions here are pure data plus thin manager calls so the
-//! definition-level pins bind without a loaded composition.
+//! the execution bodies over the runtime face. The definitions here are
+//! pure data plus thin manager calls so the definition-level pins bind
+//! without a loaded composition.
 
 use serde_json::{Value, json};
 
 use crate::manager::ConfiguredDepth;
+use crate::tool_texts_v4 as texts;
 use crate::wire;
 
 /// The delegation execution mode (the dsh `isConcurrencySafe` faces):
@@ -28,9 +28,9 @@ pub enum ExecutionMode {
 #[derive(Debug, Clone)]
 pub struct ToolDefinition {
     /// The model-facing name.
-    pub name: &'static str,
+    pub name: String,
     /// The model-facing description.
-    pub description: &'static str,
+    pub description: String,
     /// The raw JSON-Schema parameters object.
     pub parameters: Value,
     /// The canonical output contract.
@@ -39,64 +39,60 @@ pub struct ToolDefinition {
     pub mode: ExecutionMode,
 }
 
-/// The spawn tool's standalone wording (dsh `providerWording(false)`,
-/// verbatim; the generated catalog constant).
-pub const SUBAGENT_DESCRIPTION: &str = crate::catalog_gen::SUBAGENT_DESCRIPTION;
-
-/// The fork tool's inherited-context wording (dsh `providerWording(true)`,
-/// verbatim).
-pub const SUBAGENT_FORK_DESCRIPTION: &str = "Delegate a task to a subagent that inherits this \
-conversation: a child agent seeded with all completed turns so far (it does not see the current \
-in-flight turn). Use this when the subtask builds on this conversation's context — a follow-up \
-analysis, a review, a continuation — without consuming this conversation's context for the work \
-itself. You receive its result, not its intermediate steps. This tool starts an independently \
-managed subagent and immediately returns its id. The runtime notifies you when it finishes. The \
-child reports results with `send_message`; use `send_message` to steer it while running or \
-continue its conversation after it finishes.";
-
-/// One generated catalog table, decoded (the constant is compile-time
-/// text, so a decode failure is unreachable by construction).
-fn catalog_parameters(table: &str) -> Value {
-    serde_json::from_str(table).expect("the generated tool table decodes")
+/// The inputs that derive one delegation tool's 0.4 definition.
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "1:1 port of the dsh tool-subagent config flags; the flags travel as one configuration unit"
+)]
+pub struct DelegationSpec<'a> {
+    /// The model-facing tool name (`subagent` or the configured name).
+    pub name: &'a str,
+    /// Whether the tool delegates to the fork (inherited-context) provider.
+    pub fork: bool,
+    /// Whether the provider seeds the parent conversation.
+    pub inherits_parent_context: bool,
+    /// Whether the provider is a local continuable backend.
+    pub continuable: bool,
+    /// Whether this instance exposes optional route fields.
+    pub model_selection: bool,
+    /// Whether this instance registers `list_subagent_models`.
+    pub model_discovery: bool,
+    /// The advertised preset ids (`allowedAgentPresets`).
+    pub preset_choices: Option<&'a [String]>,
+    /// The default preset id (`agentPreset`).
+    pub preset_default: Option<&'a str>,
 }
 
-/// The `subagent` tool parameters (dsh tool-subagent schema; the fork
-/// twin shares the three-parameter shape in the headless composition).
-///
-/// The root object is implicitly open: dsh compiles the parameter map with
-/// `parameterSchemaSpecToJsonSchema`, which emits no root
-/// `additionalProperties` override (the JSON Schema open default).
+/// Builds the delegation tool definition (`subagent`/`subagent_fork`).
 #[must_use]
-pub fn delegation_parameters() -> Value {
-    catalog_parameters(crate::catalog_gen::SUBAGENT_PARAMETERS_JSON)
-}
-
-/// The fork twin's prompt parameter reuses the inherited wording (dsh
-/// `providerWording(true).promptDescription`, verbatim).
-pub const FORK_PROMPT_DESCRIPTION: &str = "The task for the subagent. It already sees this \
-conversation's completed turns, so build on them freely and state only what is new.";
-
-/// The activation output contract (dsh `subagent` output schema).
-#[must_use]
-pub fn activation_output_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "kind": { "type": "string", "const": "activation" },
-            "subagentId": { "type": "string" },
-        },
-        "required": ["kind", "subagentId"],
-    })
+pub fn delegation_definition(spec: &DelegationSpec<'_>) -> ToolDefinition {
+    ToolDefinition {
+        name: spec.name.to_owned(),
+        description: texts::delegation_description(
+            spec.inherits_parent_context,
+            spec.continuable,
+            spec.model_selection,
+        ),
+        parameters: texts::delegation_parameters(
+            spec.fork,
+            spec.preset_choices,
+            spec.preset_default,
+            spec.model_selection,
+            spec.model_discovery,
+        ),
+        output_schema: texts::activation_output_schema(),
+        mode: ExecutionMode::Parallel,
+    }
 }
 
 /// The `send_message` definition (dsh tool-subagent-control, verbatim).
 #[must_use]
 pub fn send_message_definition() -> ToolDefinition {
     ToolDefinition {
-        name: "send_message",
-        description: crate::catalog_gen::SEND_MESSAGE_DESCRIPTION,
-        parameters: catalog_parameters(crate::catalog_gen::SEND_MESSAGE_PARAMETERS_JSON),
+        name: "send_message".to_owned(),
+        description: texts::SEND_MESSAGE_DESCRIPTION.to_owned(),
+        parameters: texts::send_message_parameters(),
         output_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -113,9 +109,9 @@ pub fn send_message_definition() -> ToolDefinition {
 #[must_use]
 pub fn interrupt_agent_definition() -> ToolDefinition {
     ToolDefinition {
-        name: "interrupt_agent",
-        description: crate::catalog_gen::INTERRUPT_AGENT_DESCRIPTION,
-        parameters: catalog_parameters(crate::catalog_gen::INTERRUPT_AGENT_PARAMETERS_JSON),
+        name: "interrupt_agent".to_owned(),
+        description: texts::INTERRUPT_AGENT_DESCRIPTION.to_owned(),
+        parameters: texts::interrupt_agent_parameters(),
         output_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -132,12 +128,22 @@ pub fn interrupt_agent_definition() -> ToolDefinition {
 #[must_use]
 pub fn list_agents_definition() -> ToolDefinition {
     ToolDefinition {
-        name: "list_agents",
-        description: crate::catalog_gen::LIST_AGENTS_DESCRIPTION,
-        parameters: catalog_parameters(crate::catalog_gen::LIST_AGENTS_PARAMETERS_JSON),
-        output_schema: json!({
-            "type": "array",
-        }),
+        name: "list_agents".to_owned(),
+        description: texts::LIST_AGENTS_DESCRIPTION.to_owned(),
+        parameters: json!({ "type": "object", "properties": {} }),
+        output_schema: texts::list_agents_output_schema(),
+        mode: ExecutionMode::Exclusive,
+    }
+}
+
+/// The `wait_agent` definition (dsh wait-agent.ts, verbatim).
+#[must_use]
+pub fn wait_agent_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: "wait_agent".to_owned(),
+        description: texts::WAIT_AGENT_DESCRIPTION.to_owned(),
+        parameters: texts::wait_agent_parameters(),
+        output_schema: texts::wait_agent_output_schema(),
         mode: ExecutionMode::Exclusive,
     }
 }
@@ -146,9 +152,9 @@ pub fn list_agents_definition() -> ToolDefinition {
 #[must_use]
 pub fn list_subagent_models_definition() -> ToolDefinition {
     ToolDefinition {
-        name: "list_subagent_models",
-        description: crate::catalog_gen::LIST_SUBAGENT_MODELS_DESCRIPTION,
-        parameters: catalog_parameters(crate::catalog_gen::LIST_SUBAGENT_MODELS_PARAMETERS_JSON),
+        name: "list_subagent_models".to_owned(),
+        description: texts::LIST_SUBAGENT_MODELS_DESCRIPTION.to_owned(),
+        parameters: texts::list_subagent_models_parameters(),
         output_schema: json!({ "type": "string" }),
         mode: ExecutionMode::Exclusive,
     }
@@ -309,72 +315,48 @@ pub fn list_subagent_models(
     ))
 }
 
-/// The `subagent` tool definition (the spawn provider binding).
+/// The `subagent` render arm (dsh: `started subagent <name>`).
 #[must_use]
-pub fn subagent_definition() -> ToolDefinition {
-    ToolDefinition {
-        name: "subagent",
-        description: SUBAGENT_DESCRIPTION,
-        parameters: delegation_parameters(),
-        output_schema: activation_output_schema(),
-        mode: ExecutionMode::Parallel,
-    }
-}
-
-/// The `subagent_fork` tool definition (the fork provider binding).
-#[must_use]
-pub fn subagent_fork_definition() -> ToolDefinition {
-    ToolDefinition {
-        name: "subagent_fork",
-        description: SUBAGENT_FORK_DESCRIPTION,
-        parameters: fork_parameters(),
-        output_schema: activation_output_schema(),
-        mode: ExecutionMode::Parallel,
-    }
-}
-
-/// The fork twin's parameters (the shared shape with the inherited
-/// prompt wording).
-#[must_use]
-pub fn fork_parameters() -> Value {
-    let mut parameters = delegation_parameters();
-    parameters["properties"]["prompt"]["description"] = json!(FORK_PROMPT_DESCRIPTION);
-    parameters
-}
-
-/// The `subagent` render arm (dsh: `started subagent <id>`).
-#[must_use]
-pub fn render_activation(subagent_id: &str) -> Vec<Value> {
+pub fn render_activation(name: &str) -> Vec<Value> {
     vec![json!({
         "type": "text",
-        "text": format!("started subagent {subagent_id}"),
+        "text": format!("started subagent {name}"),
     })]
 }
 
-/// The `send_message` render arm (dsh: `message delivered to agent <id>`).
+/// The `send_message` render arm (dsh: `message delivered to agent <agent>`).
 #[must_use]
-pub fn render_delivered(agent_id: &str) -> Vec<Value> {
+pub fn render_delivered(agent: &str) -> Vec<Value> {
     vec![json!({
         "type": "text",
-        "text": format!("message delivered to agent {agent_id}"),
+        "text": format!("message delivered to agent {agent}"),
     })]
 }
 
-/// The `interrupt_agent` render arm (dsh: `interrupt requested for agent <id>`).
+/// The `interrupt_agent` render arm (dsh: `interrupt requested for agent <agent>`).
 #[must_use]
-pub fn render_interrupt(agent_id: &str) -> Vec<Value> {
+pub fn render_interrupt(agent: &str) -> Vec<Value> {
     vec![json!({
         "type": "text",
-        "text": format!("interrupt requested for agent {agent_id}"),
+        "text": format!("interrupt requested for agent {agent}"),
     })]
 }
 
-/// The delegation-batch system-prompt section text (dsh
-/// `tool:subagent` section, the M1 visible set verbatim).
+/// The `wait_agent` render arm (dsh: `JSON.stringify(value)`).
 #[must_use]
-pub const fn delegation_section_text() -> &'static str {
-    "Start independent delegations with `subagent` or `subagent_fork` together in one assistant \
-message and continue useful work while they run."
+pub fn render_wait(value: &Value) -> Vec<Value> {
+    vec![json!({
+        "type": "text",
+        "text": serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned()),
+    })]
+}
+
+/// The delegation-batch system-prompt section text for the visible
+/// delegation tool names and the configured concurrency limit (dsh
+/// `tool:subagent` guidance template).
+#[must_use]
+pub fn delegation_section_text(visible_names: &[String], max_active: u64) -> String {
+    texts::guidance_text(visible_names, max_active)
 }
 
 /// The depth-context text at the cap (dsh `tool:subagent:depth` text).
@@ -394,6 +376,50 @@ pub fn depth_context_text(tool_name: &str, depth: u64, max_depth: Option<u64>) -
         "Delegation depth for `{tool_name}`: current {depth}, maximum {max_depth}, remaining \
          levels 0. Do not call `{tool_name}` at this depth; carry out the work directly."
     )
+}
+
+/// The `subagent:identity` context text (dsh `tool-subagent-control`):
+/// the member's name and creator in the collaboration tree, or the
+/// unavailable-root fallback carrying the raw agent id.
+#[must_use]
+pub fn identity_text(names: Option<&crate::manager::MemberNames>, agent_id: &str) -> String {
+    let encoded = |value: &str| serde_json::to_string(value).unwrap_or_default();
+    let Some(names) = names else {
+        return format!(
+            "{}{}{}",
+            texts::IDENTITY_UNAVAILABLE_PREFIX,
+            encoded(agent_id),
+            texts::IDENTITY_UNAVAILABLE_SUFFIX
+        );
+    };
+    let mut text = names.parent.as_ref().map_or_else(
+        || {
+            format!(
+                "{}{}.",
+                texts::IDENTITY_ROOT_PREFIX,
+                encoded(&names.self_name)
+            )
+        },
+        |parent| {
+            format!(
+                "{}{}{}{}{}{}.",
+                texts::IDENTITY_SUBAGENT_PREFIX,
+                encoded(parent),
+                texts::IDENTITY_NAME_SEPARATOR,
+                encoded(&names.self_name),
+                texts::IDENTITY_TREE_ROOT_PREFIX,
+                encoded(texts::ROOT_AGENT_NAME)
+            )
+        },
+    );
+    let mut guidance = vec![texts::IDENTITY_GUIDANCE_MESSAGE.to_owned()];
+    if names.parent.is_some() {
+        guidance.push(texts::IDENTITY_GUIDANCE_RESULT.to_owned());
+    }
+    guidance.push(texts::IDENTITY_GUIDANCE_LIST.to_owned());
+    text.push_str("\n\n");
+    text.push_str(&guidance.join("\n"));
+    text
 }
 
 /// The mount-time provider configuration assertion (dsh
@@ -430,63 +456,87 @@ pub fn assert_provider_configuration(
 /// decide the return-guidance arm.
 pub const ADJACENT_TOOL_MARK: &str = "dsh.subagent.adjacentAgentSendMessageTool";
 
-/// Lists the six tool wire registrations for the setup arm (the
+/// Lists the tool wire registrations for the setup arm (the
 /// registration documents the tools service consumes; the execute and
 /// render endpoints point back at this plugin's service selectors).
 #[must_use]
-pub fn tool_registration_specs(tool_name: &str) -> Vec<Value> {
-    let endpoint = |method: u32| json!({ "service": wire::SERVICE_NAME, "method": method });
-    let spec = |name: &str, definition: &ToolDefinition, execute: u32, render: u32| {
+pub fn tool_registration_specs(
+    spec: &DelegationSpec<'_>,
+    fork_name: &str,
+    interrupt: bool,
+    model_discovery: bool,
+) -> Vec<Value> {
+    let endpoint = |service: &str, method: u32| json!({ "service": service, "method": method });
+    let subagent_endpoint = |method: u32| endpoint(wire::SERVICE_NAME, method);
+    let spec_value = |definition: &ToolDefinition, execute: Value, render: Value| {
         json!({
-            "name": name,
+            "name": definition.name,
             "description": definition.description,
             "parameters": definition.parameters,
             "output": {
                 "schema": definition.output_schema,
-                "render": endpoint(render),
+                "render": render,
             },
-            "execute": endpoint(execute),
+            "execute": execute,
             "isConcurrencySafe": definition.mode == ExecutionMode::Parallel,
         })
     };
-    vec![
-        spec(
-            tool_name,
-            &subagent_definition(),
-            wire::METHOD_SUBAGENT_TOOL_EXECUTE,
-            wire::METHOD_SUBAGENT_TOOL_RENDER,
+    let mut specs = vec![
+        spec_value(
+            &delegation_definition(spec),
+            subagent_endpoint(wire::METHOD_SUBAGENT_TOOL_EXECUTE),
+            subagent_endpoint(wire::METHOD_SUBAGENT_TOOL_RENDER),
         ),
-        spec(
-            "subagent_fork",
-            &subagent_fork_definition(),
-            wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE,
-            wire::METHOD_SUBAGENT_FORK_TOOL_RENDER,
+        spec_value(
+            &delegation_definition(&DelegationSpec {
+                name: fork_name,
+                fork: true,
+                inherits_parent_context: true,
+                continuable: true,
+                model_selection: false,
+                model_discovery: false,
+                preset_choices: None,
+                preset_default: None,
+            }),
+            subagent_endpoint(wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE),
+            subagent_endpoint(wire::METHOD_SUBAGENT_FORK_TOOL_RENDER),
         ),
-        spec(
-            "send_message",
+        spec_value(
             &send_message_definition(),
-            wire::METHOD_SEND_MESSAGE_TOOL_EXECUTE,
-            wire::METHOD_SEND_MESSAGE_TOOL_RENDER,
+            subagent_endpoint(wire::METHOD_SEND_MESSAGE_TOOL_EXECUTE),
+            subagent_endpoint(wire::METHOD_SEND_MESSAGE_TOOL_RENDER),
         ),
-        spec(
-            "interrupt_agent",
-            &interrupt_agent_definition(),
-            wire::METHOD_INTERRUPT_TOOL_EXECUTE,
-            wire::METHOD_INTERRUPT_TOOL_RENDER,
-        ),
-        spec(
-            "list_agents",
+        spec_value(
             &list_agents_definition(),
-            wire::METHOD_LIST_AGENTS_TOOL_EXECUTE,
-            wire::METHOD_LIST_AGENTS_TOOL_RENDER,
+            subagent_endpoint(wire::METHOD_LIST_AGENTS_TOOL_EXECUTE),
+            subagent_endpoint(wire::METHOD_LIST_AGENTS_TOOL_RENDER),
         ),
-        spec(
-            "list_subagent_models",
+    ];
+    if interrupt {
+        specs.push(spec_value(
+            &interrupt_agent_definition(),
+            subagent_endpoint(wire::METHOD_INTERRUPT_TOOL_EXECUTE),
+            subagent_endpoint(wire::METHOD_INTERRUPT_TOOL_RENDER),
+        ));
+    }
+    // The inbox wait body lives in fr-tools-builtin (its instance lock is
+    // off the inbox wake path); the render stays on this plugin.
+    specs.push(spec_value(
+        &wait_agent_definition(),
+        endpoint(
+            fr_wire::services::builtin::SERVICE_NAME,
+            fr_wire::services::builtin::METHOD_SUBAGENT_WAIT,
+        ),
+        subagent_endpoint(wire::METHOD_WAIT_AGENT_TOOL_RENDER),
+    ));
+    if model_discovery {
+        specs.push(spec_value(
             &list_subagent_models_definition(),
-            wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE,
-            wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_RENDER,
-        ),
-    ]
+            subagent_endpoint(wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE),
+            subagent_endpoint(wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_RENDER),
+        ));
+    }
+    specs
 }
 
 /// The structured-output tool registration (mounted per requesting
@@ -529,22 +579,24 @@ pub fn execute_delegation(
         .get("prompt")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let request = json!({
+    let mut request = json!({
         "provider": provider,
         "label": args.get("description").and_then(Value::as_str).unwrap_or_default(),
         "request": {
             "parentId": caller,
             "prompt": [{ "type": "text", "text": prompt }],
-            "cwd": args.get("cwd").and_then(Value::as_str),
         },
     });
+    if let Some(name) = args.get("name").and_then(Value::as_str) {
+        request["name"] = json!(name);
+    }
     let reply = runtime.start(&request).map_err(|error| error.message)?;
-    let child_id = reply
-        .get("childId")
+    let name = reply
+        .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    Ok(json!({ "kind": "activation", "subagentId": child_id }))
+    Ok(json!({ "kind": "activation", "name": name }))
 }
 
 /// The `structured_output` guard check the manager's admission arm
@@ -583,6 +635,19 @@ pub const fn service_name() -> &'static str {
 mod tests {
     use super::*;
 
+    fn spec(name: &str, fork: bool) -> DelegationSpec<'_> {
+        DelegationSpec {
+            name,
+            fork,
+            inherits_parent_context: fork,
+            continuable: true,
+            model_selection: false,
+            model_discovery: false,
+            preset_choices: None,
+            preset_default: None,
+        }
+    }
+
     /// The tool parameter roots are implicitly open: dsh compiles the
     /// parameter map through `parameterSchemaSpecToJsonSchema`, which
     /// emits no root `additionalProperties` override, so a closed root
@@ -590,10 +655,14 @@ mod tests {
     #[test]
     fn parameter_roots_are_open() {
         for (name, parameters) in [
-            ("subagent", delegation_parameters()),
+            (
+                "subagent",
+                texts::delegation_parameters(false, None, None, false, false),
+            ),
             ("send_message", send_message_definition().parameters),
             ("interrupt_agent", interrupt_agent_definition().parameters),
             ("list_agents", list_agents_definition().parameters),
+            ("wait_agent", wait_agent_definition().parameters),
             (
                 "list_subagent_models",
                 list_subagent_models_definition().parameters,
@@ -607,81 +676,82 @@ mod tests {
     }
 
     #[test]
-    fn subagent_family_pins_the_catalog_tables() {
-        let frozen = |table: &str| {
-            serde_json::from_str::<Value>(table).expect("the generated catalog table parses")
-        };
-        let cases = [
-            (
-                super::subagent_definition(),
-                crate::catalog_gen::SUBAGENT_DESCRIPTION,
-                crate::catalog_gen::SUBAGENT_PARAMETERS_JSON,
-            ),
-            (
-                super::send_message_definition(),
-                crate::catalog_gen::SEND_MESSAGE_DESCRIPTION,
-                crate::catalog_gen::SEND_MESSAGE_PARAMETERS_JSON,
-            ),
-            (
-                super::interrupt_agent_definition(),
-                crate::catalog_gen::INTERRUPT_AGENT_DESCRIPTION,
-                crate::catalog_gen::INTERRUPT_AGENT_PARAMETERS_JSON,
-            ),
-            (
-                super::list_agents_definition(),
-                crate::catalog_gen::LIST_AGENTS_DESCRIPTION,
-                crate::catalog_gen::LIST_AGENTS_PARAMETERS_JSON,
-            ),
-            (
-                super::list_subagent_models_definition(),
-                crate::catalog_gen::LIST_SUBAGENT_MODELS_DESCRIPTION,
-                crate::catalog_gen::LIST_SUBAGENT_MODELS_PARAMETERS_JSON,
-            ),
-        ];
-        for (definition, description, parameters) in cases {
-            assert_eq!(
-                definition.description, description,
-                "{} carries the catalog description verbatim",
-                definition.name
-            );
-            assert_eq!(
-                definition.parameters,
-                frozen(parameters),
-                "{} carries the catalog parameter table",
-                definition.name
-            );
-        }
-        assert_eq!(
-            super::subagent_definition().mode,
-            super::ExecutionMode::Parallel
-        );
-        assert_eq!(
-            super::subagent_fork_definition().mode,
-            super::ExecutionMode::Parallel
-        );
-        for definition in [
-            super::send_message_definition(),
-            super::interrupt_agent_definition(),
-            super::list_agents_definition(),
-            super::list_subagent_models_definition(),
-        ] {
-            assert_eq!(
-                definition.mode,
-                super::ExecutionMode::Exclusive,
-                "{} is fail-closed exclusive",
-                definition.name
-            );
-        }
-        // The section text composes the dsh template with the visible pair.
-        let composed = format!(
-            "{}`subagent` or `subagent_fork`{}",
-            crate::catalog_gen::SUBAGENT_SECTION_TEXT_HEAD,
-            crate::catalog_gen::SUBAGENT_SECTION_TEXT_TAIL
-        );
-        assert_eq!(super::delegation_section_text(), composed);
+    fn the_delegation_description_carries_the_runtime_suffix() {
+        let spawn = delegation_definition(&spec("subagent", false));
+        assert!(spawn.description.starts_with(texts::SPAWN_DESCRIPTION_BASE));
+        assert!(spawn.description.ends_with(texts::CONTINUABLE_SUFFIX));
+        assert!(spawn.description.contains(texts::RUNTIME_SUFFIX));
+        let fork = delegation_definition(&spec("subagent_fork", true));
+        assert!(fork.description.starts_with(texts::FORK_DESCRIPTION_BASE));
+        let external = delegation_definition(&DelegationSpec {
+            continuable: false,
+            ..spec("subagent", false)
+        });
         assert!(
-            (1000.0..=3000.0).contains(&crate::outbound::DELEGATION_SECTION_ORDER),
-            "the tool:subagent section order sits in the catalog band"
+            external
+                .description
+                .ends_with(texts::NON_CONTINUABLE_SUFFIX)
+        );
+    }
+
+    #[test]
+    fn the_delegation_parameters_follow_the_provider_wording() {
+        let spawn = texts::delegation_parameters(false, None, None, false, false);
+        assert!(spawn["properties"].get("name").is_some());
+        assert!(spawn["properties"].get("cwd").is_none());
+        assert_eq!(spawn["required"], json!(["description", "prompt"]));
+        assert_eq!(
+            spawn["properties"]["prompt"]["description"],
+            json!(texts::SPAWN_PROMPT_DESCRIPTION)
+        );
+        let fork = texts::delegation_parameters(true, None, None, false, false);
+        assert_eq!(
+            fork["properties"]["prompt"]["description"],
+            json!(texts::FORK_PROMPT_DESCRIPTION)
+        );
+    }
+
+    #[test]
+    fn the_list_agents_definition_has_no_parameters_and_capacity_output() {
+        let definition = list_agents_definition();
+        assert_eq!(
+            definition.parameters,
+            json!({ "type": "object", "properties": {} })
+        );
+        assert_eq!(
+            definition.output_schema["required"],
+            json!(["running", "limit", "agents"])
+        );
+    }
+
+    #[test]
+    fn the_identity_text_matches_the_dsh_shapes() {
+        let root = crate::manager::MemberNames {
+            self_name: "lead".to_owned(),
+            parent: None,
+        };
+        assert_eq!(
+            identity_text(Some(&root), "root-1"),
+            "You are the root agent. Your name is \"lead\".\n\n\
+             To message other agents, use send_message({ agent: \"<agent-name>\", message: \"...\" }).\n\
+             Use list_agents({}) to find your collaborator agents and their names."
+        );
+        let child = crate::manager::MemberNames {
+            self_name: "reviewer/checker".to_owned(),
+            parent: Some("reviewer".to_owned()),
+        };
+        assert_eq!(
+            identity_text(Some(&child), "c1"),
+            "You are a subagent delegated by agent \"reviewer\".\n\
+             Your name is \"reviewer/checker\".\n\
+             The root agent of your collaboration tree is \"lead\".\n\n\
+             To message other agents, use send_message({ agent: \"<agent-name>\", message: \"...\" }).\n\
+             When you finish, use send_message to send a self-contained result to the agent that delegated you. Message any agent as soon as a finding changes what it should do next; sending a message does not end your turn.\n\
+             Use list_agents({}) to find your collaborator agents and their names."
+        );
+        assert_eq!(
+            identity_text(None, "c1"),
+            "Your agent id is \"c1\". Your subagent tree root is unavailable. Continue independent work; subagent discovery and messaging require an active root."
         );
     }
 

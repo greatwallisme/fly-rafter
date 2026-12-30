@@ -25,6 +25,7 @@
 - `src/shell_env.rs` — `ShellEnvRegistry`：五内置键（`with_launch_profile()` 读取 `FR_PROFILE`/`FR_PROFILE_DIR` 成对注入）、dsh contributor 拒绝族、`StaticContributor` wire 信封解码。
 - `src/catalog_gen.rs` / `src/verify.rs` — 工具目录常量（生成物，禁止手改）与冻结校验。
 - `src/schedule_forward.rs` / `src/schedule_schema.rs` / `src/schedule_texts.rs` — dsh 0.4 `schedule_create/list/view/edit` 工具转发、schema 与逐字文案（服务在 `fr-schedule`）。
+- `src/subagent_wait.rs` — `wait_agent` 工具体（`builtin-tools#METHOD_SUBAGENT_WAIT=931`）：轮询调用方 `inbox` 投影状态（`session-projections#STATE_OF`）并用 `SESSION_READ` live 探针检查存活；放在本插件以避免 `fr-subagent` 实例锁阻塞 inbox 唤醒路径。
 
 ## 数据流与状态机
 

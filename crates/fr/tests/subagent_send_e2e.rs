@@ -256,7 +256,7 @@ impl DynamicMessages {
                                     "call_send_1",
                                     "send_message",
                                     &json!({
-                                        "agent_id": id,
+                                        "agent": id,
                                         "message": "hello from parent"
                                     }),
                                 )

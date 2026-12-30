@@ -7,7 +7,7 @@
 
 use serde_json::{Value, json};
 
-use crate::control::{self, Scope};
+use crate::control;
 use crate::domain::SubagentError;
 use crate::manager::{ConfiguredDepth, DeliveryMode, InterruptAuthority, Manager, StartRequest};
 use crate::{catalog, depth, descriptor};
@@ -19,19 +19,19 @@ pub struct Runtime {
     pub manager: Manager,
     /// The delegation tool's configured depth policy.
     tool_depth: ConfiguredDepth,
-    /// The model-selection capability (the `list_subagent_models`
+    /// The model-discovery capability (the `list_subagent_models`
     /// mount decision).
-    model_selection: bool,
+    model_discovery: bool,
 }
 
 impl Runtime {
     /// One runtime over a built manager.
     #[must_use]
-    pub const fn new(manager: Manager, tool_depth: ConfiguredDepth, model_selection: bool) -> Self {
+    pub const fn new(manager: Manager, tool_depth: ConfiguredDepth, model_discovery: bool) -> Self {
         Self {
             manager,
             tool_depth,
-            model_selection,
+            model_discovery,
         }
     }
 
@@ -42,11 +42,10 @@ impl Runtime {
         self.tool_depth.resolve(self.manager.config().max_depth)
     }
 
-    /// Whether the model-selection tool mounts (dsh
-    /// `modelSelectionSettings`).
+    /// Whether the discovery tool mounts (dsh `modelDiscovery`).
     #[must_use]
-    pub const fn model_selection_enabled(&self) -> bool {
-        self.model_selection
+    pub const fn model_discovery_enabled(&self) -> bool {
+        self.model_discovery
     }
 
     /// Serves `startActivation` (`METHOD_START`).
@@ -67,6 +66,7 @@ impl Runtime {
         let start = StartRequest {
             provider: provider.to_owned(),
             label: label.to_owned(),
+            name: optional_string(request, "name"),
             child_id: optional_string(request, "childId"),
             parent_id,
             prompt,
@@ -106,6 +106,7 @@ impl Runtime {
         };
         Ok(json!({
             "childId": receipt.child_id,
+            "name": receipt.name,
             "messageId": receipt.message_id,
         }))
     }
@@ -161,9 +162,7 @@ impl Runtime {
         let target = string_field(request, "targetSessionId")?.to_owned();
         let authority = request.get("authority").cloned().unwrap_or(Value::Null);
         let authority = match authority.get("kind").and_then(Value::as_str) {
-            Some("user") => InterruptAuthority::User {
-                parent_session_id: string_field(&authority, "parentSessionId")?.to_owned(),
-            },
+            Some("user") => InterruptAuthority::User,
             _ => InterruptAuthority::Ancestor {
                 agent: string_field(&authority, "agent")?.to_owned(),
             },
@@ -249,40 +248,32 @@ impl Runtime {
         Ok(json!({ "root": root }))
     }
 
-    /// Serves the descendant listing tool body (`METHOD_LIST_AGENTS_TOOL_EXECUTE`).
+    /// Serves the `list_agents` tool body (`METHOD_LIST_AGENTS_TOOL_EXECUTE`):
+    /// the caller's entire subagent tree plus shared capacity (dsh
+    /// `list-agents.ts` `execute`).
     ///
     /// # Errors
     ///
-    /// The listing refusal JSON body.
+    /// The listing or root refusal JSON body.
     pub fn list_agents_execute(&self, request: &Value) -> Result<Value, SubagentError> {
-        let parent = string_field(request, "agent")?.to_owned();
-        let scope = Scope::resolve(request.get("args").unwrap_or(&Value::Null));
-        // The body value is the tool's declared output schema: the
-        // model-facing entry array (dsh list-agents `execute`). The text
-        // projection belongs to the render endpoint, never the body.
-        let entries: Vec<Value> = match scope {
-            Scope::Children => self
-                .manager
-                .list_children(&parent)?
-                .iter()
-                .filter_map(|entry| {
-                    let status = if self.manager.is_running(&entry.id) {
-                        "running"
-                    } else {
-                        "inactive"
-                    };
-                    control::project_child(entry, status, None)
-                })
-                .map(|row| control::output_row(&row))
-                .collect(),
-            Scope::Descendants => self
-                .manager
-                .list_descendants(&parent)?
-                .iter()
-                .map(control::output_row)
-                .collect(),
-        };
-        Ok(Value::Array(entries))
+        let caller = string_field(request, "agent")?.to_owned();
+        let root = self.manager.root_of(&caller)?;
+        let capacity = self.manager.capacity_of(&caller)?;
+        let mut agents = vec![control::root_entry(self.manager.is_running(&root))];
+        for row in self.manager.list_descendants(&root)? {
+            let running = match &row {
+                control::Row::Child(child) => self.manager.is_running(&child.id),
+                control::Row::Diagnostic(_) => false,
+            };
+            if let Some(entry) = control::list_agents_entry(&row, running) {
+                agents.push(entry);
+            }
+        }
+        Ok(json!({
+            "running": capacity.running,
+            "limit": capacity.limit,
+            "agents": agents,
+        }))
     }
 }
 

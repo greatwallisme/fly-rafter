@@ -131,7 +131,6 @@
     "crates/fr-ssh-helper-runtime/src/helper.rs": 1,
     "crates/fr-ssh/src/security.rs": 2,
     "crates/fr-subagent/src/catalog.rs": 1,
-    "crates/fr-subagent/src/tools.rs": 1,
     "crates/fr-subagent/src/verify.rs": 2,
     "crates/fr-system-prompt/src/registry.rs": 2,
     "crates/fr-system-prompt/src/service.rs": 1,

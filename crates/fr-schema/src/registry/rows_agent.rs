@@ -100,7 +100,25 @@ pub(super) fn subagent_row() -> Schema {
         ),
         optional_boolean_property(
             "model-selection",
-            "Expose the advisory list_subagent_models tool over the live LLM catalog; absent keeps it disabled.",
+            "Expose optional child provider/model/reasoning_effort fields on the delegation tool; absent keeps them disabled.",
+        ),
+        boolean_default_property(
+            "model-discovery",
+            false,
+            "Register the shared list_subagent_models tool; enable on only one instance per scope.",
+        ),
+        boolean_default_property(
+            "interrupt",
+            true,
+            "Register interrupt_agent; false leaves the subagent service interruption API available.",
+        ),
+        optional_string_property(
+            "agent-preset",
+            "Default independent child preset id; requires in-process spawn.",
+        ),
+        optional_string_array_property(
+            "allowed-agent-presets",
+            "Non-empty preset-id allowlist exposed as the model's optional agent_preset enum; must include agent-preset when both are set.",
         ),
         Property {
             name: "max-depth".to_owned(),

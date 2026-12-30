@@ -448,6 +448,10 @@ fn subagent_config_pins_the_dsh_capacity_defaults() {
             "provider",
             "tool-name",
             "model-selection",
+            "model-discovery",
+            "interrupt",
+            "agent-preset",
+            "allowed-agent-presets",
             "max-depth",
             "max-active-subagents"
         ]

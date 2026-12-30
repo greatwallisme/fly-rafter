@@ -104,15 +104,10 @@
       "lines": 1913,
       "reason": "fr-shell CI flake fix: input-write fence on idle arm plus deterministic stdin-read test deadlines"
     },
-    "crates/fr-subagent/src/manager/provider.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1503
-    },
     "crates/fr-subagent/src/plugin_shell.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1861
+      "lines": 1703
     },
     "crates/fr-system-prompt/src/service.rs": {
       "kind": "rust-production",
@@ -165,7 +160,7 @@
     "crates/fr-tools-builtin/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2394,
+      "lines": 2388,
       "reason": "dsh 0.4 deviation fixes: sidechat host (fr-web-api plugin_shell/aux_rpc rows, fr-tools-builtin service/tools sidechat policy section + sideConversations projection seam); no unrelated growth"
     },
     "crates/fr-tools-builtin/src/session_query.rs": {
@@ -223,7 +218,7 @@
     "crates/fr-tools/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2753,
+      "lines": 2742,
       "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-tui/src/backfill.rs": {

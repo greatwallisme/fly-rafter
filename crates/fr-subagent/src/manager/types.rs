@@ -429,6 +429,9 @@ pub(super) struct Activation {
     pub(super) child_id: String,
     /// The establishing provider name.
     pub(super) provider: String,
+    /// The slash-separated path of names from the root (dsh
+    /// `ActivationBase.path`; `None` when any link is unnamed).
+    pub(super) path: Option<String>,
     /// The durable direct parent id.
     pub(super) parent_id: String,
     /// The exact ancestry observed at admission (nearest first).
@@ -541,6 +544,8 @@ pub struct StartRequest {
     pub provider: String,
     /// The durable creation label.
     pub label: String,
+    /// The optional requested child name (dsh `SubagentActivationSpec.name`).
+    pub name: Option<String>,
     /// The optional reserved child id.
     pub child_id: Option<String>,
     /// The durable direct parent id.
@@ -567,18 +572,40 @@ pub struct StartRequest {
 pub struct StartReceipt {
     /// The durable child session id.
     pub child_id: String,
+    /// The model-facing name: the slash-separated path from the root, or
+    /// the child Session id when no complete path exists (dsh
+    /// `agentAddress`).
+    pub name: String,
     /// The accepted initial inbox message id (local children only).
     pub message_id: Option<String>,
+}
+
+/// The model-facing names of one live tree member and its direct creator
+/// (dsh `SubagentMemberNames`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberNames {
+    /// `lead` for the root, the slash-separated path for a named
+    /// descendant, otherwise the Session id.
+    pub self_name: String,
+    /// The direct creator's name by the same rule; absent for the root.
+    pub parent: Option<String>,
+}
+
+/// The shared concurrency capacity of one subagent tree (dsh
+/// `SubagentCapacity`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capacity {
+    /// Occupied slots, including starting, resident, and stopping children.
+    pub running: u64,
+    /// The configured maximum.
+    pub limit: u64,
 }
 
 /// The interrupt authority (dsh `SubagentInterruptAuthority`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterruptAuthority {
-    /// The durable direct-parent address a human client presented.
-    User {
-        /// The claiming parent session id.
-        parent_session_id: String,
-    },
+    /// A trusted host operation (dsh `{ kind: 'user' }`).
+    User,
     /// The exact live ancestor agent authorizing the call.
     Ancestor {
         /// The caller's session id.
@@ -591,7 +618,7 @@ impl InterruptAuthority {
     #[must_use]
     pub fn cancel_kind(&self) -> serde_json::Value {
         match self {
-            Self::User { .. } => serde_json::json!({ "kind": "user" }),
+            Self::User => serde_json::json!({ "kind": "user" }),
             Self::Ancestor { .. } => serde_json::json!({ "kind": "parent" }),
         }
     }

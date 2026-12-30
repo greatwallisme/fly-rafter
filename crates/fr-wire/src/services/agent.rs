@@ -610,6 +610,16 @@ pub mod builtin {
     /// Mirrors `fr-tools-builtin::service::METHOD_TODO_REMINDER_PRE_STEP`;
     /// the payload is `{agent}` and the reply `{message: object|null}`.
     pub const METHOD_TODO_REMINDER_PRE_STEP: u32 = 930;
+    /// The `wait_agent` tool body (dsh `tool-subagent-control/wait-agent.ts`):
+    /// the tools pipeline's execute frame `{call}` → the `WireBodyReply`
+    /// value `{timedOut}` or a coded error.
+    ///
+    /// The wait lives in this plugin (not fr-subagent) so its instance
+    /// lock does not block the inbox wake path (`send_message` →
+    /// subagents → agent): the body polls the `inbox` projection state.
+    ///
+    /// Mirrors `fr-tools-builtin::service::METHOD_SUBAGENT_WAIT`.
+    pub const METHOD_SUBAGENT_WAIT: u32 = 931;
 }
 
 /// The `'tools'` service face (owner crate `fr-tools`).
@@ -672,6 +682,10 @@ pub mod tools {
     /// Replaces the registered tools one Agent sees (dsh
     /// `AgentToolRegistry.set`; `{agent, names}` → `{}`).
     pub const METHOD_SET_AGENT_TOOLS: u32 = 26;
+    /// Reads the tool names visible to one Agent without materializing the
+    /// schema projection (`{agent?}` → `{names}`; the guidance section's
+    /// visible-name interpolation).
+    pub const METHOD_AVAILABLE_NAMES: u32 = 27;
 
     /// The decision stages accepting endpoint registration (Q101′A); the
     /// serde kebab-case forms are the dsh event names verbatim.

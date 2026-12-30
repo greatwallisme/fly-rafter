@@ -363,8 +363,8 @@ pub mod subagents {
     pub const SERVICE_NAME: &str = "subagents";
     /// Shell metadata echo.
     pub const METHOD_DESCRIBE: u32 = 0;
-    /// Start one managed child (`{provider, label, childId?, request, delivery}`
-    /// → `{childId, messageId?}`; the dsh `startActivation`).
+    /// Start one managed child (`{provider, label, name?, childId?, request, delivery}`
+    /// → `{childId, name, messageId?}`; the dsh `startActivation`).
     pub const METHOD_START: u32 = 1;
     /// Interrupt one live child (`{targetSessionId, authority}` →
     /// `{accepted: true}`; the dsh `interrupt`).
@@ -410,6 +410,8 @@ pub mod subagents {
     pub const METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE: u32 = 20;
     /// The `list_subagent_models` tool render.
     pub const METHOD_LIST_SUBAGENT_MODELS_TOOL_RENDER: u32 = 21;
+    /// The `wait_agent` tool render (`{value}` → `JSON.stringify` text).
+    pub const METHOD_WAIT_AGENT_TOOL_RENDER: u32 = 27;
     /// The `subagentCatalog` projection fold relay (the chunked-list
     /// fold over the parent's `subagent/catalog` events).
     pub const METHOD_FOLD_CATALOG: u32 = 900;
@@ -439,6 +441,10 @@ pub mod subagents {
     /// The `subagent:delegation` context text provider (the verbatim
     /// delegated-scope statement for child sessions only).
     pub const METHOD_CONTEXT_DELEGATION_TEXT: u32 = 907;
+    /// The `subagent:identity` context text provider (the caller's
+    /// collaboration-tree name and creator guidance, or the unavailable
+    /// root fallback).
+    pub const METHOD_CONTEXT_IDENTITY_TEXT: u32 = 911;
     /// The `tool:structured_output` section text provider (the verbatim
     /// instruction for structured-output children only).
     pub const METHOD_SECTION_STRUCTURED_TEXT: u32 = 908;

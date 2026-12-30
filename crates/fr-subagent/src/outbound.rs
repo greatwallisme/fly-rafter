@@ -630,8 +630,8 @@ impl Seams for WireSeams {
 
 /// The activation-time registration set.
 ///
-/// Covers the durable vocabulary, the four projection folds, the two
-/// context providers, the structured section, the six global tool
+/// Covers the durable vocabulary, the four projection folds, the three
+/// context providers, the structured section, the global tool
 /// registrations, and the lifecycle listener.
 ///
 /// # Errors
@@ -640,13 +640,13 @@ impl Seams for WireSeams {
 pub fn register_all(
     outbound: &Outbound,
     manager: &crate::manager::Manager,
-    model_selection: bool,
-    tool_name: &str,
+    tools_config: &crate::tools::DelegationSpec<'_>,
+    interrupt: bool,
 ) -> Result<(), String> {
     declare_vocabulary(outbound)?;
     register_projections(outbound)?;
-    register_contexts(outbound, tool_name)?;
-    register_tools(outbound, manager, model_selection, tool_name)?;
+    register_contexts(outbound, tools_config.name)?;
+    register_tools(outbound, manager, tools_config, interrupt)?;
     // The D31 grants: the tools fabric consumes the six tools'
     // execute/render endpoints, and the prompt assembly consumes the
     // registered context/section textProvider endpoints — both over their
@@ -768,11 +768,23 @@ fn register_contexts(outbound: &Outbound, tool_name: &str) -> Result<(), String>
     // `subagent:delegation` identity.
     let depth_name = format!("tool:{tool_name}:depth");
     let contexts = [
-        (depth_name.as_str(), 120.0, wire::METHOD_CONTEXT_DEPTH_TEXT),
+        (
+            depth_name.as_str(),
+            120.0,
+            wire::METHOD_CONTEXT_DEPTH_TEXT,
+            false,
+        ),
         (
             "subagent:delegation",
             120.0,
             wire::METHOD_CONTEXT_DELEGATION_TEXT,
+            false,
+        ),
+        (
+            "subagent:identity",
+            120.0,
+            wire::METHOD_CONTEXT_IDENTITY_TEXT,
+            true,
         ),
     ];
     // The owner-keyed release first: the kernel delivers
@@ -790,7 +802,7 @@ fn register_contexts(outbound: &Outbound, tool_name: &str) -> Result<(), String>
             system_prompt::METHOD_RELEASE_BY_OWNER,
         )
         .map_err(|detail| format!("context release watch: {detail}"))?;
-    for (name, order, method) in contexts {
+    for (name, order, method, required) in contexts {
         let bytes = serde_json::to_vec(&json!({
             "name": name,
             "order": order,
@@ -798,7 +810,7 @@ fn register_contexts(outbound: &Outbound, tool_name: &str) -> Result<(), String>
                 "textProvider": { "service": wire::SERVICE_NAME, "method": method },
             },
             "interpolate": false,
-            "required": false,
+            "required": required,
         }))
         .map_err(|error| format!("context encode failed: {error}"))?;
         outbound
@@ -849,20 +861,19 @@ fn register_contexts(outbound: &Outbound, tool_name: &str) -> Result<(), String>
     Ok(())
 }
 
-/// Registers the six global tool arms (the advisory model list included
-/// when `model_selection` is on) with the tools service.
+/// Registers the global tool arms with the tools service.
 fn register_tools(
     outbound: &Outbound,
     _manager: &crate::manager::Manager,
-    model_selection: bool,
-    tool_name: &str,
+    tools_config: &crate::tools::DelegationSpec<'_>,
+    interrupt: bool,
 ) -> Result<(), String> {
-    for spec in crate::tools::tool_registration_specs(tool_name) {
-        if !model_selection
-            && spec.get("name").and_then(serde_json::Value::as_str) == Some("list_subagent_models")
-        {
-            continue;
-        }
+    for spec in crate::tools::tool_registration_specs(
+        tools_config,
+        "subagent_fork",
+        interrupt,
+        tools_config.model_discovery,
+    ) {
         let bytes = serde_json::to_vec(&spec)
             .map_err(|error| format!("tool registration encode failed: {error}"))?;
         outbound
@@ -1056,22 +1067,22 @@ mod tests {
         let recorded: &'static Recorded = Box::leak(Box::default());
         let outbound = Outbound::new(recorded_exports(recorded));
         register_contexts(&outbound, "subagent").expect("context registration");
-        // Two context requires (the depth and delegation contexts) plus
-        // the section family's two section requires, all toward the
-        // system-prompt face.
+        // Three context requires (the depth, delegation, and identity
+        // contexts) plus the section family's two section requires, all
+        // toward the system-prompt face.
         let requires = recorded.requires.lock().expect("lock");
         assert_eq!(
             requires.len(),
-            4,
-            "two contexts and two sections register: {requires:?}"
+            5,
+            "three contexts and two sections register: {requires:?}"
         );
         assert_eq!(
             requires
                 .iter()
                 .filter(|(_, method)| *method == system_prompt::METHOD_REGISTER_CONTEXT)
                 .count(),
-            2,
-            "both contexts register: {requires:?}"
+            3,
+            "all three contexts register: {requires:?}"
         );
         drop(requires);
         assert_eq!(

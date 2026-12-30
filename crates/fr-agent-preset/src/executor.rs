@@ -77,7 +77,7 @@ const PRESET_MOUNTS: &[(&str, &str)] = &[("persistent-bash", "bash"), ("persiste
 /// external/dynamic globals (MCP server tools, MCP resource tools,
 /// user-inserted plugin tools) and are inherited as dsh presets inherit
 /// root globals.
-pub const PRESET_MANAGED_TOOLS: [&str; 48] = [
+pub const PRESET_MANAGED_TOOLS: [&str; 49] = [
     "apply_patch",
     "ask_user_question",
     "bash",
@@ -125,6 +125,7 @@ pub const PRESET_MANAGED_TOOLS: [&str; 48] = [
     "list_subagent_models",
     "todo_write",
     "update_goal",
+    "wait_agent",
     "workflow",
 ];
 
@@ -212,18 +213,20 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     // dsh `plan-mode` (the prompt section plus the exit tool; fr's
     // fr-ptc row carries the section, the exit tool is the builtin's).
     ("plan-mode", &["exit_plan_mode"]),
-    // dsh `tool-subagent-control` (send_message/interrupt_agent plus the
-    // discovery tool; the fr merged registration).
+    // dsh `tool-subagent-control` (send_message, list_agents, wait_agent
+    // plus the config-gated interrupt_agent; the fr merged registration).
     (
         "tool-subagent-control",
-        &["send_message", "interrupt_agent", "list_agents"],
+        &[
+            "send_message",
+            "interrupt_agent",
+            "list_agents",
+            "wait_agent",
+        ],
     ),
-    // dsh `tool-subagent-control/list-agents` (the standalone row; fr
-    // registers list_agents inside the merged control tool).
-    ("tool-subagent-list-agents", &[]),
     // dsh `tool-subagent` with `provider: spawn` (the delegation tool;
-    // the row config names it, and `modelSelectionSettings: true` on
-    // the standard/ptc/cordis rows exposes the advisory model list).
+    // the row config names it, and `modelDiscovery: true` on the
+    // standard/ptc/cordis rows exposes the advisory model list).
     ("tool-subagent", &["subagent"]),
     // dsh `tool-subagent` with `provider: fork` (the fork tool; the row
     // config names it).
@@ -314,6 +317,11 @@ fn row_config_disabled_tools(row: &Value) -> Vec<&'static str> {
     }
     if flag("fetch") == Some(false) {
         disabled.push("web_fetch");
+    }
+    // dsh `tool-subagent-control` `interrupt: false` drops interrupt_agent
+    // (the shipped base and web presets all disable it).
+    if flag("interrupt") == Some(false) {
+        disabled.push("interrupt_agent");
     }
     disabled
 }
@@ -470,7 +478,7 @@ fn walk_rows(plugins: &Value, plan: &mut ToolPlan) {
                 .and_then(Value::as_str)
         {
             plan.allow.push(tool_name.to_owned());
-            if row_model_selection(row) {
+            if row_model_discovery(row) {
                 plan.allow.push("list_subagent_models".to_owned());
             }
             continue;
@@ -494,18 +502,25 @@ fn walk_rows(plugins: &Value, plan: &mut ToolPlan) {
                 plan.allow.push((*tool).to_owned());
             }
         }
-        if mapped.contains(&"subagent") && row_model_selection(row) {
+        if mapped.contains(&"subagent") && row_model_discovery(row) {
             plan.allow.push("list_subagent_models".to_owned());
         }
     }
 }
 
-/// Whether a dsh `tool-subagent` row sets `modelSelectionSettings: true`.
-fn row_model_selection(row: &Value) -> bool {
-    row.get("config")
-        .and_then(|config| config.get("modelSelectionSettings"))
+/// Whether a dsh `tool-subagent` row registers `list_subagent_models`
+/// (`modelDiscovery: true`; the retired `modelSelectionSettings` is
+/// tolerated for pre-0.4 custom presets).
+fn row_model_discovery(row: &Value) -> bool {
+    let config = row.get("config");
+    config
+        .and_then(|config| config.get("modelDiscovery"))
         .and_then(Value::as_bool)
         == Some(true)
+        || config
+            .and_then(|config| config.get("modelSelectionSettings"))
+            .and_then(Value::as_bool)
+            == Some(true)
 }
 
 /// Applies one preset's plan over the wire faces (the executor's write
@@ -859,8 +874,8 @@ mod tests {
             "subagent",
             "subagent_fork",
             "send_message",
-            "interrupt_agent",
             "list_agents",
+            "wait_agent",
             "ask_user_question",
             "todo_write",
             "web_search",
@@ -1089,6 +1104,16 @@ mod tests {
             .filter(|name| {
                 // The platform-gated shell rows are disabled at boot for the
                 // other OS, so the corresponding tool stays masked.
+                if **name == "interrupt_agent" {
+                    // The shipped control row sets interrupt: false
+                    // (dsh `subagent-interrupt-default`).
+                    return false;
+                }
+                if **name == "interrupt_agent" {
+                    // The shipped control row sets interrupt: false
+                    // (dsh `subagent-interrupt-default`).
+                    return false;
+                }
                 if cfg!(unix) {
                     **name != "pwsh"
                 } else if cfg!(windows) {
@@ -1147,6 +1172,16 @@ mod tests {
             .filter(|name| {
                 // The platform-gated shell row on the other OS is disabled at
                 // boot (`!!js platform === ...`), so its tool is masked too.
+                if **name == "interrupt_agent" {
+                    // The shipped control row sets interrupt: false
+                    // (dsh `subagent-interrupt-default`).
+                    return false;
+                }
+                if **name == "interrupt_agent" {
+                    // The shipped control row sets interrupt: false
+                    // (dsh `subagent-interrupt-default`).
+                    return false;
+                }
                 if cfg!(unix) {
                     **name != "pwsh"
                 } else if cfg!(windows) {

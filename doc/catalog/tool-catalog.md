@@ -6,7 +6,7 @@
 >
 > Dormant plugin rows (`worktree`, `tool-worktree`) are not listed; a deployment patch enables them (PRD 19.2 条 55/134).
 
-Tools: 46.
+Tools: 45.
 
 ## `lsp`
 
@@ -477,69 +477,56 @@ List persistent terminal sessions owned by the current agent.
 
 ## `subagent`
 
-Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its id. The runtime notifies you when it finishes. The child reports results with `send_message`; use `send_message` to steer it while running or continue its conversation after it finishes.
+Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. The notice includes the final answer unless the child sent you a message just before finishing. Use `send_message` to steer it while running or continue its conversation after it finishes.
 
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `cwd` | string | 否 | — | — | Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent. |
-| `description` | string | 是 | — | — | A short (3-5 word) description of the delegated task, for display. |
+| `description` | string | 是 | — | — | A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request. |
+| `name` | string | 否 | — | — | Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on. |
 | `prompt` | string | 是 | — | — | The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs. |
 
-输出 schema 顶层键：kind, subagentId。
+输出 schema 顶层键：kind, name。
 
 ## `subagent_fork`
 
-Delegate a task to a subagent that inherits this conversation: a child agent seeded with all completed turns so far (it does not see the current in-flight turn). Use this when the subtask builds on this conversation's context — a follow-up analysis, a review, a continuation — without consuming this conversation's context for the work itself. You receive its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its id. The runtime notifies you when it finishes. The child reports results with `send_message`; use `send_message` to steer it while running or continue its conversation after it finishes.
+Delegate a task to a subagent that inherits this conversation through the last completed step, including earlier tool results in this turn. Use it for follow-up analysis, review, or other work that needs this context. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. The notice includes the final answer unless the child sent you a message just before finishing. Use `send_message` to steer it while running or continue its conversation after it finishes.
 
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `cwd` | string | 否 | — | — | Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent. |
-| `description` | string | 是 | — | — | A short (3-5 word) description of the delegated task, for display. |
-| `prompt` | string | 是 | — | — | The task for the subagent. It already sees this conversation's completed turns, so build on them freely and state only what is new. |
+| `description` | string | 是 | — | — | A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request. |
+| `name` | string | 否 | — | — | Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on. |
+| `prompt` | string | 是 | — | — | The task for the subagent. Include any new instructions or context from the current step that it needs. |
 
-输出 schema 顶层键：kind, subagentId。
+输出 schema 顶层键：kind, name。
 
 ## `send_message`
 
-Send a message to an agent. A working agent receives it at its next step; an idle agent starts a new turn with it. Returns delivery confirmation, not the agent's answer.
+Send a message to an agent. A working agent receives it at its next step; an idle agent starts a new turn with it. Returns delivery confirmation.
 
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `agent_id` | string | 是 | — | — | The agent id of your direct continuable child, or your direct parent when you are a resident continuable child. |
+| `agent` | string | 是 | — | — | The name of another agent in your subagent tree, as shown by list_agents. |
 | `message` | string | 是 | — | — | The message to deliver to the agent. |
 
 输出 schema 顶层键：messageId。
 
-## `interrupt_agent`
-
-Ask a subagent to stop its current work. This call returns without waiting for it to stop. You can continue a local direct child's conversation later with send_message. External executions stop permanently and cannot receive follow-ups. Subagents it started will keep running.
-
-| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
-|---|---|---|---|---|---|
-| `agent_id` | string | 是 | — | — | The id of an agent created under you: your direct child or a deeper descendant. |
-
-输出 schema 顶层键：accepted。
-
 ## `list_agents`
 
-List subagents you started, with their ids, labels, and status. running means it is working; inactive means it is not currently working. You will be notified when a subagent finishes; there is no need to keep checking its status. Use send_message to continue the conversation.
+List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Shared capacity reports running/limit; do not spawn more agents when capacity is limited. Rows carry names, descriptions, and status. A descendant's name is its path from the root, such as reviewer/checker. You can message any other agent in the subagent tree. running means it is working; inactive means no turn is executing; it does not indicate task completion, success, or failure. corrupt, unsupported, or unavailable means this row's own descendants could not be read; the row itself is still a member you can message. While you remain active, you will be notified when a direct child finishes; there is no need to keep checking its status. Use send_message to continue the conversation.
+
+该工具没有输入参数。
+
+输出 schema 顶层键：running, limit, agents。
+
+## `wait_agent`
+
+Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending. `timedOut: false` means new input is pending. Pending input is delivered to the model after code execution finishes.
 
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `scope` | string | 否 | — | children, descendants | children (default) lists direct children, which accept send_message in any status. descendants lists the whole tree below you with each entry's parent session id and depth; entries deeper than 1 accept only interrupt_agent. |
+| `timeout_ms` | integer | 否 | — | — | Wait duration in milliseconds, from 10000 through 3600000. Defaults to 30000. |
 
-输出 schema：有。
-
-## `list_subagent_models`
-
-Discover LLM routes for subagents without changing the current Agent. Call with no arguments to list registered providers, with `provider` to list its advertised models, or with `provider` and `model` to inspect that exact model and its reasoning efforts. Catalog membership is advisory: an adapter may accept an unlisted model id. Use the returned ids with a delegation tool's `provider`, `model`, and `reasoning_effort` fields.
-
-| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
-|---|---|---|---|---|---|
-| `provider` | string | 否 | — | — | Registered LLM provider id. Omit to list providers. |
-| `model` | string | 否 | — | — | Exact model id to inspect. Requires provider; omit to list that provider's advertised models. |
-
-输出 schema：有。
+输出 schema 顶层键：timedOut。
 
 ## `workflow`
 

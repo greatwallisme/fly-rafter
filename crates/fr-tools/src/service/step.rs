@@ -258,3 +258,41 @@ impl ToolsService {
         encode(&serde_json::json!({ "removed": dropped.is_some() }))
     }
 }
+
+impl ToolsService {
+    /// Reads the tool names visible to one Agent (`{agent?}` → `{names}`).
+    ///
+    /// # Errors
+    ///
+    /// The payload decode refusal.
+    pub(super) fn serve_available_names(&self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        let agent = if payload.is_empty() {
+            None
+        } else {
+            let request: Value = decode(payload, "available-names")?;
+            request
+                .get("agent")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let names = self.registry.available_tool_names(agent.as_deref());
+        encode(&serde_json::json!({ "names": names }))
+    }
+}
+
+/// Reads the optional `{agent}` filter of a settle pull.
+///
+/// # Errors
+///
+/// The payload decode refusal.
+pub(super) fn settled_agent_filter(payload: &[u8]) -> Result<Option<String>, ServiceError> {
+    if payload.is_empty() {
+        return Ok(None);
+    }
+    let value: Value = decode(payload, "settled")?;
+    let agent = value
+        .get("agent")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(agent)
+}

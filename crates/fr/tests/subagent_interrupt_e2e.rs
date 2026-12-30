@@ -211,7 +211,7 @@ fn scripted_body(
             "call_send_1",
             "send_message",
             &json!({
-                "agent_id": find_subagent_id(&Value::String(request.to_owned()))
+                "agent": find_subagent_id(&Value::String(request.to_owned()))
                     .unwrap_or_default(),
                 "message": "wrap up now"
             }),
@@ -220,7 +220,7 @@ fn scripted_body(
             "call_interrupt_1",
             "interrupt_agent",
             &json!({
-                "agent_id": find_subagent_id(&Value::String(request.to_owned()))
+                "agent": find_subagent_id(&Value::String(request.to_owned()))
                     .unwrap_or_default()
             }),
         ),
@@ -361,6 +361,15 @@ fn parent_interrupt_agent_stops_a_child_through_the_real_assembly() {
     let _gate = common::e2e_gate(&E2E_GATE);
     let mock = DynamicMessages::spawn();
     let home = TempHome::new("parent-interrupt");
+    // The shipped base disables interrupt_agent (dsh
+    // `subagent-interrupt-default`); this e2e exercises the tool, so it
+    // re-enables it through the home patch (a row config replaces the
+    // whole row config).
+    std::fs::write(
+        home.path().join("fr.patch.yml"),
+        "- id: subagent\n  config:\n    provider: spawn\n    interrupt: true\n",
+    )
+    .expect("the patch writes");
     let output = Command::new(env!("CARGO_BIN_EXE_fr"))
         .arg("headless")
         .env("FR_HOME", home.path())

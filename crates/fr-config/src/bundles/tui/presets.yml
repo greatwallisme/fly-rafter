@@ -163,14 +163,15 @@
             config:
               - id: tool-subagent-control
                 name: fr-subagent
-              - id: tool-subagent-list-agents
-                name: fr-subagent
+                config:
+                  interrupt: false
               - id: tool-subagent
                 name: fr-subagent
                 config:
                   provider: spawn
                   toolName: subagent
-                  modelSelectionSettings: true
+                  modelSelection: true
+                  modelDiscovery: true
               - id: tool-subagent-fork
                 name: fr-subagent
                 config:

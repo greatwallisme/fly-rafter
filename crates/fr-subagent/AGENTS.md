@@ -1,6 +1,6 @@
 # fr-subagent（crates/fr-subagent/）
 
-subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六个模型可见工具适配器。
+subagent 插件：进程内 spawn/fork 子代理、continuation manager 与 0.4 模型可见工具适配器（`subagent`/`subagent_fork`/`send_message`/`interrupt_agent`/`list_agents`/`wait_agent`/`list_subagent_models`）。
 
 ## 形态与契约
 
@@ -11,16 +11,16 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 
 ## 关键文件
 
-- `src/manager.rs` — 入口/公共 re-export：激活驻留、输入准入、冷恢复与结算投递；跨插件依赖集中为可测 trait。子模块：`manager/types.rs`（seam/配置/Provider/Delivery/请求与配额类型）、`manager/manager_impl.rs`（Manager 状态机与 catalog 缓存）、`manager/provider.rs`（外部 provider 运行/终态与激活回收）。
+- `src/manager.rs` — 入口/公共 re-export：激活驻留、输入准入、冷恢复与结算投递；跨插件依赖集中为可测 trait。子模块：`manager/types.rs`（seam/配置/Provider/Delivery/请求与配额类型）、`manager/manager_impl.rs`（Manager 状态机、名字路径/capacity 与 catalog 缓存）、`manager/provider.rs`（外部 provider 运行/终态与激活回收）、`manager/start.rs`（start_local/start_external 的 admission、名字预留与回滚）。
 - `src/runtime.rs` — `subagents` 服务面（start/interrupt/send/join probe/两个 listing 面/`rootOf`；workflow 载体扩展：caller delivery、provider-exists、activation-result、activation-dispose，见 PRD 19.2 条 140）；`Manager::root_of` 解析活树根（resident 子代→激活根、delegated 无 owner→`UNAUTHORIZED`、根不活→no active runtime owner）；子代理 route 继承父 `modelSelection`（pending 优先否则 lastUsed）与 `maxTokens`。
-- `src/tools.rs` — 六个模型工具（`subagent`, `subagent_fork`, `send_message`, `interrupt_agent`, `list_agents`, `list_subagent_models`）。
+- `src/tools.rs` — 工具定义/渲染/身份文本与 0.4 描述构造；`src/tool_texts_v4.rs` — dsh 0.4.0-rc.1 逐字文案与参数表（`catalog_gen.rs` 仍钉 0.2.1 抽取面，Phase 12 再生成）；`src/names.rs` — 名字路径 helper。
 - `src/structured.rs` — 每子代理作用域的 structured-output 运行时（D1-B）。
 - `src/descriptor.rs` / `src/projection.rs` — durable 子代理描述符与纯投影。
 - `src/catalog.rs` — 父持有的 durable catalog（chunked list）：v3 行（`CATALOG_VERSION=3`）为每个子代带 `name`（`is_agent_name` 语法、同一创建者子代间唯一），v0/1/2 继续可读为无名子代；默认名 `agent-N` 由 Manager 的 `catalog_names` 登记表（已提交目录名 + 在飞预留）经 `reserve_child_name` 分配。
 - `src/depth.rs` — 委托深度记账（持久 header 是单调下限）。
 - `src/assistant_output.rs` — 子代理最终输出的规范选择。
 - `src/schema.rs` — 强制 JSON Schema 子集（与 tools 同源语义）。
-- `src/wire.rs` / `src/outbound.rs` / `export.rs` / `plugin_shell.rs` — wire 词汇、outbound seam、导出表与 dylib 壳。
+- `src/wire.rs` / `src/outbound.rs` / `export.rs` / `plugin_shell.rs` — wire 词汇、outbound seam、导出表与 dylib 壳；`plugin_shell/config.rs`（行配置解析）、`plugin_shell/tools_face.rs`（工具 execute/render 与 identity/section 上下文）。`wait_agent` 的阻塞等待由 `fr-tools-builtin` 的 `builtin-tools#931` 承载（其实例锁不在 inbox 唤醒路径上）。
 
 ## 数据流与状态机
 
@@ -33,7 +33,7 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 - 激活原子：任何注册拒绝即整个激活 fail-closed，禁止半接线 subagent owner。
 - 深度必须单调不减；恢复不得降低深度。
 - catalog 的 chunked list 是复制边界：不得整表复制。
-- 工具描述与 schema 逐字对齐 dsh；六个工具名不得漂移。首工具名（`subagent`）与深度上下文名取自激活行 `tool-name`（缺席即 `subagent`），存活子代理上限取自 `max-active-subagents`（缺席即 8）。
+- 工具描述与 schema 逐字对齐 dsh 0.4；工具名不得漂移。首工具名（`subagent`）与深度上下文名取自激活行 `tool-name`（缺席即 `subagent`），存活子代理上限取自 `max-active-subagents`（缺席即 8）；`interrupt`（默认 true）、`model-discovery`（默认 false）、`agent-preset`/`allowed-agent-presets` 取自激活行配置。
 - 子 realm 隔离：spawn 子会话由 agent 服务创建；本 crate 的 grant 覆盖 tools/system-prompt/session-projections（skills 授权在 fr-agent-loop）。
 
 ## 测试与合约

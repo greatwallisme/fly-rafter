@@ -90,3 +90,24 @@ fn list_children_bounds_the_catalog_cache() {
         "the oldest entry is evicted and the newest still advances from its tail"
     );
 }
+
+#[test]
+fn the_name_path_helpers_match_the_dsh_shapes() {
+    assert_eq!(crate::names::join_path("", "reviewer"), "reviewer");
+    assert_eq!(
+        crate::names::join_path("reviewer", "checker"),
+        "reviewer/checker"
+    );
+    assert_eq!(crate::names::address(Some(""), "root-1"), "lead");
+    assert_eq!(
+        crate::names::address(Some("reviewer/checker"), "c1"),
+        "reviewer/checker"
+    );
+    assert_eq!(crate::names::address(None, "c1"), "c1");
+    assert_eq!(crate::names::parent_agent_path("reviewer"), Some(""));
+    assert_eq!(
+        crate::names::parent_agent_path("reviewer/checker"),
+        Some("reviewer")
+    );
+    assert_eq!(crate::names::parent_agent_path("a/b/c"), Some("a/b"));
+}

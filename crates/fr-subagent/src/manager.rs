@@ -11,10 +11,10 @@
 mod types;
 use types::{Activation, PENDING_SETTLEMENTS_CAP, Resource};
 pub use types::{
-    ActivationPool, Capabilities, ChildCreate, ChildRoute, Config, ConfiguredDepth, Delivery,
-    DeliveryMode, ExternalRun, InterruptAuthority, Observation, Provider, ProviderKind, Seams,
-    SeedFn, StartFn, StartReceipt, StartRequest, child_meta, epoch_stop_reason,
-    resolve_child_route,
+    ActivationPool, Capabilities, Capacity, ChildCreate, ChildRoute, Config, ConfiguredDepth,
+    Delivery, DeliveryMode, ExternalRun, InterruptAuthority, MemberNames, Observation, Provider,
+    ProviderKind, Seams, SeedFn, StartFn, StartReceipt, StartRequest, child_meta,
+    epoch_stop_reason, resolve_child_route,
 };
 mod manager_impl;
 #[cfg(test)]
@@ -23,3 +23,4 @@ use manager_impl::DeliveryInFlight;
 pub use manager_impl::Manager;
 mod provider;
 use provider::{current_provider, is_terminal};
+mod start;

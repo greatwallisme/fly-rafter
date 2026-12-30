@@ -30,6 +30,7 @@ pub mod depth;
 pub mod descriptor;
 pub mod domain;
 pub mod manager;
+pub mod names;
 pub mod outbound;
 pub mod plugin_shell;
 pub mod projection;
@@ -37,6 +38,7 @@ pub mod projection_endpoint;
 pub mod runtime;
 pub mod schema;
 pub mod structured;
+pub mod tool_texts_v4;
 pub mod tools;
 pub mod wire;
 
