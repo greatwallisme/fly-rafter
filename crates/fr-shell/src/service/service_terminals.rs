@@ -284,6 +284,38 @@ impl ShellService {
                     .map_err(|error| format!("terminals attach poll: {error}"))?;
                 Ok(json!({ "frames": frames, "cursor": next, "closed": closed }))
             }
+            wire::METHOD_SCREEN_READ => {
+                let session_id = require_str(request, "sessionId", "terminals screen read")?;
+                let id = require_str(request, "id", "terminals screen read")?;
+                let offset = request
+                    .get("offset")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| usize::try_from(value).ok());
+                let count = request
+                    .get("count")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| usize::try_from(value).ok());
+                self.browser()
+                    .read_screen(&session_id, &id, offset, count)
+                    .map_or_else(
+                        |failure| Ok(refused(failure)),
+                        |page| {
+                            Ok(json!({
+                                "text": page.text,
+                                "totalLines": page.total_lines,
+                                "lineBegin": page.line_begin,
+                                "lineEnd": page.line_end,
+                                "truncated": page.truncated,
+                            }))
+                        },
+                    )
+            }
+            wire::METHOD_ACTIVITY => {
+                let session_id = require_str(request, "sessionId", "terminals activity")?;
+                let id = require_str(request, "id", "terminals activity")?;
+                let activity = self.browser().inspect_activity(&session_id, &id);
+                Ok(json!({ "activity": activity }))
+            }
             wire::METHOD_RENAME => {
                 let session_id = require_str(request, "sessionId", "terminals rename")?;
                 let id = require_str(request, "id", "terminals rename")?;

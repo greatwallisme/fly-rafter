@@ -102,6 +102,7 @@ members = [
     "crates/fr-latest-reminder",
     "crates/fr-mcp-manager",
     "crates/fr-mcp-manager-server",
+    "crates/fr-terminal-panel",
 ]
 
 [workspace.package]
@@ -249,6 +250,7 @@ fr-deliverable-file-references = { path = "crates/fr-deliverable-file-references
 fr-latest-reminder = { path = "crates/fr-latest-reminder" }
 fr-mcp-manager = { path = "crates/fr-mcp-manager" }
 fr-mcp-manager-server = { path = "crates/fr-mcp-manager-server" }
+fr-terminal-panel = { path = "crates/fr-terminal-panel" }
 fr-ssh = { path = "crates/fr-ssh" }
 fr-ssh-helper-runtime = { path = "crates/fr-ssh-helper-runtime" }
 fr-fs-ssh = { path = "crates/fr-fs-ssh" }

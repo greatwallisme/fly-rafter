@@ -966,6 +966,92 @@ pub(super) fn mcp_manager_server_row() -> Schema {
     object(properties)
 }
 
+/// The `fr-terminal-panel` declaration (dsh `dsh-terminal-panel`
+/// Config 1:1, kebab-case keys): the sidebar-terminal backend controls
+/// plus the two user-terminal tool switches fr honors.
+pub(super) fn terminal_panel_row() -> Schema {
+    object(vec![
+        string_property(
+            "backend-type",
+            &[],
+            "shell",
+            "Terminal registry type served by sidebar terminals.",
+        ),
+        integer_property("cols", 1, Some(65_535), 160, "Initial column count."),
+        integer_property("rows", 1, Some(65_535), 40, "Initial row count."),
+        optional_string_array_property(
+            "preferred-shells",
+            "Executable names tried among the discovered shells before the default shell.",
+        ),
+        Property {
+            name: "environment".to_owned(),
+            required: false,
+            schema: Schema::Dict {
+                values: Box::new(Schema::String {
+                    candidates: Vec::new(),
+                    default: None,
+                    description: None,
+                }),
+                description: Some("Variables added to Agent terminal environments.".to_owned()),
+            },
+        },
+        integer_property(
+            "startup-silence-ms",
+            0,
+            Some(2_147_483_647),
+            300,
+            "Silence that ends terminal startup.",
+        ),
+        integer_property(
+            "startup-timeout-ms",
+            1,
+            Some(2_147_483_647),
+            15_000,
+            "Bound on terminal startup.",
+        ),
+        integer_property(
+            "prompt-silence-ms",
+            0,
+            Some(2_147_483_647),
+            300,
+            "Silence before a send checks the foreground.",
+        ),
+        integer_property(
+            "probe-interval-ms",
+            0,
+            Some(2_147_483_647),
+            1_000,
+            "Minimum interval between foreground inspections.",
+        ),
+        integer_property(
+            "idle-silence-ms",
+            0,
+            Some(2_147_483_647),
+            3_000,
+            "Silence that ends a send as inferred_idle.",
+        ),
+        integer_property(
+            "timeout-ms",
+            1,
+            Some(2_147_483_647),
+            30_000,
+            "The send bound.",
+        ),
+        integer_property(
+            "max-read-bytes",
+            1,
+            None,
+            262_144,
+            "UTF-8 bound on screen reads, send output and startup output.",
+        ),
+        boolean_default_property(
+            "read-user-terminals",
+            true,
+            "Register the two user-terminal tools.",
+        ),
+    ])
+}
+
 /// The `fr-latest-reminder` declaration (dsh `dsh-latest-reminder`
 /// Config 1:1, kebab-case keys): the reminder language and the fallback
 /// IANA zone.

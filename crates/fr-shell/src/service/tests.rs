@@ -1125,6 +1125,8 @@ fn the_web_band_selectors_bind_the_fr_wire_table() {
     assert_eq!(wire::METHOD_ATTACH_POLL, 4007);
     assert_eq!(wire::METHOD_RENAME, 4008);
     assert_eq!(wire::METHOD_CLOSE, 4009);
+    assert_eq!(wire::METHOD_SCREEN_READ, 4010);
+    assert_eq!(wire::METHOD_ACTIVITY, 4011);
     assert_eq!(jobs_wire::METHOD_LIFECYCLE_SUBSCRIBE, 1009);
     assert_eq!(jobs_wire::METHOD_ROWS, 1010);
     assert_eq!(jobs_wire::METHOD_FOLLOW_OPEN, 1011);
@@ -1147,12 +1149,25 @@ fn the_web_band_refuses_unknown_methods_and_serves_environment() {
     assert_eq!(environment["maxRows"], 200);
     assert_eq!(environment["scrollback"], 1000);
     let error = service
-        .serve(4010, &serde_json::to_vec(&json!({})).expect("encode"))
+        .serve(4999, &serde_json::to_vec(&json!({})).expect("encode"))
         .unwrap_err();
     assert!(
         error.contains("unknown terminals browser method"),
         "{error}"
     );
+    let missing_screen = terminals_call(
+        &service,
+        4010,
+        &json!({ "sessionId": "s1", "id": "absent", "offset": 0, "count": 10 }),
+    );
+    assert_eq!(missing_screen["error"]["code"], "terminal/unavailable");
+    assert_eq!(missing_screen["error"]["message"], "No such terminal");
+    let missing_activity = terminals_call(
+        &service,
+        4011,
+        &json!({ "sessionId": "s1", "id": "absent" }),
+    );
+    assert_eq!(missing_activity["activity"], "unknown");
 }
 
 #[test]

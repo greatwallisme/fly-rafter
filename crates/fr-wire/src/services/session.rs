@@ -941,6 +941,15 @@ pub mod terminals_browser {
     /// `{agent, id}` → `{}` — idempotent close; the identity joins the
     /// closed set permanently (a later create refuses).
     pub const METHOD_CLOSE: u32 = 4009;
+    /// The read-only rendered screen page (dsh `TerminalController.readScreen`).
+    ///
+    /// `{sessionId, id, offset?, count?}` → `{text, totalLines, lineBegin,
+    /// lineEnd, truncated}` or the value-shaped refusal.
+    pub const METHOD_SCREEN_READ: u32 = 4010;
+    /// The command-running probe (dsh `TerminalController.inspectActivity`).
+    ///
+    /// `{sessionId, id}` → `{activity: "idle" | "busy" | "unknown"}`.
+    pub const METHOD_ACTIVITY: u32 = 4011;
     /// The session-id env var the spawned browser terminal carries (the
     /// dsh `DSH_SESSION_ID` face; FR-prefixed per the naming rules).
     pub const SESSION_ENV_VAR: &str = "FR_SESSION_ID";

@@ -2298,6 +2298,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-terminal-panel"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-schema",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-time-context"
 version = "0.1.0"
 dependencies = [

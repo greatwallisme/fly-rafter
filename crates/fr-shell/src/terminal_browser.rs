@@ -496,6 +496,83 @@ impl BrowserTerminals {
         rows
     }
 
+    /// Reads one user terminal's rendered screen page without taking
+    /// control (the dsh `TerminalController.readScreen`; the
+    /// `user_terminal_read` tool face).
+    ///
+    /// # Errors
+    ///
+    /// The `terminal/unavailable` refusal when the terminal is absent or
+    /// its registry session cannot be read.
+    pub fn read_screen(
+        &self,
+        session_id: &str,
+        identity: &str,
+        offset: Option<usize>,
+        count: Option<usize>,
+    ) -> Result<crate::terminal_session::ReadPage, BrowserFailure> {
+        let registry_session = {
+            let owners = recover(&self.owners);
+            owners
+                .get(session_id)
+                .and_then(|owner| owner.terminals.get(identity))
+                .map(|terminal| terminal.session_id.clone())
+        };
+        let Some(registry_session) = registry_session else {
+            return Err(BrowserFailure::unavailable("No such terminal"));
+        };
+        self.registry
+            .read(
+                &Self::owner_of(session_id),
+                &registry_session,
+                offset,
+                count,
+            )
+            .map_err(|_failure| BrowserFailure::unavailable("Terminal is not readable"))
+    }
+
+    /// Inspects whether one user terminal's shell is busy (`idle` /
+    /// `busy` / `unknown`; the dsh `TerminalController.inspectActivity`).
+    #[must_use]
+    pub fn inspect_activity(&self, session_id: &str, identity: &str) -> &'static str {
+        use crate::inspect::ProcIntrospection as _;
+        let located = {
+            let owners = recover(&self.owners);
+            owners
+                .get(session_id)
+                .and_then(|owner| owner.terminals.get(identity))
+                .map(|terminal| (terminal.session_id.clone(), terminal.info.state))
+        };
+        let Some((registry_session, state)) = located else {
+            return "unknown";
+        };
+        if state != "running" {
+            return "no";
+        }
+        let pid = self
+            .registry
+            .list(&Self::owner_of(session_id))
+            .into_iter()
+            .find(|snapshot| snapshot.session_id == registry_session)
+            .and_then(|snapshot| snapshot.pid)
+            .map(i64::from);
+        let Some(pid) = pid else {
+            return "unknown";
+        };
+        let source = crate::inspect::ProcFs;
+        let Some(stat) = source.stat(pid) else {
+            return "unknown";
+        };
+        let Some(foreground) = crate::inspect::foreground_pgid(&source, pid) else {
+            return "unknown";
+        };
+        if foreground == stat.pgrp {
+            "idle"
+        } else {
+            "busy"
+        }
+    }
+
     /// Allocates one user shell for a caller-generated identity (the
     /// dsh `create` validation-and-spawn sequence).
     ///
