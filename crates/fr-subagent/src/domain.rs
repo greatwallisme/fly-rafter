@@ -149,31 +149,28 @@ pub struct SubagentResult {
 /// hand-copied); the constant lives in [`crate::catalog_gen`].
 pub use crate::catalog_gen::SUBAGENT_DELEGATION_CONTEXT;
 
-/// The adjacent-Agent return guidance appended to a continuable child's
-/// initial task (dsh `withContinuableReturnGuidance`, verbatim).
+/// The automatic result-delivery guidance appended to a parent-delivered
+/// child's initial task (dsh `withResultDeliveryGuidance`, verbatim).
 #[must_use]
-pub fn continuable_return_guidance(parent_id: &str, prompt: &[Value]) -> Vec<Value> {
-    let encoded = serde_json::to_string(parent_id).unwrap_or_else(|_| "\"\"".to_owned());
+pub fn with_result_delivery_guidance(prompt: &[Value]) -> Vec<Value> {
     let mut blocks = prompt.to_vec();
     blocks.push(json!({
         "type": "text",
-        "text": format!(
-            "Your parent agent id is {encoded}. Before you finish, send your result to that \
-             agent with send_message({{ agent_id: {encoded}, message: \"<self-contained \
-             result>\" }}). The parent shares your workspace but does not automatically \
-             receive your transcript, tool output, or reasoning. Send earlier messages as \
-             well when a finding changes what the parent should do next; sending a message \
-             does not end your turn."
-        ),
+        "text": "Your final answer is delivered automatically if your parent is still online. \
+                 Include the result and relevant evidence in that answer; the parent does not \
+                 receive your full transcript, tool output, or reasoning. If your last action is \
+                 a message to your parent, the completion notice omits your final answer; \
+                 include the result and relevant evidence in that message.",
     }));
     blocks
 }
 
 /// One line telling a parent that a background child is finished and
-/// why (dsh `settlementSummary`, verbatim).
+/// why (dsh `settlementSummary`, verbatim; `child_name` is the
+/// model-facing name).
 #[must_use]
-pub fn settlement_summary(child_id: &str, stop_reason: StopReason, continuable: bool) -> String {
-    let subject = format!("Background subagent {child_id}");
+pub fn settlement_summary(child_name: &str, stop_reason: StopReason, continuable: bool) -> String {
+    let subject = format!("Background subagent {child_name}");
     match stop_reason {
         StopReason::Completed => {
             if continuable {
@@ -194,11 +191,11 @@ pub fn settlement_summary(child_id: &str, stop_reason: StopReason, continuable: 
 /// pair, and the optional structured-result line.
 #[must_use]
 pub fn settlement_notice_blocks(
-    child_id: &str,
+    child_name: &str,
     result: &SubagentResult,
     continuable: bool,
 ) -> Vec<Value> {
-    let summary = settlement_summary(child_id, result.stop_reason, continuable);
+    let summary = settlement_summary(child_name, result.stop_reason, continuable);
     let closing: Vec<Value> = result
         .output
         .iter()
@@ -246,14 +243,19 @@ pub fn settlement_source(summary: &str, child_id: &str, stop_reason: &str) -> Va
     })
 }
 
-/// The model-visible and durable representation of one adjacent-Agent
-/// message (dsh `createAgentMessage`): the `Agent <id> sent a message: `
-/// wrapping prefix plus the relay source.
+/// The model-visible and durable representation of one adjacent-Agent message.
+///
+/// dsh `createAgentMessage`: the `Agent <name> sent a message: ` wrapping
+/// prefix plus the relay source carrying the sender Session id.
 #[must_use]
-pub fn agent_message_blocks(sender_id: &str, content: &[Value]) -> (Vec<Value>, Value) {
+pub fn agent_message_blocks(
+    sender_id: &str,
+    sender_name: &str,
+    content: &[Value],
+) -> (Vec<Value>, Value) {
     let mut blocks = vec![json!({
         "type": "text",
-        "text": format!("Agent {sender_id} sent a message: "),
+        "text": format!("Agent {sender_name} sent a message: "),
     })];
     blocks.extend(content.iter().cloned());
     let source = json!({
@@ -316,8 +318,8 @@ pub fn content_has_image(content: &[Value]) -> bool {
 mod tests {
     use super::{
         DelegatedPolicyOverrides, SUBAGENT_DELEGATION_CONTEXT, StopReason, agent_message_blocks,
-        continuable_return_guidance, delegated_policy_events, settlement_notice_blocks,
-        settlement_summary,
+        delegated_policy_events, settlement_notice_blocks, settlement_summary,
+        with_result_delivery_guidance,
     };
     use serde_json::{Value, json};
 
@@ -441,35 +443,33 @@ mod tests {
     }
 
     #[test]
-    fn the_return_guidance_names_the_parent_and_send_message() {
-        let blocks =
-            continuable_return_guidance("parent-1", &[json!({"type":"text","text":"task"})]);
+    fn the_result_delivery_guidance_is_the_dsh_verbatim_text() {
+        let blocks = with_result_delivery_guidance(&[json!({"type":"text","text":"task"})]);
         assert_eq!(blocks.len(), 2);
         let text = blocks[1]
             .get("text")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        assert!(
-            text.contains("Your parent agent id is \"parent-1\"."),
-            "{text}"
-        );
-        assert!(
-            text.contains("send_message({ agent_id: \"parent-1\", message:"),
-            "{text}"
-        );
-        assert!(
-            text.contains("sending a message does not end your turn."),
-            "{text}"
+        assert_eq!(
+            text,
+            "Your final answer is delivered automatically if your parent is still online. \
+             Include the result and relevant evidence in that answer; the parent does not \
+             receive your full transcript, tool output, or reasoning. If your last action is \
+             a message to your parent, the completion notice omits your final answer; \
+             include the result and relevant evidence in that message."
         );
     }
 
     #[test]
-    fn the_agent_message_wraps_and_tags_the_relay_source() {
-        let (blocks, source) =
-            agent_message_blocks("child-2", &[json!({"type":"text","text":"hello"})]);
+    fn the_agent_message_wraps_with_the_name_and_tags_the_relay_source() {
+        let (blocks, source) = agent_message_blocks(
+            "child-2",
+            "reviewer",
+            &[json!({"type":"text","text":"hello"})],
+        );
         assert_eq!(
             blocks[0],
-            json!({ "type": "text", "text": "Agent child-2 sent a message: " })
+            json!({ "type": "text", "text": "Agent reviewer sent a message: " })
         );
         assert_eq!(blocks.len(), 2);
         assert_eq!(

@@ -145,6 +145,10 @@ pub mod agent {
     /// loop inbox (one `agent/inbox/spliced` append), exactly as `steer`
     /// and `followup` do.
     pub const METHOD_INBOX_MUTATE: u32 = 19;
+    /// Clears every pending inbox occurrence for one live agent (`{sessionId}`
+    /// → `{cleared:true}`; the dsh `agent.inbox.clear()` carrier the subagent
+    /// fork step uses so inherited queued input is not processed).
+    pub const METHOD_INBOX_CLEAR: u32 = 27;
     /// Prompt-variable provider endpoint: `{{provider}}` (dsh agent-loop
     /// init registers the `provider` variable reading
     /// `context.modelSelection?.provider ?? context.agent?.options.provider`).

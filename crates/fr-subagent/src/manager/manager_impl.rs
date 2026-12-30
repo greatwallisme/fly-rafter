@@ -730,7 +730,8 @@ impl Manager {
                 "direct parent is not live; the message was not delivered",
             ));
         }
-        let (blocks, source) = crate::domain::agent_message_blocks(sender, content);
+        let sender_name = address(activation.path.as_deref(), sender);
+        let (blocks, source) = crate::domain::agent_message_blocks(sender, &sender_name, content);
         let message = serde_json::json!({
             "role": "user",
             "id": uuid::Uuid::new_v4().to_string(),
@@ -766,28 +767,29 @@ impl Manager {
             }
         }
     }
-    /// The initial prompt delivery (dsh `submitMaterialized`): a fresh
-    /// child always queues its first turn as a user message; a
-    /// continuable child with the adjacent messaging tool receives the
-    /// return guidance appended.
+    /// The initial prompt delivery (dsh `submitMaterialized`): the task
+    /// is recorded as an `agent-message` from the parent; a
+    /// parent-delivered child receives the automatic result-delivery
+    /// guidance appended.
     pub(super) fn submit_initial(
         &self,
         child_id: &str,
         parent_id: &str,
         prompt: &[serde_json::Value],
-        inherits_parent_context: bool,
         caller_delivery: bool,
     ) -> Result<String, SubagentError> {
-        let guided = if caller_delivery || inherits_parent_context {
-            prompt.to_vec()
+        let parent_name = self.agent_name(parent_id);
+        let (blocks, source) = crate::domain::agent_message_blocks(parent_id, &parent_name, prompt);
+        let content = if caller_delivery {
+            blocks
         } else {
-            crate::domain::continuable_return_guidance(parent_id, prompt)
+            crate::domain::with_result_delivery_guidance(&blocks)
         };
         let message = serde_json::json!({
             "role": "user",
             "id": uuid::Uuid::new_v4().to_string(),
-            "content": guided,
-            "source": { "kind": "user" },
+            "content": content,
+            "source": source,
         });
         // The creation edge precedes the initial input enqueue (the dsh
         // announce-then-submit order): the SDK entry derives
@@ -1083,6 +1085,19 @@ impl Manager {
             self_name,
             parent: Some(parent),
         })
+    }
+    /// The model-facing name of one agent in its tree (dsh
+    /// `agentAddress(pathOf(agent), agent.id)`): `lead` for the root,
+    /// the slash path for a named resident descendant, else the Session id.
+    #[must_use]
+    pub(super) fn agent_name(&self, agent: &str) -> String {
+        let root = self
+            .lineage_of(agent)
+            .last()
+            .cloned()
+            .unwrap_or_else(|| agent.to_owned());
+        let path = self.path_of(agent, &root);
+        address(path.as_deref(), agent)
     }
     /// The shared concurrency capacity of the caller's subagent tree
     /// (dsh `capacityOf`).

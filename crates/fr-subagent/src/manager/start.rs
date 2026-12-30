@@ -120,6 +120,15 @@ impl Manager {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(child_id.clone(), Arc::new(Mutex::new(None)));
             }
+            // A fork inherits every event recorded at delegation except
+            // the step in progress, including queued input; the child must
+            // not process that inherited input (dsh `child.inbox.clear()`).
+            if provider.inherits_parent_context
+                && let Err(detail) = self.seams.agent_clear_inbox(&child_id)
+            {
+                self.rollback_unpublished(&activation);
+                return Err(SubagentError::new("INBOX_UNAVAILABLE", detail));
+            }
             if let Some(schema) = &request.output_schema
                 && let Err(detail) = self.seams.register_structured_tool(&child_id, schema)
             {
@@ -133,7 +142,6 @@ impl Manager {
                 &child_id,
                 &request.parent_id,
                 &request.prompt,
-                provider.inherits_parent_context,
                 request.delivery == DeliveryMode::Caller,
             ) {
                 Ok(message_id) => message_id,

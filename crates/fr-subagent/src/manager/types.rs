@@ -170,6 +170,16 @@ pub trait Seams: Send + Sync {
     /// The agent service's cancel refusal.
     fn agent_cancel(&self, id: &str, cause: &Value, keep_inbox: bool) -> Result<(), String>;
 
+    /// Clears every pending inbox occurrence (dsh `agent.inbox.clear()`,
+    /// the fork step's inherited-input clear).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's inbox refusal.
+    fn agent_clear_inbox(&self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Disposes one child session scope (the agent service `dispose`
     /// face; the M3 ACP close drain).
     ///

@@ -139,6 +139,14 @@ impl Manager {
             Err(_) => (false, false),
         }
     }
+    /// Whether the named provider supports independent child preset
+    /// selection (dsh `capabilities.agentPreset && !inheritsParentContext`).
+    #[must_use]
+    pub fn provider_agent_preset_supported(&self, name: &str) -> bool {
+        self.provider(name).is_ok_and(|provider| {
+            provider.capabilities.agent_preset && !provider.inherits_parent_context
+        })
+    }
     /// Resolves one provider by name (dsh `expectProvider`).
     ///
     /// # Errors
@@ -532,6 +540,11 @@ impl Manager {
                 current.settled = true;
             }
         }
+        // The terminal edge precedes the residency release: the wait probe
+        // (`waitForChildren`) must not report a finished tree before the
+        // SDK/observers have seen the end edge (the dsh `notifySettlement`
+        // → `observer.settle` order).
+        self.emit_end(activation, &result);
         if activation.delivery != DeliveryMode::Caller {
             activation.pool.release();
             {
@@ -556,7 +569,6 @@ impl Manager {
             }
             self.release_unused_root_pools();
         }
-        self.emit_end(activation, &result);
     }
     /// Emits the terminal subagent lifecycle edge for one activation.
     pub(super) fn emit_end(&self, activation: &Activation, result: &crate::domain::SubagentResult) {
@@ -589,9 +601,9 @@ impl Manager {
         if !parent_live {
             return;
         }
-        let summary =
-            crate::domain::settlement_summary(&activation.child_id, result.stop_reason, true);
-        let blocks = crate::domain::settlement_notice_blocks(&activation.child_id, result, true);
+        let child_name = crate::names::address(activation.path.as_deref(), &activation.child_id);
+        let summary = crate::domain::settlement_summary(&child_name, result.stop_reason, true);
+        let blocks = crate::domain::settlement_notice_blocks(&child_name, result, true);
         let message = serde_json::json!({
             "role": "user",
             "id": uuid::Uuid::new_v4().to_string(),
@@ -1052,18 +1064,18 @@ impl Manager {
             ));
         }
         drop(resident);
-        let blocks: Vec<serde_json::Value> = if source.is_some() {
-            content.to_vec()
-        } else {
-            let (blocks, source_value) = crate::domain::agent_message_blocks(parent_id, content);
-            let _ = source_value;
-            blocks
-        };
+        let sender_name = self.agent_name(parent_id);
+        let (blocks, relay_source): (Vec<serde_json::Value>, serde_json::Value) =
+            if source.is_some() {
+                (content.to_vec(), serde_json::json!({ "kind": "user" }))
+            } else {
+                crate::domain::agent_message_blocks(parent_id, &sender_name, content)
+            };
         let message = serde_json::json!({
             "role": "user",
             "id": uuid::Uuid::new_v4().to_string(),
             "content": blocks,
-            "source": source.cloned().unwrap_or_else(|| serde_json::json!({ "kind": "user" })),
+            "source": source.cloned().unwrap_or(relay_source),
         });
         match delivery {
             Delivery::Steer => self

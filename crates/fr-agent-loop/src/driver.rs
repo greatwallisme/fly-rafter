@@ -359,6 +359,14 @@ impl LoopDriver {
                     drop(self.throw_error(error));
                 }
             }
+            // Clears every pending inbox occurrence (the dsh
+            // `agent.inbox.clear()` carrier).
+            InboundCommand::ClearInbox => {
+                let result = self.state.inbox_mut().clear().map_err(DriverError::Inbox);
+                if let Err(error) = result {
+                    drop(self.throw_error(error));
+                }
+            }
         }
     }
     /// Applies one queued-occurrence mutation to the folded inbox (the

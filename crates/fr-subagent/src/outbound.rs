@@ -469,6 +469,15 @@ impl Seams for WireSeams {
         Ok(())
     }
 
+    fn agent_clear_inbox(&self, id: &str) -> Result<(), String> {
+        self.require_json(
+            agent::SERVICE_NAME,
+            agent::METHOD_INBOX_CLEAR,
+            &json!({ "sessionId": id }),
+        )?;
+        Ok(())
+    }
+
     fn agent_dispose(&self, id: &str) -> Result<(), String> {
         self.require_json(
             agent::SERVICE_NAME,

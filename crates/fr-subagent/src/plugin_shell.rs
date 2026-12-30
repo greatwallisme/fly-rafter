@@ -17,9 +17,7 @@ use std::sync::Arc;
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
 
-use crate::manager::{
-    Capabilities, Config, ConfiguredDepth, Manager, Provider, ProviderKind, Seams,
-};
+use crate::manager::{Config, ConfiguredDepth, Manager, Seams};
 use crate::outbound::{Outbound, WireSeams, register_all};
 use crate::projection_endpoint::{
     fold_agent_preset_projection, fold_catalog, fold_projection, view_agent_preset, view_catalog,
@@ -30,8 +28,10 @@ use crate::wire;
 
 mod config;
 mod external;
+pub(crate) mod providers;
 mod tools_face;
 use config::RowConfig;
+use providers::register_builtin_providers;
 use tools_face::{tool_error, tool_render};
 
 /// The descriptor the loader consumes.
@@ -84,6 +84,7 @@ fn delegation_start_body(
     prompt: &str,
     description: &str,
     max_depth: Option<u64>,
+    agent_preset: Option<&str>,
 ) -> Value {
     let mut request = json!({
         "parentId": caller,
@@ -92,7 +93,7 @@ fn delegation_start_body(
     if let Some(max_depth) = max_depth {
         request["maxDepth"] = json!(max_depth);
     }
-    if let Some(preset) = args.get("agent_preset").and_then(Value::as_str) {
+    if let Some(preset) = agent_preset {
         request["agentPreset"] = json!(preset);
     }
     let mut body = json!({
@@ -126,6 +127,11 @@ pub struct ShellState {
     /// The delegation tool names the guidance section interpolates
     /// (the configured tool name plus the fixed fork twin).
     delegation_tool_names: Vec<String>,
+    /// The default independent child preset (`agent-preset`).
+    agent_preset: Option<String>,
+    /// The preset-id allowlist exposed as `agent_preset`
+    /// (`allowed-agent-presets`).
+    allowed_agent_presets: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -572,6 +578,14 @@ pub(crate) unsafe extern "C" fn setup(
         return std::ptr::null_mut();
     }
     let (inherits_parent_context, continuable) = manager.provider_description_facts(&row.provider);
+    let presets_configured = row.agent_preset.is_some() || row.allowed_agent_presets.is_some();
+    if presets_configured && !manager.provider_agent_preset_supported(&row.provider) {
+        report_diagnostic(&format!(
+            "tool-subagent: provider \"{}\" does not support independent agent preset selection",
+            row.provider
+        ));
+        return std::ptr::null_mut();
+    }
     let model_discovery = row.model_discovery;
     let delegation_spec = crate::tools::DelegationSpec {
         name: &row.tool_name,
@@ -607,6 +621,8 @@ pub(crate) unsafe extern "C" fn setup(
         max_active: row.max_active,
         model_discovery,
         delegation_tool_names,
+        agent_preset: row.agent_preset,
+        allowed_agent_presets: row.allowed_agent_presets,
     }))
     .cast::<std::ffi::c_void>()
 }
@@ -634,79 +650,6 @@ fn require_json(
 /// and refused reads the model must not silently mis-read).
 fn report_diagnostic(message: &str) {
     let _ = writeln!(std::io::stderr(), "fr: subagent: {message}");
-}
-
-/// The spawn provider's detached contribution: a fresh child starts
-/// with no seed (dsh `subagent-spawn-in-process`).
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the SeedFn contract returns Result<Option<Vec<Value>>>; a fresh \
-              child has no failure mode, but the signature must match the \
-              shared seed-function type"
-)]
-fn spawn_seed(
-    _seams: &dyn Seams,
-    _parent_id: &str,
-    _cwd: &str,
-) -> Result<Option<Vec<Value>>, crate::domain::SubagentError> {
-    Ok(None)
-}
-
-/// The fork provider's detached contribution: the parent's balanced
-/// completed-turn prefix (dsh `subagent-fork-in-process`).
-fn fork_seed(
-    seams: &dyn Seams,
-    parent_id: &str,
-    _cwd: &str,
-) -> Result<Option<Vec<Value>>, crate::domain::SubagentError> {
-    let observation = seams
-        .observe(parent_id)
-        .map_err(|detail| crate::domain::SubagentError::new("PARENT_UNAVAILABLE", detail))?;
-    let Some(last_end) = observation
-        .events
-        .iter()
-        .rposition(|event| event.get("type").and_then(Value::as_str) == Some("turn/end"))
-    else {
-        return Ok(None);
-    };
-    Ok(Some(observation.events[..=last_end].to_vec()))
-}
-
-/// Registers the two in-process providers (dsh base bundle's
-/// `providerName` rows).
-fn register_builtin_providers(manager: &Manager) -> Result<(), String> {
-    let spawn_seed: crate::manager::SeedFn = Arc::new(spawn_seed);
-    let fork_seed: crate::manager::SeedFn = Arc::new(fork_seed);
-    let providers = [
-        Provider {
-            name: "spawn".to_owned(),
-            capabilities: Capabilities {
-                agent_options: true,
-                agent_preset: true,
-                output_schema: true,
-                depth_limit: true,
-            },
-            inherits_parent_context: false,
-            kind: ProviderKind::Local { seed: spawn_seed },
-        },
-        Provider {
-            name: "fork".to_owned(),
-            capabilities: Capabilities {
-                agent_options: true,
-                agent_preset: false,
-                output_schema: true,
-                depth_limit: true,
-            },
-            inherits_parent_context: true,
-            kind: ProviderKind::Local { seed: fork_seed },
-        },
-    ];
-    for provider in providers {
-        manager
-            .register_provider(provider)
-            .map_err(|error| format!("{}: {}", error.code, error.message))?;
-    }
-    Ok(())
 }
 
 pub(crate) unsafe extern "C" fn call(
@@ -957,13 +900,14 @@ mod tests {
         // owns enforcement. The cap previously reached only the
         // depth-context text, so a `max-depth: 0` row still delegated.
         let args = serde_json::json!({ "prompt": "p", "description": "d" });
-        let body = super::delegation_start_body("spawn", "parent-1", &args, "p", "d", Some(2));
+        let body =
+            super::delegation_start_body("spawn", "parent-1", &args, "p", "d", Some(2), None);
         assert_eq!(body["provider"], "spawn");
         assert_eq!(body["label"], "d");
         assert_eq!(body["request"]["parentId"], "parent-1");
         assert_eq!(body["request"]["maxDepth"], 2);
 
-        let managed = super::delegation_start_body("acp", "parent-1", &args, "p", "d", None);
+        let managed = super::delegation_start_body("acp", "parent-1", &args, "p", "d", None, None);
         assert!(
             managed["request"].get("maxDepth").is_none(),
             "provider-managed omits the cap: {managed}"
@@ -973,7 +917,15 @@ mod tests {
         let with_name = serde_json::json!({
             "prompt": "p", "description": "d", "name": "reviewer", "cwd": "/work",
         });
-        let body = super::delegation_start_body("spawn", "p-1", &with_name, "p", "d", Some(1));
+        let body = super::delegation_start_body(
+            "spawn",
+            "p-1",
+            &with_name,
+            "p",
+            "d",
+            Some(1),
+            Some("reviewer"),
+        );
         assert_eq!(body["name"], "reviewer");
         assert!(body["request"].get("cwd").is_none(), "{body}");
     }
@@ -1073,6 +1025,8 @@ mod tests {
             max_active: 8,
             model_discovery: false,
             delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
+            agent_preset: None,
+            allowed_agent_presets: None,
         }
     }
 
@@ -1221,6 +1175,8 @@ mod tests {
             max_active: 8,
             model_discovery: false,
             delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
+            agent_preset: None,
+            allowed_agent_presets: None,
         }
     }
 
@@ -1555,6 +1511,8 @@ mod view_tests {
                 max_active: 8,
                 model_discovery: false,
                 delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
+                agent_preset: None,
+                allowed_agent_presets: None,
             },
             child,
         )

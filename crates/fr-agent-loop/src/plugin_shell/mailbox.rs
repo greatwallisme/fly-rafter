@@ -46,6 +46,9 @@ pub enum InboundCommand {
         /// The requested mutation.
         action: InboxMutateAction,
     },
+    /// Clears every pending inbox occurrence (the dsh `agent.inbox.clear()`
+    /// carrier the subagent fork step uses).
+    ClearInbox,
 }
 
 /// Why the loop's retry-backoff park ended (the `wait_retry_backoff`

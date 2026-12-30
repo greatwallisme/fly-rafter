@@ -442,14 +442,9 @@ fn fork_seed(
     let observation = seams
         .observe(parent_id)
         .map_err(|detail| crate::domain::SubagentError::new("PARENT_UNAVAILABLE", detail))?;
-    let last_end = observation
-        .events
-        .iter()
-        .rposition(|event| event.get("type").and_then(Value::as_str) == Some("turn/end"));
-    let Some(last_end) = last_end else {
-        return Ok(None);
-    };
-    Ok(Some(observation.events[..=last_end].to_vec()))
+    Ok(crate::plugin_shell::providers::fork_point(
+        &observation.events,
+    ))
 }
 
 /// The harness: one manager over the fake seams with the two built-in
@@ -711,7 +706,7 @@ fn settlement_notices_carry_the_verbatim_wording_family() {
         [
             format!(
                 "Background subagent {} finished and will do no further work unless you send it more.",
-                receipt.child_id
+                receipt.name
             ),
             "Its closing message:".to_owned(),
             "the child result".to_owned(),
@@ -788,7 +783,7 @@ fn settlement_notices_cover_empty_output_and_structured_result() {
         [
             format!(
                 "Background subagent {} finished and will do no further work unless you send it more.",
-                receipt.child_id
+                receipt.name
             ),
             "It left no closing message.".to_owned(),
             "Structured result: {\"answer\":42}".to_owned(),
@@ -886,15 +881,16 @@ fn fork_seeds_the_completed_turn_prefix_and_stamps_depth() {
             .cloned()
             .expect("the fork create")
     };
-    // The seed cuts at the last completed turn (the trailing user
-    // message of the in-flight turn stays out).
+    // The 0.4 fork point inherits every event recorded at delegation
+    // when no step is in progress (the trailing queued input stays in
+    // the inherited log; the child's inbox is cleared after creation).
     let seed = create.seed.as_ref().expect("the fork seed");
-    assert_eq!(seed.len(), 3, "{seed:?}");
+    assert_eq!(seed.len(), 4, "{seed:?}");
     assert_eq!(
         seed.last().expect("the seed tail")["type"],
-        json!("turn/end")
+        json!("user/message")
     );
-    assert_eq!(create.inherited_event_count, 3);
+    assert_eq!(create.inherited_event_count, 4);
     assert_eq!(create.meta["parentSession"], json!("parent-1"));
     assert_eq!(create.meta["isSeeded"], json!(true));
     assert_eq!(create.meta["origin"], json!("subagent"));
@@ -928,9 +924,13 @@ fn fork_with_no_completed_turn_starts_empty() {
             .cloned()
             .expect("the fork create")
     };
-    assert!(create.seed.is_none(), "no completed turn means no seed");
-    assert_eq!(create.inherited_event_count, 0);
-    assert_eq!(create.meta["isSeeded"], json!(false));
+    // The parent is inside its first turn before any step boundary: the
+    // inherited log keeps the turn/start (which locks the child's preset).
+    let seed = create.seed.as_ref().expect("the open turn is inherited");
+    assert_eq!(seed.len(), 1, "{seed:?}");
+    assert_eq!(seed[0]["type"], json!("turn/start"));
+    assert_eq!(create.inherited_event_count, 1);
+    assert_eq!(create.meta["isSeeded"], json!(true));
 }
 
 #[test]
@@ -1077,7 +1077,7 @@ fn child_to_parent_messages_use_the_relay_wording() {
     let blocks = relay["content"].as_array().expect("content blocks");
     assert_eq!(
         blocks[0],
-        json!({ "type": "text", "text": format!("Agent {} sent a message: ", receipt.child_id) })
+        json!({ "type": "text", "text": format!("Agent {} sent a message: ", receipt.name) })
     );
     assert_eq!(blocks[1], json!({ "type": "text", "text": "a finding" }));
     assert_eq!(
@@ -1898,7 +1898,8 @@ fn caller_delivery_collects_the_result_without_a_parent_notice() {
     let receipt = manager
         .start_local(&request)
         .expect("the caller child starts");
-    // The return guidance is suppressed for caller children.
+    // The result-delivery guidance is suppressed for caller children; the
+    // task still carries the agent-message prefix and relay source.
     let followup = seams
         .followups
         .lock()
@@ -1913,7 +1914,15 @@ fn caller_delivery_collects_the_result_without_a_parent_notice() {
         .iter()
         .filter_map(|block| block["text"].as_str().map(str::to_owned))
         .collect();
-    assert_eq!(texts, vec!["the task".to_owned()]);
+    assert_eq!(texts, vec!["Agent lead sent a message: ", "the task"]);
+    assert_eq!(
+        followup["source"],
+        json!({
+            "kind": "agent-message",
+            "form": "relay",
+            "senderSessionId": "parent-1",
+        })
+    );
     assert!(
         manager
             .activation_result(&receipt.child_id)
@@ -2457,4 +2466,34 @@ fn list_children_preserves_the_tail_error_when_the_snapshot_fails() {
         "{error:?}"
     );
     assert!(error.message.contains("no session parent-1"), "{error:?}");
+}
+
+#[test]
+fn the_fork_point_excludes_the_step_in_progress() {
+    let events = vec![
+        json!({ "type": "turn/start", "seq": 0 }),
+        json!({ "type": "assistant/message", "seq": 1 }),
+        json!({ "type": "step/start", "seq": 2 }),
+        json!({ "type": "tool/call", "seq": 3 }),
+        json!({ "type": "step/end", "seq": 4 }),
+        json!({ "type": "assistant/message", "seq": 5 }),
+        json!({ "type": "step/start", "seq": 6 }),
+        json!({ "type": "assistant/message", "seq": 7 }),
+    ];
+    let seed = crate::plugin_shell::providers::fork_point(&events).expect("the open step prefix");
+    assert_eq!(seed.len(), 6, "{seed:?}");
+    assert_eq!(seed.last().expect("tail")["seq"], json!(5));
+    // A closed turn and a completed last step inherit the whole log.
+    let closed = vec![
+        json!({ "type": "turn/start", "seq": 0 }),
+        json!({ "type": "step/start", "seq": 1 }),
+        json!({ "type": "step/end", "seq": 2 }),
+    ];
+    assert_eq!(
+        crate::plugin_shell::providers::fork_point(&closed)
+            .expect("the whole closed log")
+            .len(),
+        3
+    );
+    assert!(crate::plugin_shell::providers::fork_point(&[]).is_none());
 }

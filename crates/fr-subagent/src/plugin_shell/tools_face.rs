@@ -7,6 +7,45 @@ use crate::wire;
 use serde_json::{Value, json};
 
 impl ShellState {
+    /// Resolves the model's `agent_preset` choice against the configured
+    /// default and allowlist (dsh `SubagentPresetSelection.resolve`).
+    ///
+    /// # Errors
+    ///
+    /// `PRESET_SELECTION_DISABLED` or `PRESET_NOT_ALLOWED`.
+    fn resolve_agent_preset(
+        &self,
+        args: &Value,
+        fork: bool,
+    ) -> Result<Option<String>, crate::domain::SubagentError> {
+        let requested = args.get("agent_preset").and_then(Value::as_str);
+        if fork {
+            // Fork inherits the parent's preset and never selects one.
+            return match requested {
+                Some(_) => Err(crate::domain::SubagentError::new(
+                    "PRESET_SELECTION_DISABLED",
+                    "agent_preset selection is disabled for this tool instance",
+                )),
+                None => Ok(None),
+            };
+        }
+        let Some(requested) = requested else {
+            return Ok(self.agent_preset.clone());
+        };
+        let Some(choices) = &self.allowed_agent_presets else {
+            return Err(crate::domain::SubagentError::new(
+                "PRESET_SELECTION_DISABLED",
+                "agent_preset selection is disabled for this tool instance",
+            ));
+        };
+        if !choices.iter().any(|choice| choice == requested) {
+            return Err(crate::domain::SubagentError::new(
+                "PRESET_NOT_ALLOWED",
+                format!("agent_preset must be one of: {}", choices.join(", ")),
+            ));
+        }
+        Ok(Some(requested.to_owned()))
+    }
     /// The three tool execute arms: the two delegation tools, the
     /// adjacent-messaging tool, and the interrupt tool.
     ///
@@ -36,6 +75,11 @@ impl ShellState {
                     .get("description")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "subagent payload requires description".to_owned())?;
+                let fork = method == wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE;
+                let preset = match self.resolve_agent_preset(&args, fork) {
+                    Ok(preset) => preset,
+                    Err(error) => return Ok(tool_error(&error)),
+                };
                 let body = delegation_start_body(
                     provider,
                     caller,
@@ -43,6 +87,7 @@ impl ShellState {
                     prompt,
                     description,
                     self.runtime.resolve_max_depth(),
+                    preset.as_deref(),
                 );
                 match self.runtime.start(&body) {
                     Ok(reply) => {
