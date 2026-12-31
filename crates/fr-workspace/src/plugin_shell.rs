@@ -516,11 +516,14 @@ impl ArchiveAdmission for WireArchiveAdmission {
         .map(|_| ())
     }
 
-    fn archived(&self, session_id: &str) -> Result<(), String> {
+    fn archived(&self, session_id: &str, archived_session_ids: &[String]) -> Result<(), String> {
         self.dispatch(
             "workspace/session-archived",
             MODE_PARALLEL,
-            &json!({ "sessionId": session_id }),
+            &json!({
+                "sessionId": session_id,
+                "archivedSessionIds": archived_session_ids,
+            }),
         )
         .map(|_| ())
     }

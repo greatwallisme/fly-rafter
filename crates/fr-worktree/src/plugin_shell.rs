@@ -10,8 +10,8 @@
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use fr_wire::services::worktrees::{
-    CreateWorktreeRequest, EnterWorktreeRequest, METHOD_CREATE, METHOD_DESCRIBE, METHOD_ENTER,
-    METHOD_EXIT, SERVICE_NAME,
+    CreateWorktreeRequest, EnterWorktreeRequest, METHOD_CLEANUP_OF, METHOD_CREATE, METHOD_DESCRIBE,
+    METHOD_ENTER, METHOD_EXIT, SERVICE_NAME,
 };
 use serde_json::{Value, json};
 
@@ -22,11 +22,16 @@ use crate::service::Worktrees;
 /// The plugin name (the loader row's `name` field).
 pub const PLUGIN_NAME: &str = "fr-worktree";
 
+/// The descriptor listen id bound to `workspace/session-archived`.
+pub const EV_ARCHIVED: u32 = 1;
+/// The descriptor listen id bound to `workspace/session-unarchiving`.
+pub const EV_UNARCHIVING: u32 = 2;
+
 /// The descriptor the loader consumes.
 const DESCRIPTOR: &str = concat!(
     r#"{"name":"fr-worktree","version":""#,
     env!("CARGO_PKG_VERSION"),
-    r#"","provide":["worktrees"],"inject":["working-directory","fs","subprocess","sandbox","sandbox-policy","session-persistence","tools"]}"#
+    r#"","provide":["worktrees"],"inject":["working-directory","fs","subprocess","sandbox","sandbox-policy","session-persistence","tools"],"listen":{"workspace/session-archived":1,"workspace/session-unarchiving":2}}"#
 );
 
 /// The shell state: the owned worktree domain.
@@ -43,6 +48,13 @@ impl std::fmt::Debug for ShellState {
 }
 
 impl ShellState {
+    /// Builds a shell over one service (tests drive the export entries
+    /// without going through `setup`).
+    #[cfg(test)]
+    pub(crate) const fn with_service(service: Worktrees) -> Self {
+        Self { service }
+    }
+
     /// Serves one method invocation.
     ///
     /// # Errors
@@ -62,7 +74,7 @@ impl ShellState {
                 "name": PLUGIN_NAME,
                 "service": SERVICE_NAME,
                 "abiVersion": dougong_abi::ABI_VERSION,
-                "methods": ["describe", "create", "enter", "exit"],
+                "methods": ["describe", "create", "enter", "exit", "cleanupOf"],
             }),
             METHOD_CREATE => {
                 let agent = request
@@ -119,6 +131,27 @@ impl ShellState {
                     .map_err(|error| format!("{}: {}", error.code, error.message))?;
                 serde_json::to_value(exited)
                     .map_err(|error| format!("worktrees exit reply encode failed: {error}"))?
+            }
+            METHOD_CLEANUP_OF => {
+                let session_id = request
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| "worktrees cleanupOf payload requires sessionId".to_owned())?;
+                let revision = match request.get("revision") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => match value.as_u64() {
+                        Some(revision) => Some(revision),
+                        None => {
+                            return Err(
+                                "worktrees cleanupOf revision must be a non-negative integer or null"
+                                    .to_owned(),
+                            );
+                        }
+                    },
+                };
+                let cleanup = self.service.cleanup_of(session_id, revision);
+                json!({ "cleanup": cleanup })
             }
             other => {
                 return Err(format!("{PLUGIN_NAME} provides no service method {other}"));
@@ -234,19 +267,128 @@ pub(crate) unsafe extern "C" fn call(
     }
 }
 
-pub(crate) const unsafe extern "C" fn on_event(
-    _handle: *mut std::ffi::c_void,
-    _event: u32,
-    _mode: u32,
-    _in_data: *const u8,
-    _in_len: usize,
-    _next_available: u32,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
-) -> i32 {
-    // No listeners are declared; the host never routes events here.
+/// Writes one JSON error reply and returns `STATUS_FAILED`.
+///
+/// # Safety
+///
+/// `out`/`cap`/`out_len` follow the host buffer contract.
+unsafe fn fail_out(out: *mut u8, cap: usize, out_len: *mut usize, message: &str) -> i32 {
+    let body = json!({ "error": message }).to_string();
+    // SAFETY: host buffer contract.
+    let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
     STATUS_FAILED
+}
+
+/// Writes one JSON error reply through the host buffer contract.
+fn fail(out: *mut u8, cap: usize, out_len: *mut usize, message: &str) -> i32 {
+    // SAFETY: callers pass the host-provided output buffer and length slot.
+    unsafe { fail_out(out, cap, out_len, message) }
+}
+
+/// Parses one event payload document.
+fn event_payload(payload: &[u8], event: &str) -> Result<Value, String> {
+    serde_json::from_slice(payload).map_err(|error| format!("{event} payload is not JSON: {error}"))
+}
+
+/// Reads an optional archived-session-id snapshot from an archive event.
+fn archived_ids(parsed: &Value) -> Result<Option<Vec<String>>, String> {
+    let Some(values) = parsed.get("archivedSessionIds") else {
+        return Ok(None);
+    };
+    if values.is_null() {
+        return Ok(None);
+    }
+    let Some(entries) = values.as_array() else {
+        return Err("workspace/session-archived archivedSessionIds must be an array".to_owned());
+    };
+    let mut ids = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(id) = entry.as_str() else {
+            return Err(
+                "workspace/session-archived archivedSessionIds must contain strings".to_owned(),
+            );
+        };
+        ids.push(id.to_owned());
+    }
+    Ok(Some(ids))
+}
+
+pub(crate) unsafe extern "C" fn on_event(
+    handle: *mut std::ffi::c_void,
+    event: u32,
+    _mode: u32,
+    in_data: *const u8,
+    in_len: usize,
+    _next_available: u32,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    let payload: &[u8] = if in_len == 0 || in_data.is_null() {
+        &[]
+    } else {
+        // SAFETY: `in_data` is valid for `in_len` readable bytes per the
+        // host contract.
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
+    };
+    // SAFETY: the handle was produced by `setup` and is valid until teardown.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    match event {
+        EV_ARCHIVED => {
+            let parsed = match event_payload(payload, "workspace/session-archived") {
+                Ok(value) => value,
+                Err(message) => return fail(out, cap, out_len, &message),
+            };
+            let Some(session_id) = parsed.get("sessionId").and_then(Value::as_str) else {
+                return fail(
+                    out,
+                    cap,
+                    out_len,
+                    "workspace/session-archived payload requires sessionId",
+                );
+            };
+            let archived = match archived_ids(&parsed) {
+                Ok(ids) => ids,
+                Err(message) => return fail(out, cap, out_len, &message),
+            };
+            state
+                .service
+                .reclamation()
+                .on_archived(session_id, archived.as_deref());
+        }
+        EV_UNARCHIVING => {
+            let parsed = match event_payload(payload, "workspace/session-unarchiving") {
+                Ok(value) => value,
+                Err(message) => return fail(out, cap, out_len, &message),
+            };
+            let Some(session_id) = parsed.get("sessionId").and_then(Value::as_str) else {
+                return fail(
+                    out,
+                    cap,
+                    out_len,
+                    "workspace/session-unarchiving payload requires sessionId",
+                );
+            };
+            state.service.reclamation().on_unarchiving(session_id);
+        }
+        other => {
+            return fail(
+                out,
+                cap,
+                out_len,
+                &format!("unknown {PLUGIN_NAME} event {other}"),
+            );
+        }
+    }
+    // SAFETY: host buffer contract; an empty JSON object reply.
+    if unsafe { write_out(b"{}", out, cap, out_len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
 }
 
 pub(crate) const unsafe extern "C" fn on_next(
@@ -259,7 +401,7 @@ pub(crate) const unsafe extern "C" fn on_next(
     _cap: usize,
     _out_len: *mut usize,
 ) -> i32 {
-    // No waterfall is declared.
+    // No waterfall listener is declared.
     STATUS_FAILED
 }
 
@@ -305,6 +447,13 @@ mod tests {
                 "tools"
             ])
         );
+        assert_eq!(
+            descriptor["listen"],
+            json!({
+                "workspace/session-archived": 1,
+                "workspace/session-unarchiving": 2
+            })
+        );
     }
 
     /// Describe echoes the small-provider metadata triple and the method
@@ -319,7 +468,7 @@ mod tests {
         assert_eq!(reply["service"], json!("worktrees"));
         assert_eq!(
             reply["methods"],
-            json!(["describe", "create", "enter", "exit"])
+            json!(["describe", "create", "enter", "exit", "cleanupOf"])
         );
     }
 

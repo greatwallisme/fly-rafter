@@ -1104,6 +1104,13 @@ pub mod worktrees {
     /// `{path, branch?, baseCommit?, repositoryRoot}` (dsh
     /// `WorktreeService.exit`).
     pub const METHOD_EXIT: u32 = 3;
+    /// `{sessionId, revision?}` → `{cleanup: {revision, status} | null}`.
+    ///
+    /// Reads one archive cleanup attempt (dsh `WorktreeService.cleanupOf`;
+    /// missing revision reads at once, a given revision waits for that
+    /// attempt to settle). Status words: `scheduled` / `retained` /
+    /// `removed` / `failed`.
+    pub const METHOD_CLEANUP_OF: u32 = 4;
 
     /// The `CreateWorktreeRequest` wire shape (dsh
     /// `packages/experimental/worktree/src/types.ts`).

@@ -213,6 +213,13 @@ fn archive_activity_refuses_active_sessions_and_stop_activity_stops() {
             "archived:s1".to_owned()
         ]
     );
+    assert_eq!(
+        *t.admission
+            .archived_snapshots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec![vec!["s1".to_owned()]]
+    );
     // An already-archived id resolves without asking or stopping again.
     let again = t.registry.archive_session("s1", false).expect("idempotent");
     assert_eq!(again, vec!["s1".to_owned()]);
@@ -282,6 +289,14 @@ fn archive_all_sessions_refuses_active_and_archives_candidates() {
     assert_eq!(newly.len(), 2);
     let baseline = t.registry.baseline().expect("baseline");
     assert_eq!(baseline.archived_session_ids.len(), 2);
+    assert_eq!(
+        t.admission
+            .archived_snapshots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        2
+    );
     assert!(
         t.registry
             .archive_all_sessions("missing")

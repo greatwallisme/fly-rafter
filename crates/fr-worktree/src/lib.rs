@@ -14,9 +14,14 @@
 //! `dougong-abi` consumer. The service-face vocabulary lives in
 //! `fr_wire::services::worktrees`.
 
+pub mod archive;
+pub mod archive_host;
+#[cfg(test)]
+mod archive_tests;
 pub mod config;
 pub mod outbound;
 pub mod plugin_shell;
+pub mod removal;
 pub mod service;
 
 // The dylib export table lives in its own module (the 18b CGU

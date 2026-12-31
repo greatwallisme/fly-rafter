@@ -1128,6 +1128,7 @@ section。
 
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
+| `retain-on-archive` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Keep every checkout when its Session is archived. |
 | `directory` | string 或 null 或 表达式（!!js） | 否 | .agents/worktrees | — | Relative checkout pool inside the source repository. |
 | `name-prefix` | string 或 null 或 表达式（!!js） | 否 | dsh- | — | Prefix for automatically generated branch and checkout names. |
 | `git-command` | string 或 null 或 表达式（!!js） | 否 | git | — | Executable name or absolute execution-world path of a Git release that honors GIT_NO_LAZY_FETCH. |

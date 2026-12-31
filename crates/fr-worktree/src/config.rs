@@ -23,6 +23,9 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 pub const DEFAULT_GRACE_MS: u64 = 3_000;
 /// The dsh per-stream output cap default.
 pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 65_536;
+/// Whether archive cleanup keeps every checkout by default (dsh
+/// `retainOnArchive` default false).
+pub const DEFAULT_RETAIN_ON_ARCHIVE: bool = false;
 /// The largest timer delay Node schedules without clamping (`2^31-1`).
 pub const MAX_TIMER_DELAY_MS: u64 = 2_147_483_647;
 
@@ -43,6 +46,8 @@ pub struct Config {
     pub grace_ms: u64,
     /// Maximum captured bytes per subprocess output stream.
     pub max_output_bytes: u64,
+    /// Keep every checkout when its Session is archived.
+    pub retain_on_archive: bool,
 }
 
 impl Default for Config {
@@ -55,6 +60,7 @@ impl Default for Config {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             grace_ms: DEFAULT_GRACE_MS,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            retain_on_archive: DEFAULT_RETAIN_ON_ARCHIVE,
         }
     }
 }
@@ -126,6 +132,16 @@ impl Config {
             Ok(value as u64)
         };
 
+        let boolean = |key: &str, default: bool| -> Result<bool, String> {
+            let Some(raw) = object.and_then(|map| map.get(key)) else {
+                return Ok(default);
+            };
+            if raw.is_null() {
+                return Ok(default);
+            }
+            raw.as_bool()
+                .ok_or_else(|| format!("worktree: {key} must be a boolean"))
+        };
         let config = Self {
             directory: string("directory", DEFAULT_DIRECTORY)?,
             name_prefix: string("name-prefix", DEFAULT_NAME_PREFIX)?,
@@ -134,6 +150,7 @@ impl Config {
             timeout_ms: number("timeout-ms", DEFAULT_TIMEOUT_MS)?,
             grace_ms: number("grace-ms", DEFAULT_GRACE_MS)?,
             max_output_bytes: number("max-output-bytes", DEFAULT_MAX_OUTPUT_BYTES)?,
+            retain_on_archive: boolean("retain-on-archive", DEFAULT_RETAIN_ON_ARCHIVE)?,
         };
         if !relative_path(&config.directory) {
             return Err(

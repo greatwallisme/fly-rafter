@@ -22,6 +22,8 @@ use fr_wire::services::worktrees::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::archive::{Reclamation, WorktreeCleanup};
+use crate::archive_host::WireReclamationHost;
 use crate::config::{Config, relative_path};
 use crate::outbound::Outbound;
 
@@ -78,7 +80,7 @@ impl WorktreeError {
 /// `GIT_ENV`): inherited repository, attribute-tree, command-line
 /// configuration, and replacement-ref selectors never leak into the
 /// managed subprocess.
-const GIT_ENV: [&str; 15] = [
+pub(crate) const GIT_ENV: [&str; 15] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
@@ -120,7 +122,7 @@ main().catch(error => { console.error(error.message); process.exitCode = 1; });
 
 /// The timeout code carried by one command's deadline (dsh
 /// `WORKTREE_TIMEOUT`).
-const TIMEOUT_CODE: &str = "WORKTREE_TIMEOUT";
+pub(crate) const TIMEOUT_CODE: &str = "WORKTREE_TIMEOUT";
 /// The wait slice used to observe cancellation while a child runs.
 const WAIT_SLICE_MS: u64 = 50;
 /// The cleanup wait beyond the configured termination grace.
@@ -209,6 +211,7 @@ pub struct Worktrees {
     outbound: Outbound,
     config: Config,
     lifetime: Arc<Lifetime>,
+    reclamation: Arc<Reclamation>,
 }
 
 impl std::fmt::Debug for Worktrees {
@@ -238,17 +241,36 @@ impl Worktrees {
     /// Builds the service over one outbound face and resolved config.
     #[must_use]
     pub fn new(outbound: Outbound, config: Config) -> Self {
+        let host = Arc::new(WireReclamationHost::new(outbound, config.clone()));
         Self {
             outbound,
             config,
             lifetime: Arc::new(Lifetime::default()),
+            reclamation: Arc::new(Reclamation::new(host)),
         }
+    }
+
+    /// The archive-triggered cleanup domain (the shell's event face).
+    #[must_use]
+    pub(crate) const fn reclamation(&self) -> &Arc<Reclamation> {
+        &self.reclamation
+    }
+
+    /// Reads one archive cleanup attempt (dsh `WorktreeService.cleanupOf`).
+    #[must_use]
+    pub(crate) fn cleanup_of(
+        &self,
+        session_id: &str,
+        revision: Option<u64>,
+    ) -> Option<WorktreeCleanup> {
+        self.reclamation.cleanup_of(session_id, revision)
     }
 
     /// Aborts every pending operation and waits for its settlement (the
     /// dsh disposal effect).
     pub fn dispose(&self) {
         self.lifetime.abort();
+        self.reclamation.dispose();
         self.lifetime.wait_idle();
     }
 
@@ -671,7 +693,7 @@ impl Worktrees {
                 spec.branch
             ));
         }
-        if self.outbound.fs_lstat(&path)?.is_some() {
+        if self.outbound.fs_lstat(&path, None)?.is_some() {
             return Err(format!("worktree path already exists: {path}"));
         }
         let outcome = (|| -> Result<CreatedWorktree, String> {
@@ -1000,7 +1022,7 @@ fn first_uuid(text: &str) -> Option<String> {
     None
 }
 
-fn path_within(root: &str, path: &str) -> bool {
+pub(crate) fn path_within(root: &str, path: &str) -> bool {
     path == root
         || path
             .strip_prefix(root)
@@ -1009,7 +1031,7 @@ fn path_within(root: &str, path: &str) -> bool {
 
 /// Parses `git worktree list --porcelain -z` into `(path, fields)`
 /// records (dsh `registration` scan).
-fn worktree_records(listing: &str) -> Vec<(String, Vec<String>)> {
+pub(crate) fn worktree_records(listing: &str) -> Vec<(String, Vec<String>)> {
     let mut entries: Vec<(String, Vec<String>)> = Vec::new();
     for field in listing.split('\0') {
         if let Some(path) = field.strip_prefix("worktree ") {
@@ -1025,7 +1047,7 @@ fn worktree_records(listing: &str) -> Vec<(String, Vec<String>)> {
 
 /// Removes one trailing newline (optionally CRLF) from a command line
 /// (dsh `replace(/\r?\n$/, '')`).
-fn strip_line_ending(text: &str) -> &str {
+pub(crate) fn strip_line_ending(text: &str) -> &str {
     text.strip_suffix("\r\n")
         .or_else(|| text.strip_suffix('\n'))
         .unwrap_or(text)

@@ -69,7 +69,7 @@ impl WorkspaceRegistry {
                 );
             }
         }
-        self.admit_archive_follow_up(session_id);
+        self.admit_archive_follow_up(session_id, &state.archived_session_ids);
         Ok(state.archived_session_ids)
     }
 
@@ -132,7 +132,7 @@ impl WorkspaceRegistry {
             self.publish_pinned_frame(&state.pinned_session_ids);
         }
         for session_id in &candidates {
-            self.admit_archive_follow_up(session_id);
+            self.admit_archive_follow_up(session_id, &state.archived_session_ids);
         }
         Ok(Some(candidates))
     }
@@ -160,8 +160,8 @@ impl WorkspaceRegistry {
 
     /// Admits optional follow-up work after durable archival; a
     /// provider failure is logged without undoing the archive.
-    fn admit_archive_follow_up(&self, session_id: &str) {
-        if let Err(error) = self.admission.archived(session_id) {
+    fn admit_archive_follow_up(&self, session_id: &str, archived_session_ids: &[String]) {
+        if let Err(error) = self.admission.archived(session_id, archived_session_ids) {
             eprintln!(
                 "fr-workspace: Session archived, but archive follow-up admission failed: {error}"
             );

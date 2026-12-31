@@ -29,7 +29,7 @@ Web 工作域：工作区注册表（CRUD/排序/归档/pin + follow 重连快�
 
 - 未知方法 fail-loud；域行/全局状态形状违规 → 两阶段 open REFUSE → 激活拒绝 fail-closed。
 - pendingMutation 恢复臂：order 无该 id → 补 record 删除 + 清 marker；order 有该 id → fail-loud（不猜方向）。
-- archive admission：`workspace/session-activity` 经 `MODE_WATERFALL` 派发（未触及链回显请求文档视为空活动）；`workspace/session-stop`/`session-archived`/`session-unarchiving` 经 `MODE_PARALLEL` 派发；无监听器时自由归档；stop/archived 派发失败只记 stderr，unarchiving 拒绝保留归档态；archiving 同写清 pin。provider 监听器由 owner 插件挂接（agent-loop/fr-shell/fr-subagent/fr-schedule）；`fr-workspace` 激活时以 best-effort `grant("subagents", "workspace")` 向 `fr-subagent` 开放归档集合读取（目标未提交时在首个 `session/created` 重试）。
+- archive admission：`workspace/session-activity` 经 `MODE_WATERFALL` 派发（未触及链回显请求文档视为空活动）；`workspace/session-stop`/`session-archived`/`session-unarchiving` 经 `MODE_PARALLEL` 派发；`workspace/session-archived` 负载除 `sessionId` 外携带写后 `archivedSessionIds` 快照（fr 附加字段，供 worktree 清理等后续提供方免回调判定引用）；无监听器时自由归档；stop/archived 派发失败只记 stderr，unarchiving 拒绝保留归档态；archiving 同写清 pin。provider 监听器由 owner 插件挂接（agent-loop/fr-shell/fr-subagent/fr-schedule）；`fr-workspace` 激活时以 best-effort `grant("subagents", "workspace")` 向 `fr-subagent` 开放归档集合读取（目标未提交时在首个 `session/created` 重试）。
 - 候选过滤：canonical-cwd 索引失配的头不返回（视图过滤；接受性 mutation 落盘修剪）。
 - 注册表为 ShellState 每激活持有（非进程单例）；teardown `storage-domain CLOSE` 使同进程再激活可重开。
 

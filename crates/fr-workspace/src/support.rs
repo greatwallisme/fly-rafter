@@ -423,6 +423,7 @@ pub(crate) struct ScriptAdmission {
     pub(crate) activity: Mutex<std::collections::BTreeMap<String, Vec<Value>>>,
     pub(crate) unarchiving_error: Mutex<Option<String>>,
     pub(crate) calls: Mutex<Vec<String>>,
+    pub(crate) archived_snapshots: Mutex<Vec<Vec<String>>>,
 }
 
 impl ScriptAdmission {
@@ -478,12 +479,17 @@ impl ArchiveAdmission for AdmissionBridge {
         Ok(())
     }
 
-    fn archived(&self, session_id: &str) -> Result<(), String> {
+    fn archived(&self, session_id: &str, archived_session_ids: &[String]) -> Result<(), String> {
         self.0
             .calls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(format!("archived:{session_id}"));
+        self.0
+            .archived_snapshots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(archived_session_ids.to_vec());
         Ok(())
     }
 

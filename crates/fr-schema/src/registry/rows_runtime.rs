@@ -235,6 +235,11 @@ pub(super) fn credentials_local_row() -> Schema {
 /// so the rail carries the number range and the copy re-checks).
 pub(super) fn worktree_row() -> Schema {
     object(vec![
+        boolean_default_property(
+            "retain-on-archive",
+            false,
+            "Keep every checkout when its Session is archived.",
+        ),
         string_property(
             "directory",
             &[],

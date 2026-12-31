@@ -159,12 +159,16 @@ pub trait ArchiveAdmission: Send + Sync {
     fn stop(&self, session_ids: &[String]) -> Result<(), String>;
 
     /// Admits optional follow-up work after durable archival (the
-    /// `workspace/session-archived` parallel dispatch).
+    /// `workspace/session-archived` parallel dispatch). The fr event
+    /// payload carries the post-write archive set snapshot beside
+    /// `sessionId` so follow-up providers can evaluate references
+    /// without calling back into the registry (dsh reads the in-process
+    /// set directly).
     ///
     /// # Errors
     ///
     /// The dispatch refusal text.
-    fn archived(&self, session_id: &str) -> Result<(), String>;
+    fn archived(&self, session_id: &str, archived_session_ids: &[String]) -> Result<(), String>;
 
     /// Cancels or settles archive follow-up work before a session leaves
     /// the archive set (the `workspace/session-unarchiving` parallel

@@ -9,6 +9,7 @@
 //! Git and Node command, and `tools` for the abort-state probe.
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
+use fr_host_link::HostLink;
 use fr_wire::services::{
     fs, sandbox, sandbox_policy, session_persistence, subprocess, tools, working_directory,
 };
@@ -24,6 +25,12 @@ impl Outbound {
     #[must_use]
     pub const fn new(host: HostExports) -> Self {
         Self(host)
+    }
+
+    /// Copies the underlying vtable value (the host-link carrier).
+    #[must_use]
+    pub(crate) const fn host_exports(&self) -> HostExports {
+        self.0
     }
 
     /// Performs one synchronous cross-plugin call with the growable buffer
@@ -192,8 +199,11 @@ impl Outbound {
     /// # Errors
     ///
     /// Returns the service refusal text or a reply missing `info`.
-    pub fn fs_lstat(&self, path: &str) -> Result<Option<Value>, String> {
-        let payload = json!({ "path": path });
+    pub fn fs_lstat(&self, path: &str, cwd: Option<&str>) -> Result<Option<Value>, String> {
+        let mut payload = json!({ "path": path });
+        if let Some(cwd) = cwd {
+            payload["cwd"] = Value::String(cwd.to_owned());
+        }
         let reply = self.call_json(fs::SERVICE_NAME, fs::METHOD_LSTAT, &payload)?;
         match reply.get("info") {
             Some(Value::Null) => Ok(None),
@@ -369,6 +379,87 @@ impl Outbound {
         .map(|_| ())
     }
 
+    /// `session-persistence` live read filtered to the requested durable
+    /// event types: `Ok(None)` when the id is not live in this store.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text for any other failure or a reply
+    /// that is not a JSON object.
+    pub fn session_read_filtered(
+        &self,
+        session: &str,
+        types: &[&str],
+    ) -> Result<Option<Value>, String> {
+        let payload = json!({ "id": session, "types": types });
+        match self.call_json(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_READ,
+            &payload,
+        ) {
+            Ok(reply) => Ok(Some(reply)),
+            Err(error) if is_not_live_error(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `session-persistence` cold read filtered to the requested durable
+    /// event types: `Ok(None)` when the stored session is absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text.
+    pub fn session_cold_read_filtered(
+        &self,
+        session: &str,
+        types: &[&str],
+    ) -> Result<Option<Value>, String> {
+        let payload = json!({ "id": session, "types": types });
+        let reply = self.call_json(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            &payload,
+        )?;
+        Ok(reply.get("log").filter(|log| !log.is_null()).cloned())
+    }
+
+    /// `session-persistence` stored-session header listing (`PERSISTED_LIST`):
+    /// every stored header, including live pending entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or a reply without a sessions array.
+    pub fn persisted_list_headers(&self) -> Result<Vec<Value>, String> {
+        let reply = self.call_json(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            &json!({}),
+        )?;
+        let rows = reply
+            .get("sessions")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "persisted-list reply carries no sessions array".to_owned())?;
+        let mut headers = Vec::with_capacity(rows.len());
+        for row in rows {
+            let header = row
+                .get("header")
+                .cloned()
+                .ok_or_else(|| "persisted-list session row carries no header".to_owned())?;
+            headers.push(header);
+        }
+        Ok(headers)
+    }
+
+    /// Publishes one fire-and-forget host event; a refused emit is logged
+    /// to stderr and otherwise ignored (the dsh `ctx.emit` emit-and-continue
+    /// shape).
+    pub fn emit_event(&self, event: &str, payload: &[u8]) {
+        let status = HostLink::new(self.0).emit(event, payload);
+        if status != STATUS_OK {
+            eprintln!("fr: fr-worktree: emit {event} failed with host status {status}");
+        }
+    }
+
     /// `tools.abort-state`: whether the calling execution's signal has
     /// aborted.
     ///
@@ -389,6 +480,11 @@ impl Outbound {
                 )
             })
     }
+}
+
+/// Whether a `SESSION_READ` refusal is the not-live-store text.
+fn is_not_live_error(error: &str) -> bool {
+    error.contains("is not live in this store")
 }
 
 /// Renders one bounded diagnostic preview of a reply document.
