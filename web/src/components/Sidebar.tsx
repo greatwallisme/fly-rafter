@@ -32,6 +32,7 @@ import { DirectoryBrowser } from './DirectoryBrowser.tsx'
 import { BrandMark } from './BrandMark.tsx'
 import type { RowActions } from './session-actions/rows.tsx'
 import type { RowMembership } from '../api/session-row-menu.tsx'
+import { useAppState } from '../state/hooks.ts'
 
 /** The session-grouping mode (the dsh `SessionGroupBy`). */
 export type SessionGroupBy = 'workspace' | 'workspace-tree' | 'flat'
@@ -150,6 +151,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   // fresh object per render re-runs the effect forever (an unthrottled
   // `workspace/baseline` loop that starves the event loop — the defect this
   // lane caught when a prompt never started its turn).
+  const reading = useAppState().reading.items
   const rpc = useMemo(() => createWebConnectionRpc(), [])
   const { baseline, refresh: refreshBaseline } = useWorkspaceBaseline(
     rpc,
@@ -493,6 +495,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   archivedSessionIds={baseline?.archivedSessionIds ?? []}
                   orderBy={orderBy}
                   archivedFilter={archivedFilter}
+                  reading={reading}
                   rowMenu={props.rowMenu === undefined
                     ? undefined
                     : (row) => props.rowMenu?.(row, membershipOf(row))}
@@ -514,6 +517,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                         searchQuery={searchQuery}
                         orderBy={orderBy}
                         archivedFilter={archivedFilter}
+                        reading={reading}
                         rowMenu={props.rowMenu === undefined
                           ? undefined
                           : (row) => props.rowMenu?.(

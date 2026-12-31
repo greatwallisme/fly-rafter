@@ -19,6 +19,7 @@ import { settingsDescribe } from '../../api/settings.ts'
 import { SettingsDescribeMirror } from '../../state/settings-mirror.ts'
 import type { RpcCaller } from '../../transport/rpc.ts'
 import { makeMutate, SchemaCard, useMirrorView } from '../settings/NamespaceFormCard.tsx'
+import { PluginInventoryCard } from '../PluginInventoryCard.tsx'
 
 /** One built-in plugin card: a fr assembly namespace plus its copy. */
 interface BuiltInPlugin {
@@ -151,6 +152,10 @@ export function PluginsMainPanel(props: PluginsMainPanelProps): JSX.Element {
             )
           })}
         </div>
+      </section>
+      <section aria-labelledby="inventory-heading" style={{ marginTop: '20px' }}>
+        <h2 className="pluginsSectionTitle" id="inventory-heading">已装配插件</h2>
+        <PluginInventoryCard rpc={props.rpc} />
       </section>
     </div>
   )

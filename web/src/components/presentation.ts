@@ -36,19 +36,45 @@ export function sessionRowTitleOf(row: { readonly blank?: boolean, readonly titl
   return (row.blank ?? false) ? '新会话' : (row.title || '未命名')
 }
 
-/** The row status dot class (sample app.js `dotClass` verbatim). */
-export function dotClass(state: 'running' | 'completed' | 'waiting' | 'idle'): string {
+import type { SessionReadState } from '../api/session-status.ts'
+
+/** One row's derived completion flags (the dsh session-status view). */
+export interface SessionCompletion {
+  readonly unread: boolean
+  readonly failed: boolean
+}
+
+/** The dsh `reconcileStatus` derivation: manual unread or an unviewed
+ * completed turn raises unread; failure is unread AND the ended turn failed. */
+export function completionOf(
+  record: SessionReadState | undefined,
+  sessionId: string,
+  viewingId: string | undefined,
+): SessionCompletion {
+  if (record === undefined) return { unread: false, failed: false }
+  const unread = record.manualUnread
+    || (sessionId !== viewingId && record.completedTurn > record.readTurn)
+  return { unread, failed: unread && record.failed }
+}
+
+/** The row status dot class (sample app.js `dotClass` verbatim plus failed). */
+export function dotClass(state: 'running' | 'failed' | 'completed' | 'waiting' | 'idle'): string {
   if (state === 'running') return 'dotRunning'
+  if (state === 'failed') return 'dotFailed'
   if (state === 'completed') return 'dotCompleted'
   if (state === 'waiting') return 'dotWaiting'
   return 'dotIdle'
 }
 
-/** The row status derived from one backend row (running wins; the sample's
- * waiting arm renders for a pending-approval row, which the list slice does
- * not fabricate — a non-running row is idle unless the backend said otherwise). */
-export function rowStateOf(row: { running: boolean }): 'running' | 'completed' | 'waiting' | 'idle' {
+/** The row status derived from one backend row (running wins, then failed
+ * unread, then unread completed; non-running with no completion is idle). */
+export function rowStateOf(
+  row: { running: boolean },
+  completion?: SessionCompletion,
+): 'running' | 'failed' | 'completed' | 'waiting' | 'idle' {
   if (row.running) return 'running'
+  if (completion?.failed === true) return 'failed'
+  if (completion?.unread === true) return 'completed'
   return 'idle'
 }
 

@@ -69,7 +69,7 @@ test('batch-2 sidebar: no preset rows, compact rhythm, workspace tree, search ca
     // The row NAME is exact; the dsh sentence rides the description, so the
     // substring "Standard mode" also appears in PTC's description and must
     // not be matched as a row identity.
-    expect(names).toEqual(expect.arrayContaining(['Standard mode', 'PTC mode', 'Minimal mode', 'Creator mode']))
+    expect(names).toEqual(expect.arrayContaining(['Standard mode', 'Chat mode', 'PTC mode', 'Minimal mode', 'Creator mode']))
     // The parked row keeps its check marker (the seat renders it for the
     // parked id inside the row's own head) and the row still carries its dsh
     // description sentence.

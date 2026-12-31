@@ -52,6 +52,10 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 - `workspaceFiles` 五 RPC 改带 `workspaceFileScopeId` + `WorkspaceLocation`（`{path, hostId?}`）：`path`/`baseFile` 必须为绝对路径（POSIX/盘符/UNC，无 NUL）否则 `gateway/bad-request`；`hostId` 非空无 NUL 且 fr 无远程 fs 提供者一律 `workspace-file/host-not-authorized`；`list`/`changes` 仍以 session scope 根 `contains` 限定；`readBytes` 支持绝对 `baseFile` 目标。`workspaceFiles/search` 第六 RPC 未实现（记录偏差）。
 - `workspace/archiveSession` 透传可选 `stopActivity`；新增 `workspace/archiveAllSessions`（未知 workspace → `workspace/not-found`）；`registry_error` 解码结构化错误（对象或 JSON 字符串）为 `{code, message, details}`，使 `workspace/session-active`/`workspace/sessions-active` 原样上抛。
 
+## 0.4 对齐（Phase 10 切片 2b）
+- `sessionStatus`（dsh `ui-session-status` 宿主半）：`src/session_status.rs` 进程内 `SessionStatusState`（`completedTurn`/`failed`/`readTurn`/`manualUnread`、有界变更 feed）；`on_event` 的 `session/event` 仅 `turn/end` 更新（`reason.kind == "error"` → failed）；`sessionStatus/mark`（unread/read/acknowledge 合同，live 或持久化元数据存在性校验，`session-status/not-found`/`unavailable`）；`sessionStatus/follow` 为 baseline + `session-status-<uuid>` adapter-poll 流；teardown 调 `close()` 清空。descriptor：`mark` session-scoped unary、`follow` global stream。
+- `session/list` 仍只回 `running`/投影事实；阅读状态独立走 `sessionStatus/follow`，不写入日志/存储。
+
 ## 0.4 对齐（Phase 10 切片 2a）
 - `models` 命名空间：`models/catalog` 回 `{default,routableProviders,groups,failures}`（`default` 来自 `agent-default-model#currentSelection`，模型带 listing `badge`）；`models/initializeDefaultModel` 无模型时 `models/provider-models-unavailable`；`session` 不再导出 `modelCatalog`/`initializeDefaultModel`。
 - `session/list` 每行带 `projections` 摘要（live `session-projections#checkpoint`+`view` → `sequenced`；cold `session-projection-cache#getProjectionsFromCache` → `cached`，标题回落保留）；`blank` 取自 `sessionListMetadata.blank`（缺省 false）；`updatedAt = max(createdAt, sessionListMetadata.lastPromptAt)`。

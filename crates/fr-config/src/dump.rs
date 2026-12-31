@@ -1518,12 +1518,8 @@ mod tests {
 
     #[test]
     fn the_web_dump_carries_the_presets_extra_layer_in_boot_order() {
-        // The dump's own mount-equality invariant: the entry's extra bundle
-        // layers (the presets layer, W3-b 条 52) mount directly after the
-        // entry bundle in the boot stack (`load_stack`), so the dump's
-        // layer list carries them in the same slot. Measured 2026-11-29:
-        // `dump-config --profile web` composed no `preset-*` row while the
-        // real boot ran all four declarations.
+        // The presets layer mounts directly after the entry bundle in the
+        // boot stack (`load_stack`), so the dump carries it in the same slot.
         let dir = TempDir::new("web-extras");
         let home = dir.path().join("home");
         fs::create_dir_all(&home).unwrap_or_else(|e| panic!("mkdir failed: {e}"));
@@ -1563,11 +1559,12 @@ mod tests {
             declaration_ids,
             [
                 "preset-standard",
+                "preset-chat",
                 "preset-ptc",
                 "preset-minimal",
                 "preset-cordis"
             ],
-            "the four dsh declarations ride the dump's presets layer"
+            "the five dsh declarations ride the dump's presets layer"
         );
     }
 

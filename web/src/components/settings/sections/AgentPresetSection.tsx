@@ -29,6 +29,7 @@ import type { RpcCaller } from '../../../transport/rpc.ts'
  * names/descriptions, so the UI resolves the shipped ids to Chinese). */
 const BUILT_IN_PRESET_COPY: Readonly<Record<string, { readonly name: string, readonly description: string }>> = {
   standard: { name: '标准模式', description: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。' },
+  chat: { name: '聊天模式', description: '接近 DeepSeek 网页端的对话体验：按需联网搜索、阅读链接后作答。不读写文件，也不运行命令。' },
   ptc: { name: 'PTC 模式', description: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。' },
   minimal: { name: '极简模式', description: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。' },
   cordis: { name: '创造模式', description: '用对话定制 Fly Rafter：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。' },

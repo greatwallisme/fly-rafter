@@ -17,6 +17,7 @@ import {
   ForkSessionMenuItem,
   PinSessionMenuItem,
   PinSessionRowButton,
+  ReadStateSessionMenuItem,
   RenameSessionMenuItem,
   SessionIdMenuItem,
   presentNotice,
@@ -52,6 +53,8 @@ export type SessionRowMenuRenderer = (row: SessionSummaryRow, membership: RowMem
 /** The fork-access fact one row menu reads. */
 export interface RowAccess {
   readonly forkAllowed: boolean
+  readonly completionUnread?: boolean
+  readonly readingReady?: boolean
 }
 
 /**
@@ -69,7 +72,13 @@ export function useSessionRowMenu(
     return (
       <SessionRowMenu
         row={row}
-        state={{ pinned: facts.pinned, archived: facts.archived, forkAllowed: facts.forkAllowed }}
+        state={{
+          pinned: facts.pinned,
+          archived: facts.archived,
+          forkAllowed: facts.forkAllowed,
+          completionUnread: facts.completionUnread,
+          readingReady: facts.readingReady,
+        }}
         actions={actions}
       />
     )
@@ -118,6 +127,7 @@ function SessionRowMenu(props: {
       >
         <PinSessionMenuItem {...rowProps} />
         <RenameSessionMenuItem {...rowProps} />
+        <ReadStateSessionMenuItem {...rowProps} />
         <ForkSessionMenuItem {...rowProps} />
         <ArchiveSessionMenuItem {...rowProps} />
         <SessionIdMenuItem {...rowProps} />

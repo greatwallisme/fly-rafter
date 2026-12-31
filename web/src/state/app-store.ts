@@ -15,6 +15,7 @@
 
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import type { AssistantStreamFrame, SessionEventLike } from '../api/stream.ts'
+import type { SessionReadState } from '../api/session-status.ts'
 
 /** The connection ladder state. */
 export type ConnectionState = 'connecting' | 'connected' | 'disconnected'
@@ -78,6 +79,13 @@ export interface AppState {
     readonly selectedId: string | undefined
     readonly error: string | undefined
   }
+  /** The host reading records (`sessionStatus/follow`) and its ready flag. */
+  readonly reading: {
+    readonly items: Readonly<Record<string, SessionReadState>>
+    readonly ready: boolean
+  }
+  /** Live running facts from `api-session/status` (preserves unlisted rows). */
+  readonly running: Readonly<Record<string, boolean>>
   readonly timelines: Readonly<Record<string, TimelineState>>
   readonly approvals: readonly ApprovalCardState[]
   readonly questions: readonly QuestionCardState[]
@@ -89,6 +97,8 @@ export function initialAppState(): AppState {
   return {
     connection: { state: 'connecting', generation: 0 },
     sessions: { rows: [], selectedId: undefined, error: undefined },
+    reading: { items: {}, ready: false },
+    running: {},
     timelines: {},
     approvals: [],
     questions: [],
@@ -155,7 +165,47 @@ export class AppStore {
         // Blocked/corrupt browser storage leaves the in-memory selection usable.
       }
     }
-    this.update({ sessions: { ...this.state.sessions, rows, selectedId } })
+    const running = { ...this.state.running }
+    for (const row of rows) {
+      if (row.origin !== 'subagent') running[row.sessionId] = row.running
+    }
+    this.update({ sessions: { ...this.state.sessions, rows, selectedId }, running })
+  }
+
+  /** Replace the reading table from a follow baseline (the whole table is
+   * authoritative; a reconnect starts from a fresh baseline). */
+  replaceReading(items: readonly SessionReadState[]): void {
+    const byId: Record<string, SessionReadState> = {}
+    for (const item of items) byId[item.sessionId] = item
+    this.update({ reading: { items: byId, ready: true } })
+  }
+
+  /** Accept one whole-record reading change. */
+  acceptReading(state: SessionReadState): void {
+    this.update({
+      reading: {
+        ready: this.state.reading.ready,
+        items: { ...this.state.reading.items, [state.sessionId]: state },
+      },
+    })
+  }
+
+  /** Mark the reading table disconnected (carrier loss; records stay visible
+   * but marks are refused until the next baseline lands). */
+  disconnectReading(): void {
+    if (!this.state.reading.ready) return
+    this.update({ reading: { ...this.state.reading, ready: false } })
+  }
+
+  /** Apply one live `api-session/status` fact to the table and the matching
+   * list row (no list refetch needed for a status-only event). */
+  setRunningStatus(sessionId: string, running: boolean): void {
+    const rows = this.state.sessions.rows.map(row =>
+      row.sessionId === sessionId ? { ...row, running } : row)
+    this.update({
+      running: { ...this.state.running, [sessionId]: running },
+      sessions: { ...this.state.sessions, rows },
+    })
   }
 
   /** Merge one refreshed projection block into a session row (the dsh

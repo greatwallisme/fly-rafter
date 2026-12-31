@@ -1,7 +1,7 @@
 # TUI preset declarations and the TUI development/debug surface (PRD 19.2
 # entry 146).
 #
-# The four dsh web-app presets (standard/ptc/minimal/cordis) are declared by
+# The five dsh web-app presets (standard/chat/ptc/minimal/cordis) are declared by
 # the web-presets layer and are served on every entry by the agent-preset
 # registry. This TUI layer adds the fr-own `full` preset: a single preset
 # whose row list covers every fr-managed tool (the full allow set plus the
@@ -55,7 +55,7 @@
         id: full
         name: Full mode
         description: All fr capabilities enabled, including terminal, LSP, worktree, session query, persistent shells, and workflow. For development and debugging.
-        order: 5
+        order: 6
         plugins:
           - id: time-context
             name: fr-time-context
@@ -208,7 +208,7 @@
             name: fr-tool-worktree
 
     # worktree service and create_worktree tool: local-only, safe to mount by
-    # default on TUI (the standard/ptc/minimal/cordis presets still mask the
+    # default on TUI (the standard/chat/ptc/minimal/cordis presets still mask the
     # tool through the executor's managed allow set).
     - id: worktree-service
       name: fr-worktree

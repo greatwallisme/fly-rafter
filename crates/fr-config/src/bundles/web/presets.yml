@@ -1,14 +1,14 @@
 # Agent preset declarations for the web profile (W3-b; PRD 19.2 条 52).
 #
-# The four dsh web-app presets (packages/bundle/web-app/presets/*.patch.yml,
-# dsh checkout 687f282e) projected onto the fr assembly vocabulary: a preset
+# The five dsh web-app presets (packages/bundle/web-app/presets/*.patch.yml,
+# dsh 0.4.0-rc.1) projected onto the fr assembly vocabulary: a preset
 # row is one `name: fr-agent-preset` declaration whose `config` carries the
 # dsh {id, order, plugins} shape. The plugins child lists are the dsh files'
 # rows with the fr plugin-name mapping applied (the base bundle's own rows
 # carry the same mapping); dsh packages with no fr counterpart drop their
 # row (PRD 19.2 条 52: fr 同名插件行直接对位、dsh 独有件如实省行).
 #
-# Dropped dsh rows across all four files (the fr counterpart is absent):
+# Dropped dsh rows across all five files (the fr counterpart is absent):
 # persona, agent-instructions (both merged into fr-system-prompt),
 # tool-plugin-manager, tool-plugin-market. `workflow-ptc` and
 # `tool-workflow` map to the fr-workflow-ptc / fr-tool-workflow plugins
@@ -151,7 +151,39 @@
           - id: tool-document
             name: fr-tool-document
 
-# ---- ptc (order 2) ----
+# ---- chat (order 2; web-only conversation preset) ----
+- insert:
+    - id: preset-chat
+      name: fr-agent-preset
+      config:
+        id: chat
+        name: Chat mode
+        description: A conversation close to DeepSeek Chat on the web. It searches the web and reads links as needed, and does not read or change files or run commands.
+        order: 2
+        plugins:
+          - id: latest-reminder
+            name: fr-latest-reminder
+          - id: tool-registry-native
+            name: fr-tools
+            config:
+              allow: [web_search, web_fetch]
+          - id: tool-web
+            name: fr-tools-builtin
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: fr-compaction
+              - id: command-compact
+                name: fr-commands
+
+# ---- ptc (order 3) ----
 - insert:
     - id: preset-ptc
       name: fr-agent-preset
@@ -159,7 +191,7 @@
         id: ptc
         name: PTC mode
         description: Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.
-        order: 2
+        order: 3
         plugins:
           - id: time-context
             name: fr-time-context
@@ -260,7 +292,7 @@
           - id: tool-registry-ptc
             name: fr-agent-preset/registry-ptc
 
-# ---- minimal (order 3) ----
+# ---- minimal (order 4) ----
 - insert:
     - id: preset-minimal
       name: fr-agent-preset
@@ -268,7 +300,7 @@
         id: minimal
         name: Minimal mode
         description: The agent uses a terminal and image reading, with context compaction. Useful for testing and comparing its basic performance.
-        order: 3
+        order: 4
         plugins:
           - id: tool-fs
             name: fr-tools
@@ -333,7 +365,7 @@
                     * Please avoid commands that may produce a very large amount of output.
                     * Please run long lived commands in the background, e.g. 'Start-Job' or start a server with Start-Process.
 
-# ---- cordis (order 4) ----
+# ---- cordis (order 5) ----
 - insert:
     - id: preset-cordis
       name: fr-agent-preset
@@ -341,7 +373,7 @@
         id: cordis
         name: Creator mode
         description: Customize DSH through conversation. Let the agent write plugins that add features or UI, or combine tools and prompts to create your own mode.
-        order: 4
+        order: 5
         plugins:
           - id: time-context
             name: fr-time-context

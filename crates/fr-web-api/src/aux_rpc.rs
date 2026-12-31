@@ -1757,9 +1757,7 @@ mod tests {
                 .map(|method| ("schedule".to_owned(), method.to_owned())),
         );
         dispatcher.extend([
-            // The W4-c terminal/job rows dispatch from the roster
-            // adapter (the schedule judgment; the four streams ride the
-            // stream-open face).
+            // The W4-c terminal/job rows dispatch from the roster adapter.
             ("terminal".to_owned(), "environment".to_owned()),
             ("terminal".to_owned(), "shells".to_owned()),
             ("terminal".to_owned(), "list".to_owned()),
@@ -1803,6 +1801,8 @@ mod tests {
             ("pluginManager".to_owned(), "cancelInstall".to_owned()),
             ("pluginManager".to_owned(), "removeBundle".to_owned()),
             ("pluginRegistryProbe".to_owned(), "fastest".to_owned()),
+            ("sessionStatus".to_owned(), "mark".to_owned()),
+            ("sessionStatus".to_owned(), "follow".to_owned()),
         ]);
         let dispatcher = dispatcher
             .into_iter()

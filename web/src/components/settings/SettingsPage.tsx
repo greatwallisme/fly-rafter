@@ -27,7 +27,6 @@ import { zh as modelsZh, type ModelsKey } from './models/locales.ts'
 import { AppearanceSection } from './sections/AppearanceSection.tsx'
 import { GeneralConversationSection } from './sections/GeneralConversationSection.tsx'
 import { AgentPresetSection } from './sections/AgentPresetSection.tsx'
-import { PluginInventoryCard } from '../PluginInventoryCard.tsx'
 import { isOwnerPage, SECTION_ORDER, SettingsOverlay, type SettingsSectionRow } from './SettingsRoot.tsx'
 import { ShortcutShell, type WebShortcuts } from '../shortcuts/ShortcutShell.tsx'
 import { useChatPreferences } from '../chat-preferences.ts'
@@ -164,9 +163,9 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element | null {
         id: spec.id,
         order: spec.order,
         label: spec.label,
-        render: () => (rpc === undefined
-          ? <p className="settingsUnavailable" role="status">没有可用的连接</p>
-          : <PluginsCard rpc={rpc} />),
+        // The Plugins entry jumps to the Plugins main panel; selecting it
+        // closes the overlay before this null body renders.
+        render: () => null,
       })
     }
   }
@@ -209,19 +208,6 @@ function ModelsCard(props: {
     t={key => modelsZh[key as ModelsKey]}
     renderSlot={() => null}
   />
-}
-
-/** The plugins card: the inventory tab plus the configure tab list. */
-function PluginsCard(props: { readonly rpc: RpcCaller }): JSX.Element {
-  return (
-    <div className="settingsSection">
-      <div className="settingsSectionHead">
-        <h2 className="settingsSectionTitle">插件</h2>
-        <p className="settingsSectionDesc">装配行只读快照；安装/移除按 PRD 19.2 条 26 返回结构化拒绝（无 npm 载体）</p>
-      </div>
-      <PluginInventoryCard rpc={props.rpc} />
-    </div>
-  )
 }
 
 /** The owner-only document opener. */

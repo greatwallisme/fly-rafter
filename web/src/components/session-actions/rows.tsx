@@ -28,6 +28,10 @@ export interface SessionRowState {
   readonly archived: boolean
   /** Whether this session may be forked (the dsh `useSessionAccess(sessionId, 'session/fork')`). */
   readonly forkAllowed: boolean
+  /** Whether the row currently reads unread (the sidebar dot status). */
+  readonly completionUnread?: boolean
+  /** Whether the host reading table has a live baseline. */
+  readonly readingReady?: boolean
 }
 
 /** The callbacks the row entries invoke (all business writes). */
@@ -39,6 +43,8 @@ export interface RowActions {
   readonly forkSession: (sessionId: string) => void
   readonly copySessionId: (sessionId: string) => void
   readonly requestSessionRename: (sessionId: string, currentTitle: string) => void
+  /** Mark one row read or unread (absent hides the menu entry). */
+  readonly markSessionRead?: (sessionId: string, unread: boolean) => void
 }
 
 /** The shared props every row entry takes. */
@@ -105,6 +111,31 @@ export function RenameSessionMenuItem(props: RowActionProps): JSX.Element {
       }}
     >
       {props.locale?.rename ?? '重命名'}
+    </MenuItemButton>
+  )
+}
+
+/** Menu row (order 250): mark the session read or unread; hidden on archived
+ * rows and disabled until the reading baseline is ready. */
+export function ReadStateSessionMenuItem(props: RowActionProps): JSX.Element | null {
+  if (props.state.archived || props.actions.markSessionRead === undefined) return null
+  const unread = props.state.completionUnread === true
+  const label = unread ? '标为已读' : '标为未读'
+  return (
+    <MenuItemButton
+      icon={(
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+          <rect x="2.2" y="3.5" width="11.6" height="9" rx="1.6" />
+          <path d="m2.8 4.6 5.2 4 5.2-4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      )}
+      disabled={props.state.readingReady !== true}
+      onSelect={() => {
+        props.setMenuOpen(false)
+        props.actions.markSessionRead?.(props.sessionId, !unread)
+      }}
+    >
+      {label}
     </MenuItemButton>
   )
 }

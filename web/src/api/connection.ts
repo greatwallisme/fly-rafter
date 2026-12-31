@@ -26,6 +26,7 @@ import {
 import { ForwardedEventRegistry } from './events.ts'
 import { createInteractionApi, createSessionApi, type InteractionApi, type SessionApi } from './rpc.ts'
 import { createSessionStreams, type SessionStreams } from './stream.ts'
+import { createSessionStatusApi, type SessionStatusApi } from './session-status.ts'
 import type { WorkspaceFollowFrame, WorkspaceStreams } from './workspace.ts'
 
 /** The mux opener type: one authenticated socket per attempt. */
@@ -54,6 +55,8 @@ export interface WebClient {
   readonly interactions: InteractionApi
   /** The session stream face (follow/control mux consumption + page walk). */
   readonly streams: SessionStreams
+  /** The Session reading-status face (`sessionStatus/mark` + follow). */
+  readonly sessionStatus: SessionStatusApi
   /** The workspace follow stream face (baseline + increments). */
   readonly workspaceStreams: WorkspaceStreams
   /** The mux client (timeline streams open here). */
@@ -124,6 +127,7 @@ export function createWebClient(
     sessions: createSessionApi(rpc),
     interactions: createInteractionApi(rpc),
     streams: createSessionStreams(mux, rpc),
+    sessionStatus: createSessionStatusApi(rpc, mux),
     workspaceStreams: {
       followWorkspace: (signal) =>
         mux.open('workspace/follow', { args: {} }, signal) as AsyncIterable<WorkspaceFollowFrame>,

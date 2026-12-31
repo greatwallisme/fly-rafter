@@ -43,6 +43,7 @@ import { WelcomeNotice } from '../components/firstrun/WelcomeNotice.tsx'
 import { GoalBar, goalActionsFor } from '../components/goal/GoalBar.tsx'
 import { exitPlanModeFace } from '../components/plan/PlanChip.tsx'
 import { PluginsMainPanel } from '../components/plugins/PluginsMainPanel.tsx'
+import { selectSettingsSection } from '../components/settings/SettingsRoot.tsx'
 import { QuestionSeat } from '../components/questions/QuestionSeat.tsx'
 import { QueueDock } from '../components/queue/QueueDock.tsx'
 import { PLAN_KIND, RightDock, TERMINAL_KIND } from '../components/rightdock/RightDock.tsx'
@@ -428,7 +429,9 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
           shortcuts={shortcuts}
           open={settingsShell.open}
           activeId={settingsShell.activeId}
-          onSelect={settingsShell.select}
+          onSelect={(id) => {
+            selectSettingsSection(id, settingsShell.select, settingsShell.close, () => { setPanel('plugins') })
+          }}
           onClose={settingsShell.close}
           invalidations={settingsInvalidations}
         />

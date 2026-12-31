@@ -72,7 +72,7 @@ const SDK_BUNDLE_YAML: &str = include_str!("bundles/sdk/fr.patch.yml");
 /// on top as usual.
 const WEB_BUNDLE_YAML: &str = include_str!("bundles/web/fr.patch.yml");
 
-/// Web profile preset declarations (W3-b; PRD 19.2 条 52): the four
+/// Web profile preset declarations (W3-b; PRD 19.2 条 52): the five
 /// dsh web-app presets projected onto the fr assembly vocabulary. The
 /// loader mounts this layer directly after the web bundle (the dsh
 /// `presets/*.patch.yml` ordering in `package.json dsh.bundle.patch`).
@@ -1558,18 +1558,17 @@ mod tests {
     }
 
     #[test]
-    fn the_web_presets_layer_declares_the_four_dsh_presets() {
-        // W3-b 条 52: the presets layer is the web entry's extra bundle
-        // layer; the four declarations carry the dsh ids/orders and the
-        // registry row's default.
+    fn the_web_presets_layer_declares_the_five_dsh_presets() {
+        // W3-b 条 52: the presets layer carries the dsh ids/orders and
+        // the registry row's default.
         let extras = builtin_bundle_extras("web");
         assert_eq!(extras, &["web-presets"]);
         assert_eq!(builtin_bundle_extras("headless"), &[""][..0]);
         let presets = builtin_bundle_yaml("web-presets").expect("presets layer");
-        for id in ["standard", "ptc", "minimal", "cordis"] {
+        for id in ["standard", "chat", "ptc", "minimal", "cordis"] {
             assert!(presets.contains(&format!("id: {id}")), "preset {id}");
         }
-        for order in ["order: 1", "order: 2", "order: 3", "order: 4"] {
+        for order in ["order: 1", "order: 2", "order: 3", "order: 4", "order: 5"] {
             assert!(presets.contains(order), "order {order}");
         }
         assert!(presets.contains("id: preset-standard"));
@@ -1590,9 +1589,9 @@ mod tests {
     }
 
     #[test]
-    fn the_web_presets_layer_composes_four_registry_rows() {
+    fn the_web_presets_layer_composes_five_registry_rows() {
         // The presets layer parses and composes through the shared patch
-        // path (the boot-same-source judgment), producing four
+        // path (the boot-same-source judgment), producing five
         // fr-agent-preset rows.
         let yaml = builtin_bundle_yaml("web-presets").expect("presets layer");
         let lines = parse_patch_lines(
@@ -1609,12 +1608,13 @@ mod tests {
             .iter()
             .filter(|row| row.name == "fr-agent-preset")
             .collect();
-        assert_eq!(preset_rows.len(), 4, "one declaration per preset");
+        assert_eq!(preset_rows.len(), 5, "one declaration per preset");
         let ids: Vec<&str> = preset_rows.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(
             ids,
             [
                 "preset-standard",
+                "preset-chat",
                 "preset-ptc",
                 "preset-minimal",
                 "preset-cordis"

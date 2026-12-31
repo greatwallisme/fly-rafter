@@ -777,7 +777,7 @@ Scenario: 未设 FR_HOME 的激活仍解析到四份 preset 声明
   Test: shell_state_new_resolves_the_registry_without_fr_home
   假设 进程未设 FR_HOME（普通 fr tui，会话落 OS home 的 ~/.fly-rafter）
   当 fr-agent-preset 激活（ShellState::new）
-  那么 注册表经 fr_config::resolve_home 链加载到 standard/ptc/minimal/cordis 四份声明，resolve 默认答 standard（而非空注册表 available:[]）；另 unset/blank FR_HOME 一律折到 OS home 的 ~/.fly-rafter（the_home_resolution_folds_unset_fr_home_to_the_os_home）
+  那么 注册表经 fr_config::resolve_home 链加载到 standard/chat/ptc/minimal/cordis 五份声明，resolve 默认答 standard（而非空注册表 available:[]）；另 unset/blank FR_HOME 一律折到 OS home 的 ~/.fly-rafter（the_home_resolution_folds_unset_fr_home_to_the_os_home）
 
 Scenario: 裸 /preset 的名册拒绝或缺失如实上报
   Test: bare_preset_reports_a_refused_or_absent_lister

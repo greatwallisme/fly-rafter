@@ -51,7 +51,7 @@ Plugins: 70.
 
 ## `fr-agent-preset`
 
-- 配置行 id：`agent-preset-registry`, `preset-full`, `preset-standard`, `preset-ptc`, `preset-minimal`, `preset-cordis`
+- 配置行 id：`agent-preset-registry`, `preset-full`, `preset-standard`, `preset-chat`, `preset-ptc`, `preset-minimal`, `preset-cordis`
 - 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
 - dump 状态：`schema`
 

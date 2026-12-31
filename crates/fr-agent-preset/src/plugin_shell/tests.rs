@@ -451,7 +451,7 @@ fn the_roster_lists_the_definitions_with_the_default_marked() {
 
 /// The 2026-11-30 user-reported blank-mode defect: the registry MUST
 /// load the same home the host resolves, so an ordinary `fr tui` (no
-/// `FR_HOME`, sessions under `~/.fly-rafter`) still finds the four
+/// `FR_HOME`, sessions under `~/.fly-rafter`) still finds the five
 /// declared presets. The pre-fix `ShellState::new` read raw `FR_HOME`
 /// only and fell to `Registry::empty()` when it was unset, so every
 /// session ran plain native (`available: []`, "Unknown agent preset").
@@ -490,7 +490,7 @@ fn shell_state_new_resolves_the_registry_without_fr_home() {
         .iter()
         .filter_map(|row| row.get("id").and_then(Value::as_str).map(str::to_owned))
         .collect();
-    for wanted in ["standard", "ptc", "minimal", "cordis"] {
+    for wanted in ["standard", "chat", "ptc", "minimal", "cordis"] {
         assert!(
             ids.iter().any(|id| id == wanted),
             "an FR_HOME-less activation still carries the {wanted} preset: {ids:?}"

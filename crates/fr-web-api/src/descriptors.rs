@@ -63,6 +63,10 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     // `ModelController`; moved out of `session`).
     ("models", "catalog"),
     ("models", "initializeDefaultModel"),
+    // The dsh 0.4 session reading-status namespace (Host memory records;
+    // mark is session-scoped, follow is the global baseline+changed stream).
+    ("sessionStatus", "mark"),
+    ("sessionStatus", "follow"),
     // The W4-a roster rows (appendix v3 §11.3 rows 429-444): the
     // workspace ten-method unary set plus the follow stream, and the
     // workspaceFiles four reads plus the changes stream (the
@@ -949,6 +953,12 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             vec![text("agentId", true), any("request", true)],
             true,
         ),
+        ("sessionStatus", "mark") => (
+            "unary",
+            vec![text("sessionId", true), any("action", true)],
+            true,
+        ),
+        ("sessionStatus", "follow") => ("stream", Vec::new(), false),
         _ => ("unary", Vec::new(), false),
     };
     let mut document = json!({

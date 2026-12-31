@@ -2,7 +2,7 @@
 //!
 //! The assembly document's `fr-agent-preset` rows are the declarations —
 //! the fr shape of the dsh `@deepseek-ai/dsh-agent-preset` plugin rows
-//! (web-app bundle: presets/{standard,ptc,minimal,cordis}.patch.yml + the
+//! (web-app bundle: presets/{standard,chat,ptc,minimal,cordis}.patch.yml + the
 //! `agent-preset-registry` row's `default`).
 //!
 //! The document reads through the same fr-config face the settings
@@ -732,8 +732,8 @@ mod tests {
     }
 
     /// The TUI profile's registry includes the built-in `full` preset from
-    /// the tui-presets layer alongside the four dsh presets; the web profile
-    /// keeps the four dsh declarations only (the TUI layer is entry-scoped).
+    /// the tui-presets layer alongside the five dsh presets; the web profile
+    /// keeps the five dsh declarations only (the TUI layer is entry-scoped).
     #[test]
     fn the_tui_profile_roster_carries_the_built_in_full_preset() {
         let home = std::env::temp_dir().join(format!(
@@ -748,7 +748,7 @@ mod tests {
         let eval = fr_config::EvalContext::neutral();
         let tui = Registry::load(&home, Some("tui"), &eval).expect("tui registry loads");
         let tui_ids = tui.definition_ids();
-        for id in ["standard", "ptc", "minimal", "cordis", "full"] {
+        for id in ["standard", "chat", "ptc", "minimal", "cordis", "full"] {
             assert!(
                 tui_ids.contains(&id),
                 "tui roster carries {id}: {tui_ids:?}"
@@ -756,12 +756,12 @@ mod tests {
         }
         let full = tui.resolve(Some("full")).expect("full resolves");
         assert_eq!(full.name.as_deref(), Some("Full mode"));
-        assert_eq!(full.order, Some(5.0));
+        assert_eq!(full.order, Some(6.0));
         assert!(full.broken.is_none(), "full is structurally valid");
 
         let web = Registry::load(&home, Some("web"), &eval).expect("web registry loads");
         let web_ids = web.definition_ids();
-        for id in ["standard", "ptc", "minimal", "cordis"] {
+        for id in ["standard", "chat", "ptc", "minimal", "cordis"] {
             assert!(
                 web_ids.contains(&id),
                 "web roster carries {id}: {web_ids:?}"
@@ -769,7 +769,7 @@ mod tests {
         }
         assert!(
             !web_ids.contains(&"full"),
-            "the web roster keeps the four dsh declarations: {web_ids:?}"
+            "the web roster keeps the five dsh declarations: {web_ids:?}"
         );
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -853,6 +853,37 @@ mod tests {
         assert_eq!(rows[0]["isDefault"], false);
         assert_eq!(rows[1]["id"], "standard");
         assert_eq!(rows[1]["isDefault"], true);
+    }
+
+    #[test]
+    fn the_web_roster_orders_the_five_shipped_presets() {
+        let home = std::env::temp_dir().join(format!(
+            "fr-agent-preset-web-order-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&home).expect("temp home");
+        let registry = Registry::load(&home, Some("web"), &fr_config::EvalContext::neutral())
+            .expect("web registry loads");
+        let roster = registry.roster();
+        let ids: Vec<&str> = roster["presets"]
+            .as_array()
+            .expect("presets array")
+            .iter()
+            .filter_map(|row| row.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(ids, ["standard", "chat", "ptc", "minimal", "cordis"]);
+        let default_row = roster["presets"]
+            .as_array()
+            .expect("presets array")
+            .iter()
+            .find(|row| row.get("id").and_then(Value::as_str) == Some("standard"))
+            .expect("standard row");
+        assert_eq!(default_row["isDefault"], true);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

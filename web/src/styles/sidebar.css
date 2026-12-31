@@ -961,6 +961,7 @@
 
 .dotRunning { background: var(--dsw-alias-state-business-primary); }
 .dotCompleted { background: var(--dsw-alias-state-success-primary); }
+.dotFailed { background: var(--dsw-alias-state-error-primary); }
 .dotWaiting { background: var(--dsw-alias-state-warn-primary); }
 .dotIdle { background: var(--dsw-alias-state-idle-primary); }
 

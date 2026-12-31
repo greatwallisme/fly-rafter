@@ -3,6 +3,7 @@ import type { RowMembership } from '../api/session-row-menu.tsx'
 import { useRenameRequest, useRowNotice, useSessionRowMenu } from '../api/session-row-menu.tsx'
 import { ForkChildRenameError, SessionForkError, copySessionId, forkSession as forkSessionCall, sessionArchive, sessionPin, sessionUnarchive, sessionUnpin } from '../api/session-actions.ts'
 import { sessionRowTitleOf } from '../components/presentation.ts'
+import { sessionStatusMark } from '../api/session-status.ts'
 import { notifyWorkspaceChanged } from '../api/workspace-events.ts'
 import type { RowActions } from '../components/session-actions/rows.tsx'
 import type { AppStore } from '../state/app-store.ts'
@@ -121,14 +122,31 @@ export function useSessionRows(input: useSessionRowsInput) {
     requestSessionRename: (sessionId: string, currentTitle: string) => {
       rename.open(sessionId, currentTitle)
     },
+    markSessionRead: (sessionId: string, unread: boolean) => {
+      const record = appStore.getSnapshot().reading.items[sessionId]
+      const action = unread
+        ? { type: 'unread' as const }
+        : { type: 'read' as const, throughTurn: record?.completedTurn ?? 0 }
+      void sessionStatusMark(scheduleRpc, sessionId, action).catch(() => {
+        appStore.toast('读取状态更新失败')
+      })
+    },
   }), [appStore, scheduleRpc, refreshSessions, rowNotice, rename])
 
   const rowMenu = useSessionRowMenu(
-    (_row: SessionSummaryRow, membership: RowMembership) => ({
-      pinned: membership.pinned,
-      archived: membership.archived,
-      forkAllowed: true,
-    }),
+    (row: SessionSummaryRow, membership: RowMembership) => {
+      const snapshot = appStore.getSnapshot()
+      const record = snapshot.reading.items[row.sessionId]
+      const completionUnread = record !== undefined
+        && (record.manualUnread || record.completedTurn > record.readTurn)
+      return {
+        pinned: membership.pinned,
+        archived: membership.archived,
+        forkAllowed: true,
+        completionUnread,
+        readingReady: snapshot.reading.ready,
+      }
+    },
     rowActions,
   )
 

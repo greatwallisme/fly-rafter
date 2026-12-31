@@ -27,6 +27,7 @@ pub mod roster;
 pub mod routes;
 pub mod services;
 pub mod session;
+pub mod session_status;
 pub mod settings;
 mod sidechat;
 pub mod upload;

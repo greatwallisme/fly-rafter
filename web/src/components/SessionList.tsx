@@ -14,13 +14,16 @@
 
 import { useState, type JSX, type ReactNode } from 'react'
 import type { SessionSummaryRow } from '../api/rpc.ts'
+import type { SessionReadState } from '../api/session-status.ts'
 import {
   WATERMARK_BASE,
   sessionRowTitleOf,
   workspaceTitleOf,
+  completionOf,
   dotClass,
   relativeTime,
   rowStateOf,
+  type SessionCompletion,
 } from './presentation.ts'
 
 /** The list's presentation inputs. */
@@ -61,6 +64,8 @@ export interface SessionListProps {
   /** The row menu face (W6-c): the anchor plus dropdown for one row. Absent
    * keeps the plain row (no dead action button). */
   readonly rowMenu?: (row: SessionSummaryRow) => ReactNode
+  /** The host reading records (`sessionStatus/follow`, optional in tests). */
+  readonly reading?: Readonly<Record<string, SessionReadState>>
 }
 
 /** The workspace session browser (`.wbRoot` inner list face). */
@@ -156,12 +161,16 @@ export function SessionList(props: SessionListProps): JSX.Element {
                   )
                 : null}
               {shown.map((row) => {
-                const state = rowStateOf(row)
+                const completion = archived.has(row.sessionId)
+                  ? { unread: false, failed: false }
+                  : completionOf(props.reading?.[row.sessionId], row.sessionId, props.selectedId)
+                const state = rowStateOf(row, completion)
                 return (
                   <SessionRow
                     key={row.sessionId}
                     row={row}
                     state={state}
+                    completion={completion}
                     selected={row.sessionId === props.selectedId}
                     time={relativeTime(row.updatedAt, now())}
                     onSelect={props.onSelect}
@@ -192,6 +201,7 @@ export function SessionList(props: SessionListProps): JSX.Element {
 function SessionRow(props: {
   readonly row: SessionSummaryRow
   readonly state: ReturnType<typeof rowStateOf>
+  readonly completion: SessionCompletion
   readonly selected: boolean
   readonly time: string
   readonly onSelect: (sessionId: string) => void
@@ -213,7 +223,10 @@ function SessionRow(props: {
           ? <span className="slot" />
           : (
               <span className="slot">
-                <span className={`dot ${dotClass(props.state)}`} />
+                <span
+                  className={`dot ${dotClass(props.state)}`}
+                  title={props.completion.failed ? '运行出错' : props.completion.unread ? '未读' : undefined}
+                />
               </span>
             )}
         <span className="rowTitle">{title}</span>

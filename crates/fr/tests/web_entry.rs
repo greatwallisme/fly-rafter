@@ -677,6 +677,7 @@ const WEB_ROW_IDS: &[&str] = &[
 /// face enumerates the composed rows verbatim.
 const WEB_PRESET_DECLARATION_IDS: &[&str] = &[
     "preset-standard",
+    "preset-chat",
     "preset-ptc",
     "preset-minimal",
     "preset-cordis",
@@ -768,7 +769,7 @@ fn web_assembly_registers_session_descriptors() {
 
 /// W3-b scenario: the real boot registers the nine config-batch descriptors
 /// and the three namespaces answer through their adapters (the credentials
-/// batch read, the preset roster over the four declared rows, and the llm
+/// batch read, the preset roster over the five declared rows, and the llm
 /// directory over the deepseek entry — the provisioning pin this slice's
 /// contract binds).
 #[test]
@@ -875,12 +876,12 @@ fn assert_probe_payload(endpoint: &str, document: &serde_json::Value) {
             let presets = document["result"]["value"]["presets"]
                 .as_array()
                 .expect("the roster array");
-            assert_eq!(presets.len(), 4, "the four declared presets: {document}");
+            assert_eq!(presets.len(), 5, "the five declared presets: {document}");
             let ids: Vec<&str> = presets
                 .iter()
                 .map(|row| row["id"].as_str().expect("preset id"))
                 .collect();
-            assert_eq!(ids, ["standard", "ptc", "minimal", "cordis"]);
+            assert_eq!(ids, ["standard", "chat", "ptc", "minimal", "cordis"]);
             for row in presets {
                 assert_eq!(
                     row["isDefault"],
@@ -2029,9 +2030,8 @@ async fn wait_for_schema_names(
     }
 }
 
-/// Creates one session per preset in the running web boot and returns the
-/// preset→sessionId map, asserting each create reply names its preset.
-async fn create_four_preset_sessions(
+/// Creates one session per preset and returns the preset→sessionId map.
+async fn create_preset_sessions(
     gateway: &Invoker,
     cwd: &std::path::Path,
     presets: &[&str],
@@ -2062,10 +2062,7 @@ async fn create_four_preset_sessions(
     ids
 }
 
-/// Assembles one session's system prompt and returns the concatenated section
-/// text (the model-facing prose the preset must keep consistent with its tool
-/// set — the 2026-11-30 defect shipped bash/read guidance to a minimal
-/// session that had none of those tools).
+/// Assembles one session's system prompt and joins its section text.
 async fn session_prompt_text(prompt: &Invoker, session: &str) -> String {
     let payload = serde_json::json!({ "sessionId": session })
         .to_string()
@@ -2084,7 +2081,7 @@ async fn session_prompt_text(prompt: &Invoker, session: &str) -> String {
         .join("\n")
 }
 
-/// Polls one session's assembled prompt until `settled` accepts it.
+/// Polls one session's prompt until `settled` accepts it.
 async fn wait_for_prompt_text(
     prompt: &Invoker,
     session: &str,
@@ -2104,18 +2101,19 @@ async fn wait_for_prompt_text(
     }
 }
 
-/// Polls the four presets' wire-schema faces and returns
-/// (standard, minimal, ptc, cordis) name sets, each settled to its expected
-/// shape: standard carries the fs/web/delegation face, minimal carries
-/// `read_image` plus the persistent-shell twin mounted into its session
-/// overlay (`bash`; the dsh minimal preset's only shell face), ptc collapses
-/// to the transport, cordis is standard plus the inspect pair (it mounts
-/// `tool-web` too, so `web_search` rides it).
-async fn collect_four_preset_faces(
+/// Polls the five presets' wire-schema faces (standard, chat, minimal, ptc,
+/// cordis), each settled to its expected tool set.
+async fn collect_preset_faces(
     tools: &Invoker,
     ids: &std::collections::BTreeMap<String, String>,
     deadline: std::time::Instant,
-) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+) -> (
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+) {
     let standard = wait_for_schema_names(tools, &ids["standard"], deadline, |names| {
         [
             "bash",
@@ -2131,6 +2129,12 @@ async fn collect_four_preset_faces(
         .all(|name| names.iter().any(|n| n == name))
             && !names.iter().any(|name| name == "cordis_inspect")
             && !names.iter().any(|name| name == "session_search")
+    })
+    .await;
+    let chat = wait_for_schema_names(tools, &ids["chat"], deadline, |names| {
+        names.len() == 2
+            && names.iter().any(|name| name == "web_search")
+            && names.iter().any(|name| name == "web_fetch")
     })
     .await;
     let minimal = wait_for_schema_names(tools, &ids["minimal"], deadline, |names| {
@@ -2152,7 +2156,7 @@ async fn collect_four_preset_faces(
             && !names.iter().any(|name| name == "working_directory")
     })
     .await;
-    (standard, minimal, ptc, cordis)
+    (standard, chat, minimal, ptc, cordis)
 }
 
 #[test]
@@ -2187,32 +2191,28 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
             .require::<Invoker>(fr_wire::services::system_prompt::SERVICE_NAME)
             .expect("the system-prompt service resolves");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        // All four presets in ONE boot, each naming a different preset.
-        let ids = create_four_preset_sessions(
+        // All five presets in one boot.
+        let ids = create_preset_sessions(
             &gateway,
             home.path(),
-            &["standard", "ptc", "minimal", "cordis"],
+            &["standard", "chat", "ptc", "minimal", "cordis"],
         )
         .await;
-
-        // standard: the row-driven delegation/fs/search/web face is present
-        // (the dsh standard mounts tool-web, so web_search/web_fetch ride
-        // it), and only the preset-external globals (the cordis inspect
-        // pair, the PTC transport) are masked.
-        let (standard, minimal, ptc, cordis) =
-            collect_four_preset_faces(&tools, &ids, deadline).await;
+        // Standard carries the delegation/fs/search/web face.
+        let (standard, chat, minimal, ptc, cordis) =
+            collect_preset_faces(&tools, &ids, deadline).await;
         assert_standard_face(&standard);
+        assert!(
+            chat.len() == 2
+                && chat.iter().any(|name| name == "web_search")
+                && chat.iter().any(|name| name == "web_fetch"),
+            "chat exposes only the web tools: {chat:?}"
+        );
         assert_cordis_extends_standard(&standard, &cordis);
-
-        // The minimal preset's shell face is the dsh persistent twin, not
-        // the plain global (the scoped overlay shadows `bash`).
+        // Minimal's shell is the persistent twin shadowing the global `bash`.
         assert_minimal_bash_is_persistent(&tools, &ids["minimal"]).await;
         assert_minimal_bash_executes_and_retains_state(&tools, &ids["minimal"]).await;
-
-        // The prompt's tool-guidance sections track the preset's tool set:
-        // the minimal session must carry NO bash/read/glob/web guidance,
-        // while standard keeps the bash guidance. (The 2026-11-30 defect:
-        // minimal shipped guide text for tools it did not have.)
+        // Prompt tool-guidance sections track each preset's tool set.
         let minimal_prompt = wait_for_prompt_text(&prompt, &ids["minimal"], deadline, |text| {
             text.contains("You are an AI agent powered by Fly Rafter")
         })
@@ -2234,15 +2234,21 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
         .await;
         assert!(
             standard_prompt.contains("Use the read tool"),
-            "the standard prompt keeps the read guidance"
+            "standard keeps read guidance"
         );
-        // standard mounts tool-web (the 1:1 restoration), so it keeps the
-        // web guidance — opposite of the pre-fix masked-web state.
         assert!(
             standard_prompt.contains("web_search"),
-            "the standard prompt keeps the web_search guidance (tool-web mounted)"
+            "standard keeps web_search guidance"
         );
-
+        let chat_prompt = wait_for_prompt_text(&prompt, &ids["chat"], deadline, |text| {
+            text.contains("web_search")
+        })
+        .await;
+        assert!(
+            !chat_prompt.contains("Use the read tool")
+                && !chat_prompt.contains("Check the [exit code"),
+            "the chat prompt must not leak filesystem/shell guidance"
+        );
         // The decisive same-process claims.
         assert_ne!(
             standard, minimal,
@@ -2253,7 +2259,6 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
             "sizes shrink standard > minimal >= ptc: \
              standard={standard:?} minimal={minimal:?} ptc={ptc:?}"
         );
-
         let code = shutdown_tree(&mut live, 0).await;
         assert_eq!(code, 0, "SIGTERM maps to exit 0");
     });
@@ -2263,10 +2268,7 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
     }
 }
 
-/// Asserts the minimal session's `bash` is the persistent twin: the tool
-/// arrives through the session overlay (the scoped registration shadows the
-/// global plain pair), so its model-facing description is the dsh
-/// `tool-bash-persistent` one.
+/// Asserts minimal's `bash` is the persistent twin (overlay-shadows global).
 async fn assert_minimal_bash_is_persistent(tools: &Invoker, session: &str) {
     let reply = tools
         .call(
@@ -2423,8 +2425,7 @@ fn web_preset_keeps_static_mcp_tools_visible() {
             .require::<Invoker>(fr_wire::services::tools::SERVICE_NAME)
             .expect("the tools service resolves");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        let ids =
-            create_four_preset_sessions(&gateway, home.path(), &["standard", "minimal"]).await;
+        let ids = create_preset_sessions(&gateway, home.path(), &["standard", "minimal"]).await;
 
         let mcp_present = |names: &[String]| {
             [

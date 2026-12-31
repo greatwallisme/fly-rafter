@@ -18,7 +18,7 @@
     "crates/fr-config/src/dump.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2037
+      "lines": 2034
     },
     "crates/fr-config/src/stack.rs": {
       "kind": "rust-production",
@@ -225,7 +225,7 @@
     "crates/fr-web-api/src/plugin_shell.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2315,
+      "lines": 2248,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/session.rs": {
@@ -550,7 +550,6 @@
     "crates/fr-agent-loop/src/skill_client.rs": 1,
     "crates/fr-agent-loop/src/tools_client.rs": 1,
     "crates/fr-agent-loop/src/turn_boundary.rs": 1,
-    "crates/fr-agent-preset/src/executor.rs": 1,
     "crates/fr-agent-preset/src/registry.rs": 1,
     "crates/fr-approval/src/lib.rs": 1,
     "crates/fr-approval/src/plugin_shell.rs": 1,
@@ -1014,7 +1013,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 502,
+    "inline_test_modules": 501,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

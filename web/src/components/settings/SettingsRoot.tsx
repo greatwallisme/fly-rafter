@@ -144,6 +144,24 @@ export const SECTION_ORDER = {
   plugins: 110,
 } as const
 
+/** Route one settings-nav selection: the Plugins entry is a jump to the
+ * Plugins main panel (close the settings overlay and open that panel); every
+ * other id stays inside the overlay. Extracted so the navigation contract is
+ * testable without a DOM. */
+export function selectSettingsSection(
+  id: string,
+  select: (id: string) => void,
+  close: () => void,
+  openPlugins: () => void,
+): void {
+  if (id === 'plugins') {
+    close()
+    openPlugins()
+    return
+  }
+  select(id)
+}
+
 /** The overlay's shell state (open flag, active section). */
 export function useSettingsShell(initial: string | undefined): {
   readonly open: boolean

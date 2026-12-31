@@ -55,7 +55,16 @@ test('settings chrome: every declared section is a tab and drives its panel; Esc
       await expect(panel).toHaveAttribute('aria-labelledby', `settings-tab-${id}`)
     }
 
-    // The overlay closes on Escape (the chrome's dismissal path).
+    // The Plugins tab leaves Settings and opens the Plugins main panel
+    // (dsh settings-section-plugins-page).
+    await tablist.getByRole('tab', { name: '插件' }).click()
+    await expect(overlay).toBeHidden({ timeout: 15_000 })
+    await expect(page.getByTestId('plugins-page')).toBeVisible({ timeout: 15_000 })
+
+    // Re-open Settings and close it on Escape (the chrome's dismissal path).
+    await page.getByRole('button', { name: '更多' }).click()
+    await page.getByRole('menuitem', { name: '设置' }).click()
+    await expect(overlay).toBeVisible({ timeout: 30_000 })
     await overlay.press('Escape')
     await expect(overlay).toBeHidden({ timeout: 15_000 })
   } finally {

@@ -23,7 +23,8 @@ import {
   type WorkspaceFollowIncrement,
   type WorkspaceStreams,
 } from '../api/workspace.ts'
-import { dotClass, relativeTime, rowStateOf, sessionRowTitleOf, workspaceTitleOf } from './presentation.ts'
+import type { SessionReadState } from '../api/session-status.ts'
+import { completionOf, dotClass, relativeTime, rowStateOf, sessionRowTitleOf, workspaceTitleOf } from './presentation.ts'
 import { Menu } from './ui-primitives/index.ts'
 import { WORKSPACE_CHANGED_EVENT } from '../api/workspace-events.ts'
 
@@ -201,6 +202,8 @@ export function WorkspaceGroups(props: {
    * summary fields the flat list renders — a session's row is titled by
    * its durable title, else its cwd basename, never a bare id). */
   rows?: readonly WorkspaceGroupsRow[]
+  /** The host reading records (`sessionStatus/follow`, optional in tests). */
+  readonly reading?: Readonly<Record<string, SessionReadState>>
   /** The workspace search capsule's query (D30): filters the tree rows by
    * displayed title; a query matching nothing renders the honest empty line. */
   searchQuery?: string
@@ -292,6 +295,8 @@ export function WorkspaceGroups(props: {
             group={group}
             ordered={ordered}
             rows={byId}
+            reading={props.reading}
+            archivedSessionIds={archived}
             selectedId={props.selectedId}
             onSelect={props.onSelect}
             rowMenu={props.rowMenu}
@@ -352,6 +357,8 @@ function WorkspaceGroupNode(props: {
   readonly group: WorkspaceGroup
   readonly ordered: readonly string[]
   readonly rows: ReadonlyMap<string, WorkspaceGroupsRow | undefined>
+  readonly reading?: Readonly<Record<string, SessionReadState>>
+  readonly archivedSessionIds: ReadonlySet<string>
   readonly selectedId: string | undefined
   readonly onSelect: (sessionId: string) => void
   readonly rowMenu?: (row: WorkspaceGroupsRow) => ReactNode
@@ -417,7 +424,12 @@ function WorkspaceGroupNode(props: {
               ? sessionId
               : sessionRowTitleOf(row)
             const time = row === undefined ? undefined : relativeTime(row.updatedAt, props.now())
-            const state = row === undefined ? 'idle' : rowStateOf({ running: row.running === true })
+            const completion = props.archivedSessionIds.has(sessionId)
+              ? { unread: false, failed: false }
+              : completionOf(props.reading?.[sessionId], sessionId, props.selectedId)
+            const state = row === undefined
+              ? 'idle'
+              : rowStateOf({ running: row.running === true }, completion)
             return (
               <div
                 className={`sessionRowWrap${sessionId === props.selectedId ? ' selected' : ''}`}
@@ -438,7 +450,10 @@ function WorkspaceGroupNode(props: {
                     ? <span className="slot" />
                     : (
                         <span className="slot">
-                          <span className={`dot ${dotClass(state)}`} />
+                          <span
+                            className={`dot ${dotClass(state)}`}
+                            title={completion.failed ? '运行出错' : completion.unread ? '未读' : undefined}
+                          />
                         </span>
                       )}
                   <span className="rowTitle">{title}</span>

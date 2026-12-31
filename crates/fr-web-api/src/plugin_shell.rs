@@ -39,6 +39,8 @@ use crate::routes::{
 use crate::services::{Services, WireServices};
 use crate::wire_link::WireLink;
 
+mod streams;
+
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-web-api";
 
@@ -216,6 +218,9 @@ pub struct ShellState {
     /// The side-conversation parent cache (`sessionId` → `(parentSession,
     /// createdAt)` for a side session; `None` for an ordinary one).
     pub(crate) side_origins: Mutex<std::collections::HashMap<String, Option<(String, i64)>>>,
+    /// The in-memory session reading records behind `sessionStatus/*`
+    /// (dsh `ui-session-status`; process-local by design).
+    pub(crate) session_status: crate::session_status::SessionStatusState,
 }
 
 impl ShellState {
@@ -229,6 +234,7 @@ impl ShellState {
             config,
             receipts: crate::upload::Receipts::new(),
             side_origins: Mutex::new(std::collections::HashMap::new()),
+            session_status: crate::session_status::SessionStatusState::new(),
         }
     }
 
@@ -274,132 +280,10 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_STREAM_OPEN => stream_open(state, payload),
         METHOD_SESSION_RESOURCE => session_resource(payload),
         METHOD_WAIT_SETTLED => wait_settled(state, payload),
-        METHOD_STREAM_POLL => stream_poll(state, payload),
-        METHOD_UPLINK => uplink_deposit(state, payload),
+        METHOD_STREAM_POLL => streams::stream_poll(state, payload),
+        METHOD_UPLINK => streams::uplink_deposit(state, payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
-}
-
-/// One adapter-tail increment poll (the W4-a adapter-poll tail): the
-/// gateway hands `{streamId, cursor}` per mux-poll tick and the adapter
-/// forwards to the workspace registry's follow queue. The reply is
-/// `{frames, cursor, closed}` — the frames queued since `cursor`, the
-/// new watermark, and `false` (the workspace generation has no natural
-/// end; the carrier cancels it).
-#[expect(
-    clippy::option_if_let_else,
-    reason = "the prefix ladder reads as the routing table one arm per domain; a map_or_else chain would hide the correspondence"
-)]
-fn stream_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
-    let document: Value =
-        serde_json::from_slice(payload).map_err(|error| format!("stream-poll decode: {error}"))?;
-    let cursor = document
-        .get("cursor")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "stream-poll payload requires cursor".to_owned())?;
-    let stream_id = document
-        .get("streamId")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let link = link_of(state)?;
-    // The W4-c multi-domain routing (the stream-id prefix carries the
-    // domain; the workspace tail keeps its legacy no-prefix shape).
-    // The workspace tail keeps its legacy no-prefix shape.
-    let (service, method, request) = if let Some(rest) = stream_id.strip_prefix("job-list-") {
-        poll_route(
-            fr_wire::services::jobs::SERVICE_NAME,
-            fr_wire::services::jobs::METHOD_ROWS,
-            json!({ "token": rest, "cursor": cursor }),
-        )
-    } else if let Some(rest) = stream_id.strip_prefix("job-follow-") {
-        poll_route(
-            fr_wire::services::jobs::SERVICE_NAME,
-            fr_wire::services::jobs::METHOD_FOLLOW_POLL,
-            json!({ "token": rest }),
-        )
-    } else if let Some(rest) = stream_id.strip_prefix("term-retain-") {
-        poll_route(
-            fr_wire::services::terminals_browser::SERVICE_NAME,
-            fr_wire::services::terminals_browser::METHOD_RETAIN_POLL,
-            json!({ "streamId": format!("term-retain-{rest}"), "cursor": cursor }),
-        )
-    } else if let Some(rest) = stream_id.strip_prefix("term-attach-") {
-        poll_route(
-            fr_wire::services::terminals_browser::SERVICE_NAME,
-            fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
-            json!({ "streamId": format!("term-attach-{rest}"), "cursor": cursor }),
-        )
-    } else if let Some(rest) = stream_id.strip_prefix("search-stream-") {
-        poll_route(
-            fr_wire::services::session_search::SERVICE_NAME,
-            fr_wire::services::session_search::METHOD_STREAM_POLL,
-            json!({ "token": rest, "cursor": cursor }),
-        )
-    } else {
-        poll_route(
-            fr_wire::services::workspace::SERVICE_NAME,
-            fr_wire::services::workspace::METHOD_FOLLOW_POLL,
-            json!({ "cursor": cursor }),
-        )
-    };
-    let reply = link
-        .require(
-            service,
-            method,
-            &serde_json::to_vec(&request)
-                .map_err(|error| format!("stream-poll encode: {error}"))?,
-        )
-        .map_err(|error| format!("stream-poll require: {error}"))?;
-    let mut parsed: Value =
-        serde_json::from_slice(&reply).map_err(|error| format!("stream-poll decode: {error}"))?;
-    if let Some(object) = parsed.as_object_mut()
-        && !object.contains_key("closed")
-    {
-        object.insert("closed".to_owned(), json!(false));
-    }
-    serde_json::to_vec(&parsed).map_err(|error| format!("stream-poll reply encode: {error}"))
-}
-
-/// One poll route (the prefix's domain face + payload; the const keeps
-/// the routing table a pure projection).
-const fn poll_route(
-    service: &'static str,
-    method: u32,
-    request: Value,
-) -> (&'static str, u32, Value) {
-    (service, method, request)
-}
-
-/// One uplink deposit (the W4-c web terminal input face): the gateway
-/// folds a browser `item` frame addressed to one adapter stream and
-/// hands `{streamId, item}` here outside its lock. The deposit rides
-/// the terminal attach poll face's queue (the `deposit` field); the
-/// stream's own poll drains it against the domain's input validation.
-fn uplink_deposit(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
-    let document: Value =
-        serde_json::from_slice(payload).map_err(|error| format!("uplink decode: {error}"))?;
-    let stream_id = document
-        .get("streamId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "uplink payload requires streamId".to_owned())?;
-    let Some(item) = document.get("item") else {
-        return Err("uplink payload requires item".to_owned());
-    };
-    // The terminal attach streams are the one uplink face in this
-    // build; the workspace follow and jobs feeds carry no client input.
-    if !stream_id.starts_with("term-attach-") {
-        return Err(format!("stream {stream_id} accepts no client uplink"));
-    }
-    let link = link_of(state)?;
-    link.require(
-        fr_wire::services::terminals_browser::SERVICE_NAME,
-        fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
-        &serde_json::to_vec(&json!({ "streamId": stream_id, "deposit": item }))
-            .map_err(|error| format!("uplink encode: {error}"))?,
-    )
-    .map_err(|error| format!("uplink deposit: {error}"))?;
-    serde_json::to_vec(&json!({})).map_err(|error| format!("uplink reply encode: {error}"))
 }
 
 /// One access-resource read (`{args:[<args doc>]}` → `{resources:[...]}`): the
@@ -472,6 +356,9 @@ fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         .and_then(Value::as_str)
         .ok_or_else(|| "stream-open payload carries no endpoint".to_owned())?;
     let args = document.get("args").cloned().unwrap_or(Value::Null);
+    if endpoint == "sessionStatus/follow" {
+        return streams::session_status_open(state);
+    }
     let link = link_of(state)?;
     let max_file_bytes = max_file_bytes(&link);
     let services = services_for(&link, max_file_bytes);
@@ -609,6 +496,9 @@ fn rpc_call(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         })
         .or_else(|| crate::settings::dispatch(&services, endpoint, &args))
         .or_else(|| crate::config_batch::dispatch(&services, endpoint, &args))
+        .or_else(|| {
+            crate::session_status::dispatch(&services, &state.session_status, endpoint, &args)
+        })
         .or_else(|| roster_dispatch(&services, endpoint, &args))
         .or_else(|| crate::sidechat::dispatch(&services, endpoint, &args))
         .or_else(|| upload_dispatch(state, &services, endpoint, &args))
@@ -1327,6 +1217,7 @@ unsafe extern "C" fn on_event(
     // A side conversation's first usage records it on its source (dsh
     // `onSessionEvent` → `recordSideConversation`).
     if event_name == fr_wire::services::events::EVENT_SESSION {
+        state.session_status.observe_session_event(&payload);
         crate::sidechat::record_usage(state, &payload);
     }
     let reply = bridge_event(state, event_name, &payload);
@@ -1372,6 +1263,7 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     // goes away (fail-closed: a restart cannot reuse stale receipts).
     state.bodies().clear();
     state.receipts.clear();
+    state.session_status.close();
     drop(state);
 }
 
@@ -1983,6 +1875,47 @@ mod tests {
             br#"{"seq":2,"chunk":"","end":false,"route":"/api/session/uploadFileBinary","query":"","conn":"c1"}"#,
         )
         .expect_err("a skipped seq refuses");
+    }
+
+    #[test]
+    fn session_status_follow_opens_a_baseline_and_polls_changes() {
+        let state = bare_state();
+        let open = dispatch(
+            &state,
+            super::METHOD_STREAM_OPEN,
+            br#"{"endpoint":"sessionStatus/follow","args":{}}"#,
+        )
+        .expect("stream open");
+        let open: Value = serde_json::from_slice(&open).expect("JSON");
+        assert_eq!(open["frames"][0]["type"], "baseline");
+        assert_eq!(open["frames"][0]["items"], serde_json::json!([]));
+        let stream_id = open["tail"]["streamId"]
+            .as_str()
+            .expect("stream id")
+            .to_owned();
+        assert!(stream_id.starts_with("session-status-"));
+        let cursor = open["tail"]["cursor"].as_u64().expect("cursor");
+        state
+            .session_status
+            .observe_session_event(&serde_json::json!({
+                "sessionId": "s1",
+                "event": {
+                    "type": "turn/end",
+                    "data": { "turn": 2, "reason": { "kind": "error" } }
+                }
+            }));
+        let polled = dispatch(
+            &state,
+            super::METHOD_STREAM_POLL,
+            serde_json::json!({ "streamId": stream_id, "cursor": cursor })
+                .to_string()
+                .as_bytes(),
+        )
+        .expect("poll");
+        let polled: Value = serde_json::from_slice(&polled).expect("JSON");
+        assert_eq!(polled["frames"][0]["type"], "changed");
+        assert_eq!(polled["frames"][0]["state"]["failed"], true);
+        assert_eq!(polled["frames"][0]["state"]["completedTurn"], 2);
     }
 
     #[test]

@@ -36,6 +36,7 @@ import {
   compositionDisplayRows,
   presetDisplay,
 } from '../../src/components/settings/sections/AgentPresetSection.tsx'
+import { selectSettingsSection } from '../../src/components/settings/SettingsRoot.tsx'
 import {
   applyAppearance,
   readAppearance,
@@ -140,6 +141,17 @@ describe('describe mirror', () => {
   })
 })
 
+describe('settings navigation', () => {
+  it('jumps the plugins entry to the plugins panel and stays in the overlay otherwise', () => {
+    const calls: string[] = []
+    selectSettingsSection('plugins', (id) => { calls.push(`select:${id}`) }, () => { calls.push('close') }, () => { calls.push('openPlugins') })
+    expect(calls).toEqual(['close', 'openPlugins'])
+    calls.length = 0
+    selectSettingsSection('models', (id) => { calls.push(`select:${id}`) }, () => { calls.push('close') }, () => { calls.push('openPlugins') })
+    expect(calls).toEqual(['select:models'])
+  })
+})
+
 describe('config form', () => {
   function harness(answers: (SettingsNamespaceView | Error)[], startRevision: number) {
     const mirror = new SettingsDescribeMirror(describeQueue([modelNamespace('a', { x: 1 }, startRevision)]))
@@ -175,6 +187,7 @@ describe('config form', () => {
 
   it('localizes shipped presets and deduplicates composition rows', () => {
     expect(presetDisplay({ id: 'standard', name: 'Standard mode', description: 'English' }).name).toBe('标准模式')
+    expect(presetDisplay({ id: 'chat', name: 'Chat mode', description: 'English' }).name).toBe('聊天模式')
     expect(presetDisplay({ id: 'custom', name: 'My preset', description: 'Mine' })).toEqual({ name: 'My preset', description: 'Mine' })
     const rows = compositionDisplayRows([
       { entryId: null, moduleName: 'fr-shell', enabled: true },

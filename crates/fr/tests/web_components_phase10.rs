@@ -1,0 +1,91 @@
+// Rust guideline compliant 2026-12-31
+//! Phase 10 parity source probes: the chat preset copy, the settings Plugins
+//! page navigation, and the Session reading-status client face.
+
+use std::path::Path;
+
+fn read_web(path: &str) -> String {
+    let full = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("crates/fr is two levels below the root")
+        .join("web")
+        .join(path);
+    std::fs::read_to_string(&full)
+        .unwrap_or_else(|error| panic!("source read {}: {error}", full.display()))
+}
+
+/// The dsh 0.4 `session-status-package` client face: the `sessionStatus`
+/// namespace composes mark + follow, the app store keeps the ready-gated
+/// reading table, and rows render failed/unread dots + the mark menu entry.
+#[test]
+fn the_web_components_contract_pins_the_session_status_face() {
+    let api = read_web("src/api/session-status.ts");
+    assert!(api.contains("sessionStatus/mark"));
+    assert!(api.contains("sessionStatus/follow"));
+    assert!(api.contains("parseSessionReadFrame"));
+    let connection = read_web("src/api/connection.ts");
+    assert!(connection.contains("createSessionStatusApi"));
+    assert!(connection.contains("sessionStatus:"));
+    let stream = read_web("src/app/use-session-stream.ts");
+    assert!(stream.contains("client.sessionStatus.follow"));
+    assert!(stream.contains("replaceReading"));
+    assert!(stream.contains("acceptReading"));
+    assert!(stream.contains("api-session/status"));
+    let store = read_web("src/state/app-store.ts");
+    assert!(store.contains("reading:"));
+    assert!(store.contains("replaceReading"));
+    assert!(store.contains("setRunningStatus"));
+    let presentation = read_web("src/components/presentation.ts");
+    assert!(presentation.contains("completionOf"));
+    assert!(presentation.contains("dotFailed"));
+    let menu = read_web("src/components/session-actions/rows.tsx");
+    assert!(menu.contains("ReadStateSessionMenuItem"));
+    assert!(menu.contains("标为已读"));
+    assert!(menu.contains("标为未读"));
+    let css = read_web("src/styles/sidebar.css");
+    assert!(css.contains(".dotFailed"));
+}
+
+/// The dsh `settings-section-plugins-page` behavior: the settings Plugins tab
+/// routes out to the Plugins main panel (close + open), non-plugins tabs stay
+/// in the overlay, the settings page no longer embeds the inventory card, and
+/// the Plugins page owns it.
+#[test]
+fn the_web_components_contract_pins_the_settings_plugins_page_navigation() {
+    let root = read_web("src/components/settings/SettingsRoot.tsx");
+    assert!(root.contains("export function selectSettingsSection"));
+    assert!(root.contains("if (id === 'plugins')"));
+    assert!(root.contains("close()"));
+    assert!(root.contains("openPlugins()"));
+    assert!(root.contains("select(id)"));
+    let app = read_web("src/app/AppView.tsx");
+    assert!(app.contains("selectSettingsSection(id, settingsShell.select, settingsShell.close"));
+    assert!(app.contains("setPanel('plugins')"));
+    let settings = read_web("src/components/settings/SettingsPage.tsx");
+    assert!(
+        !settings.contains("PluginInventoryCard"),
+        "settings must not embed the inventory card"
+    );
+    assert!(!settings.contains("function PluginsCard"));
+    assert!(settings.contains("id: 'plugins'"));
+    let plugins = read_web("src/components/plugins/PluginsMainPanel.tsx");
+    assert!(plugins.contains("PluginInventoryCard"));
+    assert!(plugins.contains("PluginInventoryCard rpc={props.rpc}"));
+}
+
+/// The dsh 0.4 chat preset's shipped display copy (the web settings section
+/// dictionary): the fifth preset must resolve to its localized name and
+/// description instead of a bare id.
+#[test]
+fn the_web_components_contract_pins_the_chat_preset_copy() {
+    let section = read_web("src/components/settings/sections/AgentPresetSection.tsx");
+    assert!(
+        section.contains("chat: { name: '聊天模式'"),
+        "the settings dictionary carries the chat preset copy"
+    );
+    assert!(
+        section.contains("按需联网搜索、阅读链接后作答。不读写文件，也不运行命令。"),
+        "the chat description is the dsh zh copy"
+    );
+}

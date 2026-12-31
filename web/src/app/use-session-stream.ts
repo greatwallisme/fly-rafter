@@ -3,7 +3,7 @@ import { messageFeedbackControllers } from '../api/feedback-controller.ts'
 import type { WebClient } from '../api/index.ts'
 import { unavailableError } from '../api/errors.ts'
 import { ApiError, createWebClient, createWebConnectionRpc, sessionAddressOf } from '../api/index.ts'
-import { HISTORY_PAGE_OPTIONS } from '../api/stream.ts'
+import { HISTORY_PAGE_OPTIONS, type SessionEventLike } from '../api/stream.ts'
 import type { JobFollowFrame, JobListFrame, JobStreams } from '../api/jobs.ts'
 import type { TerminalFrame, TerminalStreams } from '../api/terminal.ts'
 import type { TodoItem } from '../components/TodoPanel.tsx'
@@ -29,6 +29,9 @@ export function useSessionStream(input: useSessionStreamInput) {
   const { appStore, state, scheduleRpc, dockSessions } = input
 
   const clientRef = useRef<WebClient | undefined>(undefined)
+  const selectedRef = useRef<string | undefined>(undefined)
+  const enteredRef = useRef<string | undefined>(undefined)
+  const ackKeyRef = useRef('')
 
   const jobStreams = useMemo<JobStreams | undefined>(() => {
     const client = clientRef.current
@@ -71,7 +74,15 @@ export function useSessionStream(input: useSessionStreamInput) {
       onStateChange: (connection) => { appStore.setConnection(connection) },
       onConnected: () => { appStore.advanceConnectionGeneration() },
     }, {}, {
-      onSessionListEmit: () => { void refreshSessions() },
+      onSessionListEmit: (event, args) => {
+        if (event === 'api-session/status'
+          && typeof args[0] === 'string'
+          && typeof args[1] === 'boolean') {
+          appStore.setRunningStatus(args[0], args[1])
+          return
+        }
+        void refreshSessions()
+      },
     })
     // The mux carrier must run before any generation can open (the `$events`
     // stream itself rides the mux): start once here, reconnect per attempt
@@ -217,6 +228,77 @@ export function useSessionStream(input: useSessionStreamInput) {
     })()
     return () => { controller.abort() }
   }, [appStore, created, connected])
+
+  useEffect(() => {
+    const client = clientRef.current
+    if (!created || client === undefined || !connected) return
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        for await (const frame of client.sessionStatus.follow(controller.signal)) {
+          if (frame.type === 'baseline') {
+            appStore.replaceReading(frame.items)
+          } else {
+            appStore.acceptReading(frame.state)
+          }
+        }
+        if (!controller.signal.aborted) appStore.disconnectReading()
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          appStore.disconnectReading()
+          console.error('[session-status] follow failed:', error)
+        }
+      }
+    })()
+    return () => {
+      controller.abort()
+      appStore.disconnectReading()
+    }
+  }, [appStore, created, connected])
+
+  useEffect(() => {
+    if (selectedRef.current !== selectedId) {
+      selectedRef.current = selectedId
+      enteredRef.current = selectedId
+    }
+  }, [selectedId])
+
+  useEffect(() => {
+    const client = clientRef.current
+    if (!created || client === undefined || selectedId === undefined) return
+    const row = state.sessions.rows.find((candidate) => candidate.sessionId === selectedId)
+    if (row === undefined || row.blank || row.origin === 'subagent') return
+    if (!state.reading.ready) return
+    const record = state.reading.items[selectedId]
+    if (record === undefined || record.completedTurn <= 0) return
+    const timeline = state.timelines[selectedId]
+    const reached = (timeline?.events ?? []).some((event: SessionEventLike) => {
+      if (event.type === 'turn/end') {
+        const data = event.data as { turn?: unknown } | undefined
+        return typeof data?.turn === 'number' && data.turn >= record.completedTurn
+      }
+      if (event.type === 'turn/start') {
+        const data = event.data as { turn?: unknown } | undefined
+        return typeof data?.turn === 'number' && data.turn > record.completedTurn
+      }
+      return false
+    })
+    if (!reached) return
+    const entered = enteredRef.current === selectedId
+    if (!record.manualUnread && record.readTurn >= record.completedTurn) {
+      if (entered) enteredRef.current = undefined
+      return
+    }
+    const action = entered
+      ? { type: 'read' as const, throughTurn: record.completedTurn }
+      : { type: 'acknowledge' as const, throughTurn: record.completedTurn }
+    const key = `${selectedId}:${String(record.completedTurn)}:${String(record.readTurn)}:${String(record.manualUnread)}:${String(entered)}`
+    if (ackKeyRef.current === key) return
+    ackKeyRef.current = key
+    void client.sessionStatus.mark(selectedId, action)
+      .then(() => { enteredRef.current = undefined })
+      .catch(() => { appStore.toast('读取状态更新失败') })
+  }, [appStore, created, selectedId, state.reading, state.sessions.rows, state.timelines])
 
   const refreshSessions = useCallback(async () => {
     const client = clientRef.current
