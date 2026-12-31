@@ -1697,15 +1697,9 @@ mod tests {
 
     #[test]
     fn interaction_table_and_dispatcher_agree_exactly() {
-        // Every descriptor row must have a dispatch arm and vice versa: a
-        // row without an arm registers a live endpoint whose invocation
-        // answers gateway/invocation-unavailable forever, and an arm
-        // without a row is unreachable from the gateway's descriptor
-        // resolution. The session namespace pins the same equality via
-        // `exported_methods()`.
-        // The W4-a roster rows dispatch from the roster adapter (the
-        // roster.rs table pin covers them); this test pins the aux
-        // adapter's own rows only.
+        // Every descriptor row needs a dispatch arm and vice versa (the
+        // session namespace pins the same equality via `exported_methods()`);
+        // the W4-a roster rows dispatch from the roster adapter, not here.
         let table: std::collections::BTreeSet<(String, String)> =
             crate::descriptors::AUX_NAMESPACES
                 .iter()
@@ -1715,8 +1709,7 @@ mod tests {
                 })
                 .map(|(namespace, method)| ((*namespace).to_owned(), (*method).to_owned()))
                 .collect();
-        let mut dispatcher = Vec::new();
-        dispatcher.extend(commands_dispatch_owned());
+        let mut dispatcher = commands_dispatch_owned();
         dispatcher.extend(goals_dispatch_owned());
         dispatcher.extend(user_questions_dispatch_owned());
         dispatcher.extend(permission_presets_dispatch_owned());
@@ -1803,6 +1796,9 @@ mod tests {
             ("pluginRegistryProbe".to_owned(), "fastest".to_owned()),
             ("sessionStatus".to_owned(), "mark".to_owned()),
             ("sessionStatus".to_owned(), "follow".to_owned()),
+            ("mcpManager".to_owned(), "watch".to_owned()),
+            ("mcpManager".to_owned(), "restart".to_owned()),
+            ("mcpManager".to_owned(), "probe".to_owned()),
         ]);
         let dispatcher = dispatcher
             .into_iter()

@@ -124,3 +124,31 @@ fn the_web_components_contract_pins_the_auxiliary_model_settings_face() {
     let events = read_web("src/api/events.ts");
     assert!(events.contains("'auxiliary-model/changed'"));
 }
+
+/// The dsh 0.4 `mcpManager` Remote surface: the web client composes the
+/// watch stream and restart/probe commands, and the settings page exposes the
+/// `mcp-manager` namespace through the JSON-object field editor.
+#[test]
+fn the_web_components_contract_pins_the_mcp_manager_surface() {
+    let api = read_web("src/api/mcp.ts");
+    assert!(api.contains("mcpManager/watch"));
+    assert!(api.contains("mcpManager/restart"));
+    assert!(api.contains("mcpManager/probe"));
+    assert!(api.contains("parseMcpServerList"));
+    let connection = read_web("src/api/connection.ts");
+    assert!(connection.contains("createMcpManagerApi"));
+    assert!(connection.contains("mcpManager:"));
+    let settings = read_web("src/components/settings/SettingsPage.tsx");
+    assert!(settings.contains("ns: 'mcp-manager'"));
+    let root = read_web("src/components/settings/SettingsRoot.tsx");
+    assert!(root.contains("mcp: 85"));
+    let form = read_web("src/components/settings/form-model.ts");
+    assert!(form.contains("export function settingsJsonField"));
+    let section = read_web("src/components/settings/SchemaSection.tsx");
+    assert!(section.contains("settingsJsonField(name, 'object')"));
+    assert!(section.contains("multiline={multiline}"));
+    let fields = read_web("src/components/settings/fields.tsx");
+    assert!(fields.contains("settingsTextarea"));
+    let css = read_web("src/styles/settings.css");
+    assert!(css.contains(".settingsTextarea"));
+}

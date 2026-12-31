@@ -64,6 +64,17 @@ export {
 } from './connection.ts'
 export { createWebConnectionRpc, randomUuid } from '../transport/index.ts'
 export type { WaterfallDelivery, RemoteEventReplyOutcome } from '../transport/index.ts'
+export {
+  createMcpManagerApi,
+  mcpManagerProbe,
+  mcpManagerRestart,
+  parseMcpServerList,
+  type McpCloseResult,
+  type McpManagerApi,
+  type McpProbeResult,
+  type McpServerStatus,
+  type McpServerView,
+} from './mcp.ts'
 
 export {
   SETTINGS_NAMESPACE,

@@ -118,6 +118,31 @@ export function settingsTextField(field: string): SettingsFieldSpec {
   }
 }
 
+/** A JSON object or array field: the draft is JSON text, an empty draft
+ * clears, and invalid JSON or a wrong root shape blocks the save. */
+export function settingsJsonField(field: string, root: 'object' | 'array'): SettingsFieldSpec {
+  return {
+    field,
+    format: value => (value !== null && typeof value === 'object' ? JSON.stringify(value, null, 2) : ''),
+    parse: text => {
+      const trimmed = text.trim()
+      if (trimmed === '') return { kind: 'clear' }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(trimmed)
+      } catch {
+        return undefined
+      }
+      if (root === 'array') {
+        return Array.isArray(parsed) ? { kind: 'set', value: parsed } : undefined
+      }
+      return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? { kind: 'set', value: parsed }
+        : undefined
+    },
+  }
+}
+
 /** A boolean field: a toggle always writes the opposite of the shown value. */
 export function settingsBooleanField(field: string): SettingsFieldSpec {
   return {

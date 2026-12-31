@@ -139,6 +139,7 @@ export const SECTION_ORDER = {
   shell: 60,
   subagent: 70,
   webTools: 80,
+  mcp: 85,
   appearance: 90,
   shortcuts: 100,
   plugins: 110,

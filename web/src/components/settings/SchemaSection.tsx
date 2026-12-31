@@ -11,6 +11,7 @@ import type { JSX } from 'react'
 import { declaredFieldsOf, fieldNodeOf } from './schema-form.ts'
 import {
   settingsBooleanField,
+  settingsJsonField,
   settingsNumberField,
   settingsTextField,
   type SettingsFieldSpec,
@@ -41,6 +42,8 @@ export function schemaFieldSpecs(schema: unknown): readonly SettingsFieldSpec[] 
     if (node === null) continue
     if (node.type === 'boolean') specs.push(settingsBooleanField(name))
     else if (node.type === 'integer' || node.type === 'number') specs.push(settingsNumberField(name))
+    else if (node.type === 'object') specs.push(settingsJsonField(name, 'object'))
+    else if (node.type === 'array') specs.push(settingsJsonField(name, 'array'))
     else specs.push(settingsTextField(name))
   }
   return specs
@@ -108,6 +111,7 @@ export function SchemaSection(props: {
           const bounds = node.minimum !== null && node.maximum !== null
             ? `${node.minimum} – ${node.maximum}`
             : null
+          const multiline = node.type === 'object' || node.type === 'array'
           return (
             <SettingsValueField
               key={name}
@@ -116,6 +120,7 @@ export function SchemaSection(props: {
               invalid={field.invalid}
               invalidLabel={COPY.invalid}
               numeric={node.type === 'integer' || node.type === 'number'}
+              multiline={multiline}
               {...node.description !== null ? { hint: node.description } : {}}
               {...bounds !== null ? { placeholder: bounds } : {}}
               onEdit={(text) => {

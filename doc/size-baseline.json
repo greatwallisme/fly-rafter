@@ -219,13 +219,13 @@
     "crates/fr-web-api/src/aux_rpc.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1856,
+      "lines": 1852,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/plugin_shell.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2248,
+      "lines": 2245,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/session.rs": {

@@ -4,11 +4,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use fr_mcp_core::connection::ConnectionStatus;
+use fr_mcp_core::connection::{CloseResult, ConnectionStatus};
 use serde_json::json;
 
 use super::{
-    EntrySlot, Inner, PLUGIN_NAME, ShellState, descriptor_json, dispatch, route, status_value,
+    EntrySlot, Inner, PLUGIN_NAME, ShellState, cleanup_incomplete, cleanup_status, descriptor_json,
+    dispatch, merge_close_result, publish_status, retain_failure, route, settle_dispose,
+    status_value, watch_open, watch_poll,
 };
 
 fn state_with_disabled() -> ShellState {
@@ -29,6 +31,7 @@ fn state_with_disabled() -> ShellState {
         link: fr_host_link::HostLink::new(host),
         host,
         inner: Arc::new(Mutex::new(inner)),
+        lifecycle: Mutex::new(()),
     }
 }
 
@@ -180,4 +183,145 @@ fn routing_passes_non_owned_frames_through() {
     assert_eq!(route(&state, 1, scoped), scoped.to_vec());
     let unknown_event = route(&state, 9, frame);
     assert_eq!(unknown_event, frame.to_vec());
+}
+
+#[test]
+fn cleanup_failures_are_retained_and_block_replacement() {
+    use fr_wire::services::mcp_manager as wire;
+    let state = state_with_disabled();
+    let cleanup = CloseResult {
+        close_confirmed: false,
+        cleanup_error: Some("MCP cleanup did not settle".to_owned()),
+    };
+    let first = CloseResult {
+        close_confirmed: true,
+        cleanup_error: Some("first diagnostic".to_owned()),
+    };
+    let merged = merge_close_result(None, &first);
+    assert!(merged.close_confirmed);
+    assert_eq!(merged.cleanup_error.as_deref(), Some("first diagnostic"));
+    let merged = merge_close_result(
+        Some(&merged),
+        &CloseResult {
+            close_confirmed: false,
+            cleanup_error: Some("second diagnostic".to_owned()),
+        },
+    );
+    assert!(!merged.close_confirmed);
+    assert_eq!(merged.cleanup_error.as_deref(), Some("first diagnostic"));
+    let retained = {
+        let mut guard = state.lock();
+        let retained = retain_failure(&mut guard, "github", &cleanup);
+        drop(guard);
+        retained
+    };
+    assert_eq!(cleanup_status(&retained)["reason"], json!("cleanup"));
+    let listed = dispatch(&state, wire::METHOD_LIST, b"{}").expect("list");
+    assert_eq!(listed["servers"][0]["status"]["reason"], json!("cleanup"));
+    assert_eq!(
+        listed["servers"][0]["status"]["result"]["closeConfirmed"],
+        json!(false)
+    );
+    for method in [wire::METHOD_RESTART, wire::METHOD_PROBE] {
+        let refused = dispatch(&state, method, br#"{"name":"github"}"#).expect_err("refused");
+        assert_eq!(refused, cleanup_incomplete("github"));
+    }
+
+    let removed = state_with_disabled();
+    {
+        let mut guard = removed.lock();
+        guard.entries.remove("github");
+        guard.statuses.remove("github");
+        guard.version = guard.version.saturating_add(1);
+        retain_failure(&mut guard, "github", &cleanup);
+        drop(guard);
+    }
+    let listed = dispatch(&removed, wire::METHOD_LIST, b"{}").expect("list");
+    assert_eq!(
+        listed["servers"],
+        json!([{
+            "name": "github",
+            "configured": false,
+            "status": {
+                "state": "failed",
+                "reason": "cleanup",
+                "result": {
+                    "closeConfirmed": false,
+                    "cleanupError": "MCP cleanup did not settle",
+                },
+            },
+        }])
+    );
+    let status = dispatch(&removed, wire::METHOD_STATUS, br#"{"name":"github"}"#).expect("status");
+    assert_eq!(status["status"]["reason"], json!("cleanup"));
+    let restart = dispatch(&removed, wire::METHOD_RESTART, br#"{"name":"github"}"#)
+        .expect_err("removed entry is unknown");
+    assert!(restart.contains("unknown server"), "{restart}");
+    let (settled, failures_empty, status_retained) = {
+        let mut guard = removed.lock();
+        let settled = settle_dispose(&mut guard, "github", &CloseResult::confirmed());
+        let failures_empty = guard.failures.is_empty();
+        let status_retained = guard.statuses.contains_key("github");
+        drop(guard);
+        (settled, failures_empty, status_retained)
+    };
+    assert_eq!(settled, Some(cleanup.clone()));
+    assert!(!failures_empty);
+    assert!(status_retained);
+
+    // A prior retained failure is monotonic: a later clean disposal must not
+    // erase it (dsh keeps `record.failure` across closes).
+    let monotonic = state_with_disabled();
+    {
+        let mut guard = monotonic.lock();
+        retain_failure(&mut guard, "github", &cleanup);
+        let retained = settle_dispose(&mut guard, "github", &CloseResult::confirmed());
+        drop(guard);
+        assert_eq!(retained, Some(cleanup));
+    }
+    let listed = dispatch(&monotonic, wire::METHOD_LIST, b"{}").expect("list");
+    assert_eq!(listed["servers"][0]["status"]["reason"], json!("cleanup"));
+    let refused = dispatch(&monotonic, wire::METHOD_RESTART, br#"{"name":"github"}"#)
+        .expect_err("retained failure still blocks restart");
+    assert_eq!(refused, cleanup_incomplete("github"));
+}
+
+#[test]
+fn watch_open_and_poll_coalesce_list_changes() {
+    use fr_wire::services::mcp_manager as wire;
+    let state = state_with_disabled();
+    let opened = watch_open(&state);
+    assert_eq!(opened["frames"].as_array().map(Vec::len), Some(1));
+    assert_eq!(opened["frames"][0][0]["name"], json!("github"));
+    assert_eq!(opened["closed"], json!(false));
+    let cursor = opened["cursor"].as_u64().expect("cursor");
+    let unchanged = watch_poll(&state, &json!({ "cursor": cursor })).expect("poll");
+    assert!(unchanged["frames"].as_array().is_some_and(Vec::is_empty));
+    assert_eq!(unchanged["cursor"].as_u64(), Some(cursor));
+    {
+        let mut guard = state.lock();
+        assert!(!publish_status(
+            &mut guard,
+            "github",
+            &json!({ "state": "disabled" })
+        ));
+        assert!(publish_status(
+            &mut guard,
+            "github",
+            &json!({ "state": "connecting", "attempt": 1 })
+        ));
+    }
+    let changed = watch_poll(&state, &json!({ "cursor": cursor })).expect("poll");
+    assert_eq!(changed["frames"].as_array().map(Vec::len), Some(1));
+    assert_eq!(changed["frames"][0][0]["status"]["attempt"], json!(1));
+    let next = changed["cursor"].as_u64().expect("cursor");
+    assert!(next > cursor);
+    let again = watch_poll(&state, &json!({ "cursor": next })).expect("poll");
+    assert!(again["frames"].as_array().is_some_and(Vec::is_empty));
+    let missing = watch_poll(&state, &json!({})).expect_err("cursor required");
+    assert!(missing.contains("requires cursor"), "{missing}");
+    let dispatched = dispatch(&state, wire::METHOD_WATCH_OPEN, b"{}").expect("watch open");
+    assert_eq!(dispatched["cursor"], json!(next));
+    let polled = dispatch(&state, wire::METHOD_WATCH_POLL, br#"{"cursor":0}"#).expect("watch poll");
+    assert_eq!(polled["frames"][0][0]["name"], json!("github"));
 }

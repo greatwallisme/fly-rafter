@@ -179,6 +179,17 @@
   line-height: 1.5;
 }
 
+/* JSON object/array drafts (the mcp-manager `servers` map and other dict
+ * fields): a resizable multi-line editor sharing the input palette. */
+.settingsTextarea {
+  height: auto;
+  min-height: 120px;
+  padding: 8px 12px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
 /* The env reference now rides the placeholder, so it must take the muted
  * label palette (the dsh `fields.module.css`/`ModelsSection.module.css`
  * `.input::placeholder`), not the UA default. */

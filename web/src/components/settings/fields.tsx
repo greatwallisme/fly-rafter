@@ -39,6 +39,8 @@ export function SettingsValueField(props: SettingsFieldProps & {
   /** Rules disclosed by the information button beside the label. */
   readonly help?: { readonly label: string, readonly content: ReactNode }
   readonly numeric?: boolean
+  /** Render the draft in a multi-line textarea (JSON object/array fields). */
+  readonly multiline?: boolean
   readonly placeholder?: string
 }): JSX.Element {
   const helpId = `${props.id}-help`
@@ -72,20 +74,39 @@ export function SettingsValueField(props: SettingsFieldProps & {
           )
           : null}
       </div>
-      <input
-        id={props.id}
-        className="settingsInput"
-        type="text"
-        {...props.numeric === true ? { inputMode: 'numeric' as const } : {}}
-        {...props.invalid ? { 'aria-invalid': true } : {}}
-        aria-describedby={description === '' ? undefined : description}
-        value={props.text}
-        placeholder={props.placeholder ?? ''}
-        disabled={props.disabled}
-        onChange={(event) => {
-          props.onEdit(event.target.value)
-        }}
-      />
+      {props.multiline === true
+        ? (
+          <textarea
+            id={props.id}
+            className="settingsInput settingsTextarea"
+            rows={6}
+            spellCheck={false}
+            {...props.invalid ? { 'aria-invalid': true } : {}}
+            aria-describedby={description === '' ? undefined : description}
+            value={props.text}
+            placeholder={props.placeholder ?? ''}
+            disabled={props.disabled}
+            onChange={(event) => {
+              props.onEdit(event.target.value)
+            }}
+          />
+        )
+        : (
+          <input
+            id={props.id}
+            className="settingsInput"
+            type="text"
+            {...props.numeric === true ? { inputMode: 'numeric' as const } : {}}
+            {...props.invalid ? { 'aria-invalid': true } : {}}
+            aria-describedby={description === '' ? undefined : description}
+            value={props.text}
+            placeholder={props.placeholder ?? ''}
+            disabled={props.disabled}
+            onChange={(event) => {
+              props.onEdit(event.target.value)
+            }}
+          />
+        )}
       {hasMessage
         ? (
           <p id={messageId} className={props.invalid ? 'settingsInvalid' : 'settingsHint'}>

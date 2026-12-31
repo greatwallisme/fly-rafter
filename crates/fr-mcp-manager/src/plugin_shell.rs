@@ -14,7 +14,7 @@ use std::time::Duration;
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use fr_host_link::HostLink;
 use fr_mcp_core::config::ResolvedReconnectPolicy;
-use fr_mcp_core::connection::{ConnSeams, Connection, ConnectionStatus};
+use fr_mcp_core::connection::{CloseResult, ConnSeams, Connection, ConnectionStatus};
 use fr_mcp_core::wire_seams::WireSeams;
 use fr_wire::services::mcp_manager as wire;
 use serde_json::{Value, json};
@@ -123,6 +123,13 @@ struct Inner {
     entries: BTreeMap<String, EntrySlot>,
     connections: BTreeMap<String, Arc<Connection>>,
     statuses: BTreeMap<String, Value>,
+    /// Retained cleanup failures (dsh `ManagedRecord.failure`): a retained
+    /// name blocks replacement and probes until the Host restarts; removed
+    /// entries with a failure stay listed with `configured: false`.
+    failures: BTreeMap<String, CloseResult>,
+    /// Monotonic list watermark: every status, entry, or failure change bumps
+    /// it so `watch` polls coalesce unread changes into one snapshot.
+    version: u64,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -136,6 +143,10 @@ pub struct ShellState {
     link: HostLink,
     host: HostExports,
     inner: Arc<Mutex<Inner>>,
+    /// Serializes lifecycle operations (`restart`/`probe`/`register`/
+    /// `unregister`/`release-by-owner`) the way dsh's operation tail does:
+    /// acquired before `inner`, never while holding it.
+    lifecycle: Mutex<()>,
 }
 
 impl ShellState {
@@ -144,11 +155,109 @@ impl ShellState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    fn lifecycle(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// Serializes one connection status.
 fn status_value(status: &ConnectionStatus) -> Value {
     serde_json::to_value(status).unwrap_or(Value::Null)
+}
+
+/// Whether a cleanup result blocks replacement (dsh `McpCloseResult`
+/// incomplete: unconfirmed closure or any local cleanup diagnostic).
+const fn is_cleanup_failure(result: &CloseResult) -> bool {
+    !result.close_confirmed || result.cleanup_error.is_some()
+}
+
+/// Accumulates cleanup results the dsh way: the first diagnostic wins and
+/// every unconfirmed closure keeps `closeConfirmed: false`.
+fn merge_close_result(previous: Option<&CloseResult>, next: &CloseResult) -> CloseResult {
+    let cleanup_error = previous
+        .and_then(|failure| failure.cleanup_error.clone())
+        .or_else(|| next.cleanup_error.clone());
+    let close_confirmed =
+        next.close_confirmed && previous.is_none_or(|failure| failure.close_confirmed);
+    CloseResult {
+        close_confirmed,
+        cleanup_error,
+    }
+}
+
+/// The manager-owned `cleanup` failure status (dsh
+/// `{state:'failed', reason:'cleanup', result}`).
+fn cleanup_status(result: &CloseResult) -> Value {
+    json!({
+        "state": "failed",
+        "reason": "cleanup",
+        "result": result,
+    })
+}
+
+/// The default status of a configured/registered entry with no recorded
+/// status yet.
+fn default_status(enabled: bool) -> Value {
+    if enabled {
+        json!({ "state": "connecting", "attempt": 0 })
+    } else {
+        json!({ "state": "disabled" })
+    }
+}
+
+/// Publishes one status on the bus (fire-and-forget; emit failure is not
+/// observable to the service caller, as in dsh's listener-error log path).
+fn emit_status(link: HostLink, name: &str, status: &Value) {
+    let payload = json!({ "name": name, "status": status });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = link.emit(wire::EVENT_STATUS, &bytes);
+    }
+}
+
+/// Inserts one status and bumps the list watermark when it changed.
+fn publish_status(guard: &mut Inner, name: &str, status: &Value) -> bool {
+    if guard.statuses.get(name) == Some(status) {
+        return false;
+    }
+    guard.statuses.insert(name.to_owned(), status.clone());
+    guard.version = guard.version.saturating_add(1);
+    true
+}
+
+/// Retains one cleanup failure and publishes its `cleanup` status; returns the
+/// merged result.
+fn retain_failure(guard: &mut Inner, name: &str, result: &CloseResult) -> CloseResult {
+    let merged = merge_close_result(guard.failures.get(name), result);
+    guard.failures.insert(name.to_owned(), merged.clone());
+    let status = cleanup_status(&merged);
+    let _ = publish_status(guard, name, &status);
+    merged
+}
+
+/// Finalizes one disposal: a failure is retained (the record stays observable
+/// and blocks replacement); a clean closure drops the retained state unless a
+/// prior failure is already retained (dsh's failure is monotonic).
+fn settle_dispose(guard: &mut Inner, name: &str, result: &CloseResult) -> Option<CloseResult> {
+    if is_cleanup_failure(result) {
+        return Some(retain_failure(guard, name, result));
+    }
+    if let Some(existing) = guard.failures.get(name).cloned() {
+        let status = cleanup_status(&existing);
+        let _ = publish_status(guard, name, &status);
+        return Some(existing);
+    }
+    if guard.statuses.remove(name).is_some() {
+        guard.version = guard.version.saturating_add(1);
+    }
+    None
+}
+
+/// The cleanup-incomplete refusal (dsh `recordFor`/`restart` text).
+fn cleanup_incomplete(name: &str) -> String {
+    format!("mcp-manager: cleanup for \"{name}\" is incomplete; restart the Host")
 }
 
 /// Mounts one entry's connection (disabled entries publish `disabled`
@@ -166,24 +275,27 @@ fn mount(inner: &Arc<Mutex<Inner>>, link: HostLink, host: HostExports, name: &st
         return;
     };
     if !entry.enabled {
-        let mut guard = inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .statuses
-            .insert(name.to_owned(), json!({ "state": "disabled" }));
-        drop(guard);
+        let status = default_status(false);
+        let changed = {
+            let mut guard = inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            publish_status(&mut guard, name, &status)
+        };
+        if changed {
+            emit_status(link, name, &status);
+        }
         return;
     }
-    {
+    let connecting = default_status(true);
+    let changed = {
         let mut guard = inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.statuses.insert(
-            name.to_owned(),
-            json!({ "state": "connecting", "attempt": 0 }),
-        );
-        drop(guard);
+        publish_status(&mut guard, name, &connecting)
+    };
+    if changed {
+        emit_status(link, name, &connecting);
     }
     let connection = Connection::start_deferred(
         entry.server.clone(),
@@ -191,46 +303,63 @@ fn mount(inner: &Arc<Mutex<Inner>>, link: HostLink, host: HostExports, name: &st
         Arc::new(WireSeams::new(host)),
     );
     let listener_state = Arc::clone(inner);
-    let listener_link = link;
     let listener_name = name.to_owned();
     connection.set_status_listener(Arc::new(move |status| {
-        let value = status_value(status);
-        {
-            let mut guard = listener_state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.statuses.insert(listener_name.clone(), value.clone());
+        let mut guard = listener_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A retired/removed connection's late status must not resurrect a
+        // removed record (dsh detaches the status subscription on retire).
+        if !guard.connections.contains_key(&listener_name) {
             drop(guard);
+            return;
         }
-        let payload = json!({ "name": listener_name, "status": value });
-        if let Ok(bytes) = serde_json::to_vec(&payload) {
-            let _ = listener_link.emit(wire::EVENT_STATUS, &bytes);
+        // Once cleanup is incomplete, later statuses are not published
+        // until the Host restarts (dsh `publish` checks `record.failure`).
+        if guard.failures.contains_key(&listener_name) {
+            drop(guard);
+            return;
         }
+        let value = if let ConnectionStatus::Closed { result } = status
+            && is_cleanup_failure(result)
+        {
+            let merged = retain_failure(&mut guard, &listener_name, result);
+            cleanup_status(&merged)
+        } else {
+            let value = status_value(status);
+            let _ = publish_status(&mut guard, &listener_name, &value);
+            value
+        };
+        drop(guard);
+        emit_status(link, &listener_name, &value);
     }));
-    {
+    let (current, changed) = {
         let mut guard = inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = status_value(&connection.status());
-        guard.statuses.insert(name.to_owned(), current);
         guard
             .connections
             .insert(name.to_owned(), Arc::clone(&connection));
+        let current = status_value(&connection.status());
+        let changed = publish_status(&mut guard, name, &current);
         drop(guard);
+        (current, changed)
+    };
+    if changed {
+        emit_status(link, name, &current);
     }
 }
 
-/// Disposes one connection outside the inner lock.
-fn dispose(connection: Option<Arc<Connection>>) {
-    if let Some(connection) = connection {
-        connection.dispose();
-    }
+/// Disposes one connection outside the inner lock and answers its cleanup
+/// result.
+fn dispose(connection: Option<Arc<Connection>>) -> Option<CloseResult> {
+    connection.map(|connection| connection.dispose())
 }
 
-/// The `list` arm.
-fn list(state: &ShellState) -> Value {
-    let guard = state.lock();
-    let servers: Vec<Value> = guard
+/// The complete management view list (dsh `list()`): configured entries,
+/// registered entries, then retained records for removed entries.
+fn server_views(guard: &Inner) -> Vec<Value> {
+    let mut servers: Vec<Value> = guard
         .entries
         .iter()
         .map(|(name, slot)| {
@@ -238,7 +367,7 @@ fn list(state: &ShellState) -> Value {
                 .statuses
                 .get(name)
                 .cloned()
-                .unwrap_or_else(|| json!({ "state": "connecting", "attempt": 0 }));
+                .unwrap_or_else(|| default_status(slot.entry.enabled));
             json!({
                 "name": name,
                 "configured": slot.owner.is_none(),
@@ -246,22 +375,49 @@ fn list(state: &ShellState) -> Value {
             })
         })
         .collect();
-    drop(guard);
-    json!({ "servers": servers })
+    for (name, failure) in &guard.failures {
+        if guard.entries.contains_key(name) {
+            continue;
+        }
+        let status = guard
+            .statuses
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| cleanup_status(failure));
+        servers.push(json!({
+            "name": name,
+            "configured": false,
+            "status": status,
+        }));
+    }
+    servers
+}
+
+/// The `list` arm.
+fn list(state: &ShellState) -> Value {
+    let guard = state.lock();
+    json!({ "servers": server_views(&guard) })
 }
 
 /// The `status` arm.
 fn status(state: &ShellState, request: &Value) -> Result<Value, String> {
     let name = require_name(request)?;
     let guard = state.lock();
-    if !guard.entries.contains_key(name) {
+    let value = if let Some(slot) = guard.entries.get(name) {
+        guard
+            .statuses
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| default_status(slot.entry.enabled))
+    } else if let Some(failure) = guard.failures.get(name) {
+        guard
+            .statuses
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| cleanup_status(failure))
+    } else {
         return Err(unknown_server(name));
-    }
-    let value = guard
-        .statuses
-        .get(name)
-        .cloned()
-        .unwrap_or_else(|| json!({ "state": "connecting", "attempt": 0 }));
+    };
     drop(guard);
     Ok(json!({ "status": value }))
 }
@@ -269,14 +425,31 @@ fn status(state: &ShellState, request: &Value) -> Result<Value, String> {
 /// The `restart` arm.
 fn restart(state: &ShellState, request: &Value) -> Result<Value, String> {
     let name = require_name(request)?;
+    let _lifecycle = state.lifecycle();
     let existing = {
         let mut guard = state.lock();
         if !guard.entries.contains_key(name) {
             return Err(unknown_server(name));
         }
-        guard.connections.remove(name)
+        let existing = guard.connections.remove(name);
+        if existing.is_some() {
+            guard.version = guard.version.saturating_add(1);
+        }
+        existing
     };
-    dispose(existing);
+    if let Some(close) = dispose(existing) {
+        let retained = {
+            let mut guard = state.lock();
+            settle_dispose(&mut guard, name, &close)
+        };
+        if let Some(merged) = retained {
+            emit_status(state.link, name, &cleanup_status(&merged));
+            return Err(cleanup_incomplete(name));
+        }
+    }
+    if state.lock().failures.contains_key(name) {
+        return Err(cleanup_incomplete(name));
+    }
     mount(&state.inner, state.link, state.host, name);
     Ok(json!({}))
 }
@@ -285,13 +458,20 @@ fn restart(state: &ShellState, request: &Value) -> Result<Value, String> {
 /// registration seams, bounded by the entry's startup budget.
 fn probe(state: &ShellState, request: &Value) -> Result<Value, String> {
     let name = require_name(request)?;
+    let _lifecycle = state.lifecycle();
     let entry = {
         let guard = state.lock();
-        guard
+        let entry = guard
             .entries
             .get(name)
             .map(|slot| slot.entry.clone())
-            .ok_or_else(|| unknown_server(name))?
+            .ok_or_else(|| unknown_server(name))?;
+        let blocked = guard.failures.contains_key(name);
+        drop(guard);
+        if blocked {
+            return Err(cleanup_incomplete(name));
+        }
+        entry
     };
     let probe_policy = ResolvedReconnectPolicy {
         enabled: false,
@@ -330,6 +510,13 @@ fn probe(state: &ShellState, request: &Value) -> Result<Value, String> {
         },
     );
     let close = connection.dispose();
+    if is_cleanup_failure(&close) {
+        let merged = {
+            let mut guard = state.lock();
+            retain_failure(&mut guard, name, &close)
+        };
+        emit_status(state.link, name, &cleanup_status(&merged));
+    }
     if let Some(object) = reply.as_object_mut() {
         object.insert(
             "closeConfirmed".to_owned(),
@@ -352,8 +539,12 @@ fn register(state: &ShellState, request: &Value) -> Result<Value, String> {
         .ok_or_else(|| "mcpManager register requires entry".to_owned())?;
     let entry = parse_entry(name, &entry_value)?;
     let owner = state.link.caller_activation();
+    let _lifecycle = state.lifecycle();
     {
         let mut guard = state.lock();
+        if guard.failures.contains_key(name) {
+            return Err(cleanup_incomplete(name));
+        }
         if guard.entries.contains_key(name) {
             return Err(format!(
                 "mcp-manager: server \"{name}\" is already configured or registered"
@@ -362,6 +553,7 @@ fn register(state: &ShellState, request: &Value) -> Result<Value, String> {
         guard
             .entries
             .insert(name.to_owned(), EntrySlot { entry, owner });
+        guard.version = guard.version.saturating_add(1);
     }
     mount(&state.inner, state.link, state.host, name);
     Ok(json!({}))
@@ -370,6 +562,7 @@ fn register(state: &ShellState, request: &Value) -> Result<Value, String> {
 /// The `unregister` arm.
 fn unregister(state: &ShellState, request: &Value) -> Result<Value, String> {
     let name = require_name(request)?;
+    let _lifecycle = state.lifecycle();
     let connection = {
         let mut guard = state.lock();
         match guard.entries.get(name) {
@@ -383,9 +576,18 @@ fn unregister(state: &ShellState, request: &Value) -> Result<Value, String> {
         }
         guard.entries.remove(name);
         guard.statuses.remove(name);
+        guard.version = guard.version.saturating_add(1);
         guard.connections.remove(name)
     };
-    dispose(connection);
+    if let Some(close) = dispose(connection) {
+        let retained = {
+            let mut guard = state.lock();
+            settle_dispose(&mut guard, name, &close)
+        };
+        if let Some(merged) = retained {
+            emit_status(state.link, name, &cleanup_status(&merged));
+        }
+    }
     Ok(json!({}))
 }
 
@@ -394,13 +596,18 @@ fn when_settled(state: &ShellState) -> Value {
     let pending: Vec<String> = {
         let guard = state.lock();
         guard
-            .statuses
+            .entries
             .iter()
-            .filter(|(_name, status)| {
+            .filter(|(name, slot)| {
+                let status = guard
+                    .statuses
+                    .get(*name)
+                    .cloned()
+                    .unwrap_or_else(|| default_status(slot.entry.enabled));
                 status.get("state").and_then(Value::as_str) == Some("connecting")
                     && status.get("attempt").and_then(Value::as_u64) == Some(0)
             })
-            .map(|(name, _status)| name.clone())
+            .map(|(name, _slot)| name.clone())
             .collect()
     };
     json!({ "pending": pending })
@@ -412,7 +619,8 @@ fn release_by_owner(state: &ShellState, request: &Value) -> Result<Value, String
         .get("owner")
         .and_then(Value::as_u64)
         .ok_or_else(|| "release payload requires an owner".to_owned())?;
-    let removed: Vec<Arc<Connection>> = {
+    let _lifecycle = state.lifecycle();
+    let removed: Vec<(String, Arc<Connection>)> = {
         let mut guard = state.lock();
         let names: Vec<String> = guard
             .entries
@@ -424,16 +632,58 @@ fn release_by_owner(state: &ShellState, request: &Value) -> Result<Value, String
         for name in names {
             guard.entries.remove(&name);
             guard.statuses.remove(&name);
+            guard.version = guard.version.saturating_add(1);
             if let Some(connection) = guard.connections.remove(&name) {
-                connections.push(connection);
+                connections.push((name, connection));
             }
         }
         connections
     };
-    for connection in removed {
-        connection.dispose();
+    for (name, connection) in removed {
+        let close = connection.dispose();
+        let retained = {
+            let mut guard = state.lock();
+            settle_dispose(&mut guard, &name, &close)
+        };
+        if let Some(merged) = retained {
+            emit_status(state.link, &name, &cleanup_status(&merged));
+        }
     }
     Ok(json!({}))
+}
+
+/// The `watch-open` arm: the opening list snapshot and its watermark.
+fn watch_open(state: &ShellState) -> Value {
+    let guard = state.lock();
+    let views = Value::Array(server_views(&guard));
+    let cursor = guard.version;
+    drop(guard);
+    json!({
+        "frames": [views],
+        "cursor": cursor,
+        "closed": false,
+    })
+}
+
+/// The `watch-poll` arm: the complete list again only after a change.
+fn watch_poll(state: &ShellState, request: &Value) -> Result<Value, String> {
+    let cursor = request
+        .get("cursor")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "mcpManager watch poll payload requires cursor".to_owned())?;
+    let guard = state.lock();
+    let frames = if guard.version == cursor {
+        Vec::new()
+    } else {
+        vec![Value::Array(server_views(&guard))]
+    };
+    let next = guard.version;
+    drop(guard);
+    Ok(json!({
+        "frames": frames,
+        "cursor": next,
+        "closed": false,
+    }))
 }
 
 /// Reads one non-empty server name field.
@@ -479,6 +729,8 @@ fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Value, St
         wire::METHOD_UNREGISTER => unregister(state, &request),
         wire::METHOD_WHEN_SETTLED => Ok(when_settled(state)),
         wire::METHOD_RELEASE_BY_OWNER => release_by_owner(state, &request),
+        wire::METHOD_WATCH_OPEN => Ok(watch_open(state)),
+        wire::METHOD_WATCH_POLL => watch_poll(state, &request),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
 }
@@ -588,6 +840,7 @@ pub(crate) unsafe extern "C" fn setup(
         link: HostLink::new(host_exports),
         host: host_exports,
         inner,
+        lifecycle: Mutex::new(()),
     };
     let names: Vec<String> = state.lock().entries.keys().cloned().collect();
     for name in names {
@@ -696,6 +949,7 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut c_void) {
     let connections: Vec<Arc<Connection>> = {
         let mut guard = state.lock();
         guard.statuses.clear();
+        guard.failures.clear();
         guard.entries.clear();
         std::mem::take(&mut guard.connections)
             .into_values()

@@ -67,6 +67,10 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "llm",
     "agentPresets",
     "auxiliaryModel", // models/catalog reads auxiliary task rows and the Automatic preview
+    // The mcpManager Remote namespace forwards watch/restart/probe to the
+    // managed MCP server fleet service (the undeclared gate refuses an
+    // un-injected require).
+    "mcpManager",
     // The session.create/resume chain drives the loop through `agent`
     // (METHOD_CREATE / METHOD_RESUME); the undeclared gate refuses an
     // un-injected require the same way.
@@ -362,6 +366,9 @@ fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let link = link_of(state)?;
     let max_file_bytes = max_file_bytes(&link);
     let services = services_for(&link, max_file_bytes);
+    if endpoint == "mcpManager/watch" {
+        return streams::mcp_watch_open(&services);
+    }
     let call = crate::session::Call {
         endpoint,
         args: &args,
@@ -398,19 +405,7 @@ fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     // registry's increment queue), and `workspaceFiles.changes`
     // answers the real `watch` refusal (the watch-unsupported arm).
     if endpoint == "workspace/follow" || endpoint == "workspaceFiles/changes" {
-        let reply = match crate::roster::workspace_stream_dispatch(&services, endpoint, &args) {
-            Some(Ok(open)) => json!({ "frames": open.frames, "tail": open.tail }),
-            Some(Err(error)) => json!({ "error": error }),
-            None => json!({
-                "error": {
-                    "code": fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
-                    "message": "this build exports no such stream method",
-                    "details": { "endpoint": endpoint },
-                }
-            }),
-        };
-        return serde_json::to_vec(&reply)
-            .map_err(|error| format!("stream-open reply encode: {error}"));
+        return streams::workspace_stream_open(&services, endpoint, &args);
     }
     // The `userQuestions.attachWait` stream opens through the aux adapter:
     // one status read mints the opening frames (a wait-less call ends
@@ -538,6 +533,7 @@ fn roster_dispatch(
             | "pluginInventory"
             | "pluginManager"
             | "pluginRegistryProbe"
+            | "mcpManager"
     );
     let outcome = match namespace {
         "workspace" => crate::roster::workspace_dispatch(services, method, args),
@@ -566,6 +562,7 @@ fn roster_dispatch(
         "pluginInventory" => crate::roster::plugins::inventory_dispatch(services, method, args),
         "pluginManager" => crate::roster::plugins::manager_dispatch(services, method, args),
         "pluginRegistryProbe" => crate::roster::plugins::registry_probe_dispatch(),
+        "mcpManager" => crate::mcp_manager::dispatch(services, method, args),
         _ => None,
     };
     if owned && outcome.is_none() {

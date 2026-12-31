@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use super::{ShellState, link_of};
+use crate::services::Services;
 
 /// One adapter-tail increment poll (the W4-a adapter-poll tail): the
 /// gateway hands `{streamId, cursor}` per mux-poll tick and the adapter
@@ -11,10 +12,6 @@ use super::{ShellState, link_of};
 /// `{frames, cursor, closed}` — the frames queued since `cursor`, the
 /// new watermark, and `false` (the workspace generation has no natural
 /// end; the carrier cancels it).
-#[expect(
-    clippy::option_if_let_else,
-    reason = "the prefix ladder reads as the routing table one arm per domain; a map_or_else chain would hide the correspondence"
-)]
 pub(super) fn stream_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let document: Value =
         serde_json::from_slice(payload).map_err(|error| format!("stream-poll decode: {error}"))?;
@@ -38,7 +35,13 @@ pub(super) fn stream_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>,
     let link = link_of(state)?;
     // The W4-c multi-domain routing (the stream-id prefix carries the
     // domain; the workspace tail keeps its legacy no-prefix shape).
-    let (service, method, request) = if let Some(rest) = stream_id.strip_prefix("job-list-") {
+    let (service, method, request) = if stream_id == crate::mcp_manager::WATCH_STREAM_ID {
+        poll_route(
+            fr_wire::services::mcp_manager::SERVICE_NAME,
+            fr_wire::services::mcp_manager::METHOD_WATCH_POLL,
+            json!({ "cursor": cursor }),
+        )
+    } else if let Some(rest) = stream_id.strip_prefix("job-list-") {
         poll_route(
             fr_wire::services::jobs::SERVICE_NAME,
             fr_wire::services::jobs::METHOD_ROWS,
@@ -151,6 +154,33 @@ pub(super) fn session_status_open(state: &ShellState) -> Result<Vec<u8>, String>
                 "code": error.code,
                 "message": error.message,
                 "details": error.details,
+            }
+        }),
+    };
+    serde_json::to_vec(&reply).map_err(|error| format!("stream-open reply encode: {error}"))
+}
+
+/// Opens the `mcpManager/watch` stream through the manager adapter.
+pub(super) fn mcp_watch_open(services: &dyn Services) -> Result<Vec<u8>, String> {
+    let reply = crate::mcp_manager::watch_stream_open(services);
+    serde_json::to_vec(&reply).map_err(|error| format!("stream-open reply encode: {error}"))
+}
+
+/// Opens the `workspace/follow` and `workspaceFiles/changes` streams through
+/// the roster adapter.
+pub(super) fn workspace_stream_open(
+    services: &dyn Services,
+    endpoint: &str,
+    args: &Value,
+) -> Result<Vec<u8>, String> {
+    let reply = match crate::roster::workspace_stream_dispatch(services, endpoint, args) {
+        Some(Ok(open)) => json!({ "frames": open.frames, "tail": open.tail }),
+        Some(Err(error)) => json!({ "error": error }),
+        None => json!({
+            "error": {
+                "code": fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+                "message": "this build exports no such stream method",
+                "details": { "endpoint": endpoint },
             }
         }),
     };

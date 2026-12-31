@@ -18,6 +18,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 - `src/bodies.rs` — 大响应体游标表（dougong 单次回复 16 MiB 上限的分块拉取）。
 - `src/session.rs` + `src/session/tests.rs` — `session` RPC 命名空间（W2-b：unary 方法组合既有 domain 服务；`session/list.rs` 为 list 读面，`session/create.rs` 为 create 写面，`session/tests_parity.rs` 为 Phase 10 列表/创建放置钉测）。
 - `src/models.rs` + `src/models/tests.rs` — dsh 0.4 `models` Remote 命名空间（`catalog`/`initializeDefaultModel`；`config_batch::dispatch` 认领）。
+- `src/mcp_manager.rs` + `src/mcp_manager/tests.rs` — dsh 0.4 `mcpManager` Remote 命名空间（`watch` adapter-poll 流 `mcp-watch`、`restart`/`probe` unary；inject `mcpManager`）。
 - `src/session/search_stream.rs` — `session/searchStream` 流式搜索（dsh 0.4 取代 unary `session/search`；映射 `matches`/`done` 帧与 archived/seen/expanded/continuation 过滤）。
 - `src/session/events.rs` + `src/session/tests_events.rs` — `session/events`（dsh 0.4 取代 `session/page`：回复 `{records, cursor, hasMore}`，省略 `throughSeq` 选观察日志末尾）与 `session.follow` 的 `activate`（dsh `session-follow-activation`：仅 `true` 时在开帧快照后恢复冷普通 Agent，失败受控，subagent 永不普通激活）。
 - `session/fork`：普通 fork 的 meta 不带 `parentSession`（独立会话）。
@@ -55,6 +56,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 ## 0.4 对齐（Phase 10 切片 2b）
 - `sessionStatus`（dsh `ui-session-status` 宿主半）：`src/session_status.rs` 进程内 `SessionStatusState`（`completedTurn`/`failed`/`readTurn`/`manualUnread`、有界变更 feed）；`on_event` 的 `session/event` 仅 `turn/end` 更新（`reason.kind == "error"` → failed）；`sessionStatus/mark`（unread/read/acknowledge 合同，live 或持久化元数据存在性校验，`session-status/not-found`/`unavailable`）；`sessionStatus/follow` 为 baseline + `session-status-<uuid>` adapter-poll 流；teardown 调 `close()` 清空。descriptor：`mark` session-scoped unary、`follow` global stream。
 - `session/list` 仍只回 `running`/投影事实；阅读状态独立走 `sessionStatus/follow`，不写入日志/存储。
+- `mcpManager`（dsh 0.4 Remote 面）：`src/mcp_manager.rs` 转发 `restart`/`probe`（服务拒绝解包为 `gateway/internal` 消息）与 `watch`（`mcpManager#watch-open` 快照 + `mcp-watch` adapter-poll 尾，poll 走 `mcpManager#watch-poll` 版本游标）。descriptor：`watch` global stream、`restart`/`probe` global unary（`name` 必填）；`fr-web-api` 静态 inject `mcpManager`。`mcp-manager/status` 不在 dsh 0.4 转发白名单。
 
 ## 0.4 对齐（Phase 10 切片 2a）
 - `models` 命名空间：`models/catalog` 回 `{auxiliarySlots?,auxiliaryAutomatic?,default,routableProviders,groups,failures}`（`default` 来自 `agent-default-model#currentSelection`，模型带 listing `badge`；`auxiliarySlots` 来自 `auxiliaryModel#list`，`auxiliaryAutomatic` 来自 `auxiliaryModel#preview-automatic`，服务不可用时省略两字段）；`models/initializeDefaultModel` 无模型时 `models/provider-models-unavailable`；`session` 不再导出 `modelCatalog`/`initializeDefaultModel`。

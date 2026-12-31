@@ -67,6 +67,11 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     // mark is session-scoped, follow is the global baseline+changed stream).
     ("sessionStatus", "mark"),
     ("sessionStatus", "follow"),
+    // The dsh 0.4 `mcpManager` Remote namespace: the management-surface
+    // list stream plus restart and probe (the manager service owns the fleet).
+    ("mcpManager", "watch"),
+    ("mcpManager", "restart"),
+    ("mcpManager", "probe"),
     // The W4-a roster rows (appendix v3 §11.3 rows 429-444): the
     // workspace ten-method unary set plus the follow stream, and the
     // workspaceFiles four reads plus the changes stream (the
@@ -958,7 +963,8 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             vec![text("sessionId", true), any("action", true)],
             true,
         ),
-        ("sessionStatus", "follow") => ("stream", Vec::new(), false),
+        ("sessionStatus", "follow") | ("mcpManager", "watch") => ("stream", Vec::new(), false),
+        ("mcpManager", "restart" | "probe") => ("unary", vec![text("name", true)], false),
         _ => ("unary", Vec::new(), false),
     };
     let mut document = json!({

@@ -109,6 +109,14 @@ pub mod mcp_manager {
     /// Drop every registration owned by one activation (`{owner}`; the ABI
     /// v8 `watch` delivery target).
     pub const METHOD_RELEASE_BY_OWNER: u32 = 8;
+    /// Open the management-surface list stream (`{}` →
+    /// `{frames: [[...]], cursor, closed}`); the opening frame carries the
+    /// complete `McpManagedServerView[]` list.
+    pub const METHOD_WATCH_OPEN: u32 = 9;
+    /// Poll the list stream since a cursor (`{cursor}` → `{frames, cursor,
+    /// closed}`); a frame carries the complete list again only after a status
+    /// or entry change, coalescing unread changes.
+    pub const METHOD_WATCH_POLL: u32 = 10;
     /// The bus event one managed server's status changed
     /// (`{name, status}`).
     pub const EVENT_STATUS: &str = "mcp-manager/status";

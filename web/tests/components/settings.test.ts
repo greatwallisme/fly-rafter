@@ -15,6 +15,7 @@ import { SettingsDescribeMirror } from '../../src/state/settings-mirror.ts'
 import { ConfigFormController } from '../../src/state/config-form.ts'
 import {
   SettingsFormModel,
+  settingsJsonField,
   settingsNumberField,
   settingsTextField,
 } from '../../src/components/settings/form-model.ts'
@@ -592,5 +593,81 @@ describe('credential field (D22/D31/D32)', () => {
     expect(markup).toContain('settingsKeyInputFilled')
     expect(markup).toContain('aria-label="显示密钥"')
     expect(markup).toContain('settingsTag')
+  })
+})
+
+describe('JSON object/array fields (mcp-manager servers)', () => {
+  const serversSchema = {
+    type: 'object',
+    properties: {
+      servers: {
+        type: 'object',
+        additionalProperties: { type: 'object' },
+        description: 'Managed servers keyed by server name.',
+      },
+    },
+  }
+
+  it('formats objects as JSON, parses valid objects and rejects wrong shapes', () => {
+    const spec = settingsJsonField('servers', 'object')
+    expect(spec.format({ github: { transport: 'stdio', command: 'npx' } }))
+      .toBe('{\n  "github": {\n    "transport": "stdio",\n    "command": "npx"\n  }\n}')
+    expect(spec.parse('{"github":{"transport":"stdio"}}'))
+      .toEqual({ kind: 'set', value: { github: { transport: 'stdio' } } })
+    expect(spec.parse('')).toEqual({ kind: 'clear' })
+    expect(spec.parse('{bad json')).toBeUndefined()
+    expect(spec.parse('[]')).toBeUndefined()
+    expect(spec.parse('"text"')).toBeUndefined()
+  })
+
+  it('keeps an array root an array and rejects an object root', () => {
+    const spec = settingsJsonField('items', 'array')
+    expect(spec.format(['a', 'b'])).toBe('[\n  "a",\n  "b"\n]')
+    expect(spec.parse('["a"]')).toEqual({ kind: 'set', value: ['a'] })
+    expect(spec.parse('{"a":1}')).toBeUndefined()
+  })
+
+  it('renders an object field as a multi-line textarea in a schema section', async () => {
+    const mirror = new SettingsDescribeMirror(describeQueue([
+      {
+        writable: true,
+        hasDocument: true,
+        namespaces: [{
+          ns: 'mcp-manager',
+          autoGenerate: true,
+          schema: serversSchema,
+          value: { servers: { github: { transport: 'stdio', command: 'npx' } } },
+          base: { servers: {} },
+          user: null,
+          applies: 'restart',
+          secrets: [],
+          revision: 0,
+        }],
+      },
+    ]))
+    await mirror.ensure()
+    const controller = new ConfigFormController('mcp-manager', mirror, async () => view('mcp-manager', {}))
+    const specs = schemaFieldSpecs(serversSchema)
+    expect(specs).toHaveLength(1)
+    const model = new SettingsFormModel(controller, specs)
+    const markup = renderToStaticMarkup(createElement(SchemaSection, {
+      title: 'MCP 服务器',
+      description: '装配行 mcp-manager',
+      schema: serversSchema,
+      model,
+      state: {
+        available: true,
+        writable: true,
+        dirty: false,
+        invalid: false,
+        saving: false,
+        failed: false,
+        saved: false,
+        fields: new Map(specs.map(spec => [spec.field, model.field(spec.field)])),
+      },
+    }))
+    expect(markup).toContain('settingsTextarea')
+    expect(markup).toContain('servers')
+    expect(markup).toContain('&quot;transport&quot;: &quot;stdio&quot;')
   })
 })
