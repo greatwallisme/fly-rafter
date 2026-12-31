@@ -3,13 +3,16 @@
 //! commander v15 semantics, ported exactly for this command's option set).
 //!
 //! The face covers the task positional (variadic, joined by spaces),
-//! `--session-id <id>`, `--json`, and `-h/--help`.
+//! `--session-id <id>`, `--json`, `--permission-mode <preset>`,
+//! `--approval-policy <ask|never>`, `--add-dir <path>` (repeatable), and
+//! `-h/--help`.
 //!
-//! Grammar errors (an unknown option, a missing option value) reject
-//! before the action runs, and a raw `--json` scan decides whether such a
-//! rejection still owes the caller the error event. All messages keep the
-//! dsh wording verbatim (the invocation spellings brand-mapped); the
-//! parse is pure — stdout, stdin, and exit stay with the caller.
+//! Grammar errors (an unknown option, a missing option value, an invalid
+//! choice) reject before the action runs, and a raw `--json` scan decides
+//! whether such a rejection still owes the caller the error event. All
+//! messages keep the dsh wording verbatim (the invocation spellings
+//! brand-mapped); the parse is pure — stdout, stdin, and exit stay with
+//! the caller.
 
 /// What the runner row reads from the startup parse (the dsh
 /// `HeadlessStartupValues` shape).
@@ -25,15 +28,24 @@ pub struct StartupValues {
     /// Whether stdout carries the machine-readable event stream instead of
     /// the final message.
     pub json: bool,
+    /// Permission preset to apply before the task (trimmed); absent keeps
+    /// the current policy.
+    pub permission_mode: Option<String>,
+    /// Approval behavior applied after the permission preset; absent keeps
+    /// the current policy.
+    pub approval_policy: Option<String>,
+    /// Explicit absolute write grants for this invocation (deduplicated in
+    /// first-occurrence order); absent adds no directories.
+    pub additional_writable_roots: Option<Vec<String>>,
 }
 
 /// The outcome of parsing one invocation's argv slice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupOutcome {
-    /// `-h/--help`: the caller prints [`crate::help_text::HEADLESS_HELP`]
+    /// `-h/--help`: the caller prints [`crate::help_text_v4::HEADLESS_HELP_V4`]
     /// to stdout and exits 0.
     Help,
-    /// The task, session identity, and output mode.
+    /// The task, session identity, output mode, and permission options.
     Values(StartupValues),
     /// A grammar or action error: exit 1. The message is the full stderr
     /// line (it already carries its `error: ` prefix, the dsh wording);
@@ -48,8 +60,9 @@ pub struct StartupUsage {
     /// prefix.
     pub message: String,
     /// Whether the raw invocation asked for `--json` (the scan stops at
-    /// `--` and skips a `--session-id` value, so a literal `--json` used as
-    /// an option value or a positional never installs the JSON face).
+    /// `--` and skips the value options' operands, so a literal `--json`
+    /// used as an option value or a positional never installs the JSON
+    /// face).
     pub json_requested: bool,
 }
 
@@ -62,15 +75,25 @@ const HYPHEN_ONLY: &str = "error: `-` must be the only task argument";
 /// A blank `--session-id` value.
 const SESSION_ID_EMPTY: &str = "error: --session-id requires a non-empty session id";
 
-/// A missing option value (commander's `optionMissingArgument` wording
-/// with this option's flags string).
-const SESSION_ID_MISSING: &str = "error: option '--session-id <id>' argument missing";
+/// A blank `--permission-mode` value.
+const PERMISSION_MODE_EMPTY: &str = "error: --permission-mode requires a non-empty preset name";
+
+/// A non-absolute or NUL-carrying `--add-dir` value.
+const ADD_DIR_INVALID: &str =
+    "error: --add-dir requires an absolute directory path in the execution environment";
 
 /// The visible long flags, the suggestion candidates for unknown options.
-const LONG_FLAGS: [&str; 3] = ["--json", "--session-id", "--help"];
+const LONG_FLAGS: [&str; 6] = [
+    "--json",
+    "--session-id",
+    "--permission-mode",
+    "--approval-policy",
+    "--add-dir",
+    "--help",
+];
 
 /// Whether the raw invocation asks for the machine-readable stream: the
-/// scan stops at `--` and skips a `--session-id` value.
+/// scan stops at `--` and skips every value option's operand.
 fn json_requested(argv: &[String]) -> bool {
     let mut index = 0;
     while index < argv.len() {
@@ -81,7 +104,10 @@ fn json_requested(argv: &[String]) -> bool {
         if argument == "--json" {
             return true;
         }
-        if argument == "--session-id" {
+        if matches!(
+            argument,
+            "--session-id" | "--permission-mode" | "--approval-policy" | "--add-dir"
+        ) {
             index += 1;
         }
         index += 1;
@@ -96,6 +122,12 @@ enum OptionId {
     Json,
     /// `--session-id <id>`, a required-value option.
     SessionId,
+    /// `--permission-mode <preset>`, a required-value option.
+    PermissionMode,
+    /// `--approval-policy <policy>`, a required-value choices option.
+    ApprovalPolicy,
+    /// `--add-dir <path>`, a repeatable required-value option.
+    AddDir,
     /// `-h, --help`, a boolean flag that reports immediately.
     Help,
 }
@@ -105,9 +137,57 @@ fn find_option(argument: &str) -> Option<OptionId> {
     match argument {
         "--json" => Some(OptionId::Json),
         "--session-id" => Some(OptionId::SessionId),
+        "--permission-mode" => Some(OptionId::PermissionMode),
+        "--approval-policy" => Some(OptionId::ApprovalPolicy),
+        "--add-dir" => Some(OptionId::AddDir),
         "-h" | "--help" => Some(OptionId::Help),
         _ => None,
     }
+}
+
+/// The long flag spelling a value option takes in the attached form.
+const fn long_flag(id: OptionId) -> Option<&'static str> {
+    match id {
+        OptionId::SessionId => Some("--session-id"),
+        OptionId::PermissionMode => Some("--permission-mode"),
+        OptionId::ApprovalPolicy => Some("--approval-policy"),
+        OptionId::AddDir => Some("--add-dir"),
+        OptionId::Json | OptionId::Help => None,
+    }
+}
+
+/// The commander flags string of a value option (the missing-argument
+/// wording uses it verbatim).
+const fn option_flags(id: OptionId) -> &'static str {
+    match id {
+        OptionId::SessionId => "--session-id <id>",
+        OptionId::PermissionMode => "--permission-mode <preset>",
+        OptionId::ApprovalPolicy => "--approval-policy <policy>",
+        OptionId::AddDir => "--add-dir <path>",
+        OptionId::Json => "--json",
+        OptionId::Help => "-h, --help",
+    }
+}
+
+/// The missing required option value (commander's `optionMissingArgument`
+/// wording with this option's flags string).
+fn missing_option_value(id: OptionId) -> String {
+    format!("error: option '{}' argument missing", option_flags(id))
+}
+
+/// The choices rejection (commander's `InvalidArgumentError` formatting for
+/// `.choices(['ask', 'never'])`).
+fn invalid_approval_choice(value: &str) -> String {
+    format!(
+        "error: option '--approval-policy <policy>' argument '{value}' is invalid. \
+         Allowed choices are ask, never."
+    )
+}
+
+/// Whether the value is an absolute execution-world directory path without
+/// NUL bytes (dsh `isAbsolute(path) || path.includes('\0')`).
+fn absolute_directory(path: &str) -> bool {
+    !path.contains('\0') && std::path::Path::new(path).is_absolute()
 }
 
 /// Whether the argument is longer than one character and starts with a
@@ -251,6 +331,119 @@ fn unknown_option(flag: &str) -> String {
     format!("error: unknown option '{flag}'{suggestion}")
 }
 
+/// The parsed option slots the loop fills before the action checks run.
+#[derive(Default)]
+struct Options {
+    session_id: Option<String>,
+    permission_mode: Option<String>,
+    approval_policy: Option<String>,
+    add_dir: Vec<String>,
+}
+
+/// Stores one value option's operand, validating the choices option at
+/// parse time (commander's `parseArg`, which rejects before the action).
+///
+/// # Errors
+///
+/// Returns the error line for an invalid `--approval-policy` choice.
+fn store_value(options: &mut Options, id: OptionId, value: String) -> Result<(), String> {
+    match id {
+        OptionId::SessionId => options.session_id = Some(value),
+        OptionId::PermissionMode => options.permission_mode = Some(value),
+        OptionId::ApprovalPolicy => {
+            if !matches!(value.as_str(), "ask" | "never") {
+                return Err(invalid_approval_choice(&value));
+            }
+            options.approval_policy = Some(value);
+        }
+        OptionId::AddDir => options.add_dir.push(value),
+        OptionId::Json | OptionId::Help => {}
+    }
+    Ok(())
+}
+
+/// The attached `--flag=value` form of one value option.
+fn attached_value(argument: &str) -> Option<(OptionId, &str)> {
+    let (flag, value) = argument.split_once('=')?;
+    for id in [
+        OptionId::SessionId,
+        OptionId::PermissionMode,
+        OptionId::ApprovalPolicy,
+        OptionId::AddDir,
+    ] {
+        if long_flag(id) == Some(flag) {
+            return Some((id, value));
+        }
+    }
+    None
+}
+
+/// The action stage: the dsh startup action checks in order, then the
+/// normalized [`StartupValues`].
+fn action_outcome(
+    options: Options,
+    operands: &[String],
+    json: bool,
+    stdin_is_tty: bool,
+) -> StartupOutcome {
+    let usage = |message: &str| {
+        StartupOutcome::Usage(StartupUsage {
+            message: message.to_owned(),
+            json_requested: json,
+        })
+    };
+    if operands.len() > 1 && operands.iter().any(|word| word == "-") {
+        return usage(HYPHEN_ONLY);
+    }
+    let joined = operands.join(" ");
+    if !operands.is_empty() && joined.trim().is_empty() {
+        return usage(TASK_REQUIRED);
+    }
+    let task = (!operands.is_empty()).then_some(joined);
+    if task.is_none() && stdin_is_tty {
+        return usage(TASK_REQUIRED);
+    }
+    if options
+        .session_id
+        .as_ref()
+        .is_some_and(|id| id.trim().is_empty())
+    {
+        return usage(SESSION_ID_EMPTY);
+    }
+    let permission_mode = match options.permission_mode {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return usage(PERMISSION_MODE_EMPTY);
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    if options.add_dir.iter().any(|path| !absolute_directory(path)) {
+        return usage(ADD_DIR_INVALID);
+    }
+    let additional_writable_roots = if options.add_dir.is_empty() {
+        None
+    } else {
+        let mut roots: Vec<String> = Vec::with_capacity(options.add_dir.len());
+        for path in options.add_dir {
+            if !roots.contains(&path) {
+                roots.push(path);
+            }
+        }
+        Some(roots)
+    };
+    StartupOutcome::Values(StartupValues {
+        task,
+        session_id: options.session_id,
+        json,
+        permission_mode,
+        approval_policy: options.approval_policy,
+        additional_writable_roots,
+    })
+}
+
 /// Parses one invocation's argv slice (everything after the `headless`
 /// token).
 ///
@@ -269,12 +462,12 @@ pub fn parse(argv: &[String], stdin_is_tty: bool) -> StartupOutcome {
 
     let mut operands: Vec<String> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
-    let mut session_id: Option<String> = None;
-    let mut session_id_empty = false;
+    let mut options = Options::default();
     let mut index = 0;
     // Commander reports an unknown option only after the loop, so a later
     // `-h/--help` wins over an earlier unknown flag; a missing option
-    // value, though, rejects immediately inside the loop.
+    // value or an invalid choice, though, rejects immediately inside the
+    // loop.
     while index < argv.len() {
         let argument = argv[index].as_str();
         index += 1;
@@ -290,40 +483,32 @@ pub fn parse(argv: &[String], stdin_is_tty: bool) -> StartupOutcome {
             break;
         }
         if maybe_option(argument) {
-            match find_option(argument) {
-                Some(OptionId::Json) => continue,
-                // The help flag reports immediately, before any later
-                // grammar error would fire.
-                Some(OptionId::Help) => return StartupOutcome::Help,
-                Some(OptionId::SessionId) => {
-                    let value = argv.get(index);
-                    let Some(value) = value else {
-                        return usage(SESSION_ID_MISSING);
-                    };
-                    index += 1;
-                    session_id = Some(value.clone());
-                    continue;
+            if let Some(id) = find_option(argument) {
+                match id {
+                    OptionId::Json => continue,
+                    // The help flag reports immediately, before any later
+                    // grammar error would fire.
+                    OptionId::Help => return StartupOutcome::Help,
+                    OptionId::SessionId
+                    | OptionId::PermissionMode
+                    | OptionId::ApprovalPolicy
+                    | OptionId::AddDir => {
+                        let Some(value) = argv.get(index) else {
+                            return usage(&missing_option_value(id));
+                        };
+                        index += 1;
+                        if let Err(message) = store_value(&mut options, id, value.clone()) {
+                            return usage(&message);
+                        }
+                        continue;
+                    }
                 }
-                None => {}
             }
-            // A known long flag with an attached value: only the
-            // required-value option accepts the `--flag=value` form.
-            // An EMPTY attached value still belongs to the option
-            // (commander stores the empty string and the value check
-            // reports the domain error), not an unknown option
-            // (config.md of the headless review — dsh reaches action and
-            // answers `error: --session-id requires a non-empty session
-            // id`). The refusal DEFERS like commander: a later `--help`
-            // or unknown option still wins the exit ordering, so the
-            // error fires only after the loop completes without one.
-            if argument.starts_with("--")
-                && let Some((flag, value)) = argument.split_once('=')
-                && flag == "--session-id"
-            {
-                if value.is_empty() {
-                    session_id_empty = true;
-                } else {
-                    session_id = Some(value.to_owned());
+            // A known long option with an attached value (`--flag=value`):
+            // only the required-value options accept the attached form.
+            if let Some((id, value)) = attached_value(argument) {
+                if let Err(message) = store_value(&mut options, id, value.to_owned()) {
+                    return usage(&message);
                 }
                 continue;
             }
@@ -338,11 +523,9 @@ pub fn parse(argv: &[String], stdin_is_tty: bool) -> StartupOutcome {
             }
             if negative_number(argument) {
                 operands.push(argument.to_owned());
-            } else if unknown.is_empty() {
+            } else {
                 // The first unknown option moves the destination for the
                 // rest of the invocation.
-                unknown.push(argument.to_owned());
-            } else {
                 unknown.push(argument.to_owned());
             }
             continue;
@@ -353,40 +536,14 @@ pub fn parse(argv: &[String], stdin_is_tty: bool) -> StartupOutcome {
     if let Some(first) = unknown.first() {
         return usage(&unknown_option(first));
     }
-
-    // The action checks, in the dsh order. The deferred empty attached
-    // value refusal fires here — after any unknown-option rejection it
-    // would have raced in the loop, and commander itself stores the value
-    // and lets the action's domain check answer (so a later unknown flag
-    // still wins the report order; gate finding parity-order-regression).
-    if session_id_empty {
-        return usage(SESSION_ID_EMPTY);
-    }
-    if operands.len() > 1 && operands.iter().any(|word| word == "-") {
-        return usage(HYPHEN_ONLY);
-    }
-    let joined = operands.join(" ");
-    if !operands.is_empty() && joined.trim().is_empty() {
-        return usage(TASK_REQUIRED);
-    }
-    let task = (!operands.is_empty()).then_some(joined);
-    if task.is_none() && stdin_is_tty {
-        return usage(TASK_REQUIRED);
-    }
-    if session_id.as_ref().is_some_and(|id| id.trim().is_empty()) {
-        return usage(SESSION_ID_EMPTY);
-    }
-    StartupOutcome::Values(StartupValues {
-        task,
-        session_id,
-        json,
-    })
+    action_outcome(options, &operands, json, stdin_is_tty)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{StartupOutcome, parse};
     use crate::help_text::HEADLESS_HELP;
+    use crate::help_text_v4::HEADLESS_HELP_V4;
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(ToString::to_string).collect()
@@ -404,6 +561,17 @@ mod tests {
     }
 
     #[test]
+    fn help_text_v4_is_the_branded_zero_four_block() {
+        assert!(HEADLESS_HELP_V4.starts_with("Usage: fr headless [options] [task...]\n"));
+        assert!(HEADLESS_HELP_V4.contains("--permission-mode <preset>"));
+        assert!(HEADLESS_HELP_V4.contains("--approval-policy <policy>"));
+        assert!(HEADLESS_HELP_V4.contains("--add-dir <path>"));
+        assert!(HEADLESS_HELP_V4.contains("(choices: \"ask\", \"never\")"));
+        assert!(HEADLESS_HELP_V4.contains("--add-dir /repo/.git"));
+        assert!(!HEADLESS_HELP_V4.contains("dsh"));
+    }
+
+    #[test]
     fn task_words_join_and_json_defaults_off() {
         let StartupOutcome::Values(values) = run(&["run", "the", "tests"], false) else {
             panic!("values");
@@ -411,6 +579,182 @@ mod tests {
         assert_eq!(values.task.as_deref(), Some("run the tests"));
         assert!(!values.json);
         assert_eq!(values.session_id, None);
+        assert_eq!(values.permission_mode, None);
+        assert_eq!(values.approval_policy, None);
+        assert_eq!(values.additional_writable_roots, None);
+    }
+
+    #[test]
+    fn permission_mode_and_approval_policy_parse_and_trim() {
+        let StartupOutcome::Values(values) = run(
+            &[
+                "--permission-mode",
+                "  workspace-write  ",
+                "--approval-policy",
+                "never",
+                "go",
+            ],
+            false,
+        ) else {
+            panic!("values");
+        };
+        assert_eq!(values.permission_mode.as_deref(), Some("workspace-write"));
+        assert_eq!(values.approval_policy.as_deref(), Some("never"));
+        let StartupOutcome::Values(attached) = run(
+            &["--permission-mode=read-only", "--approval-policy=ask", "go"],
+            false,
+        ) else {
+            panic!("attached values");
+        };
+        assert_eq!(attached.permission_mode.as_deref(), Some("read-only"));
+        assert_eq!(attached.approval_policy.as_deref(), Some("ask"));
+    }
+
+    #[test]
+    fn approval_policy_choices_reject_other_words() {
+        for (words, needle) in [
+            (
+                &["--approval-policy", "maybe", "go"][..],
+                "error: option '--approval-policy <policy>' argument 'maybe' is invalid. \
+                 Allowed choices are ask, never.",
+            ),
+            (
+                &["--approval-policy=", "go"][..],
+                "error: option '--approval-policy <policy>' argument '' is invalid. \
+                 Allowed choices are ask, never.",
+            ),
+        ] {
+            let StartupOutcome::Usage(usage) = run(words, false) else {
+                panic!("usage for {words:?}");
+            };
+            assert_eq!(usage.message, needle);
+        }
+        // A choice error fires during parse, before a later --help.
+        assert!(matches!(
+            run(&["--approval-policy", "bogus", "--help"], false),
+            StartupOutcome::Usage(_)
+        ));
+        assert!(matches!(
+            run(&["--approval-policy", "ask", "go"], false),
+            StartupOutcome::Values(_)
+        ));
+    }
+
+    #[test]
+    fn add_dir_requires_absolute_paths_and_deduplicates() {
+        let StartupOutcome::Values(values) = run(
+            &[
+                "--add-dir",
+                "/tmp/one",
+                "--add-dir=/tmp/two",
+                "--add-dir",
+                "/tmp/one",
+                "go",
+            ],
+            false,
+        ) else {
+            panic!("values");
+        };
+        assert_eq!(
+            values.additional_writable_roots,
+            Some(vec!["/tmp/one".to_owned(), "/tmp/two".to_owned()])
+        );
+        for invalid in ["relative/dir", "", "/tmp/bad\0path"] {
+            let StartupOutcome::Usage(usage) = run(&["--add-dir", invalid, "go"], false) else {
+                panic!("usage for {invalid:?}");
+            };
+            assert_eq!(
+                usage.message,
+                "error: --add-dir requires an absolute directory path in the execution environment"
+            );
+        }
+    }
+
+    #[test]
+    fn blank_permission_mode_reports_the_domain_error() {
+        let StartupOutcome::Usage(usage) = run(&["--permission-mode", "   ", "go"], false) else {
+            panic!("blank");
+        };
+        assert_eq!(
+            usage.message,
+            "error: --permission-mode requires a non-empty preset name"
+        );
+        // The attached empty form reaches the same action check.
+        let StartupOutcome::Usage(attached) = run(&["--permission-mode=", "go"], false) else {
+            panic!("attached blank");
+        };
+        assert_eq!(
+            attached.message,
+            "error: --permission-mode requires a non-empty preset name"
+        );
+        // A missing task on a TTY reports the task first (the dsh order).
+        let StartupOutcome::Usage(tty) = run(&["--permission-mode", " "], true) else {
+            panic!("tty task");
+        };
+        assert!(tty.message.starts_with("error: a task is required"));
+    }
+
+    #[test]
+    fn missing_option_values_report_the_option_flags() {
+        for (flag, expected) in [
+            (
+                "--session-id",
+                "error: option '--session-id <id>' argument missing",
+            ),
+            (
+                "--permission-mode",
+                "error: option '--permission-mode <preset>' argument missing",
+            ),
+            (
+                "--approval-policy",
+                "error: option '--approval-policy <policy>' argument missing",
+            ),
+            (
+                "--add-dir",
+                "error: option '--add-dir <path>' argument missing",
+            ),
+        ] {
+            let StartupOutcome::Usage(usage) = run(&[flag], false) else {
+                panic!("missing value for {flag}");
+            };
+            assert_eq!(usage.message, expected);
+        }
+    }
+
+    #[test]
+    fn json_scan_skips_every_value_option_operand() {
+        for words in [
+            &["--permission-mode", "--json", "go"][..],
+            &["--session-id", "--json", "go"][..],
+        ] {
+            let StartupOutcome::Values(values) = run(words, false) else {
+                panic!("values for {words:?}");
+            };
+            assert!(!values.json, "{words:?} must not install the JSON face");
+        }
+        // `--json` as the approval-policy operand is an invalid choice and
+        // as the add-dir operand is a relative path, but the raw scan still
+        // does not read either as a JSON request.
+        for (words, needle) in [
+            (
+                &["--approval-policy", "--json", "go"][..],
+                "argument '--json' is invalid",
+            ),
+            (
+                &["--add-dir", "--json", "go"][..],
+                "--add-dir requires an absolute directory path",
+            ),
+        ] {
+            let StartupOutcome::Usage(usage) = run(words, false) else {
+                panic!("usage for {words:?}");
+            };
+            assert!(!usage.json_requested);
+            assert!(usage.message.contains(needle), "{}", usage.message);
+        }
+        let StartupOutcome::Values(values) = run(&["--json", "go"], false) else {
+            panic!("json values");
+        };
+        assert!(values.json);
     }
 
     #[test]

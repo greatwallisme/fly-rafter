@@ -56,7 +56,8 @@ const DESCRIPTOR: &[u8] = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"headless-startup\"],\"inject\":[\"agent\",\
      \"session-persistence\",\"session-query\",\"subagents\",\
-     \"agent-default-model\"],\"listen\":{\
+     \"agent-default-model\",\"permission-presets\",\"approval\",\
+     \"sandbox-policy\"],\"listen\":{\
      \"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4}}"
 )
@@ -535,6 +536,9 @@ mod tests {
                 "session-query",
                 "subagents",
                 "agent-default-model",
+                "permission-presets",
+                "approval",
+                "sandbox-policy",
             ])
         );
         // The four listened events with their local ids (the on_event

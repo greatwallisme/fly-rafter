@@ -4,7 +4,7 @@ use super::{
     require, resolve_agent, summarize,
 };
 use crate::adopt::assert_adoptable;
-use crate::help_text::HEADLESS_HELP;
+use crate::help_text_v4::HEADLESS_HELP_V4;
 use crate::json_stream::JsonProjection;
 use crate::json_stream::JsonSink;
 use crate::json_stream::bound_json_line;
@@ -15,8 +15,8 @@ use crate::startup::parse;
 use fr_agent_loop::phase::AgentStatus;
 use fr_wire::event::TurnEndReason;
 use fr_wire::event::TurnEndReasonKind;
-use fr_wire::services::agent;
 use fr_wire::services::session_persistence as persistence;
+use fr_wire::services::{agent, approval, permission_presets, sandbox_policy};
 use std::io::Write as _;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -109,6 +109,7 @@ pub(super) fn run_values<O: JsonSink + Clone, E: JsonSink>(
     {
         return Err("headless-runner: sessionId must not be blank".to_owned());
     }
+    preflight_permission_flags(deps, values)?;
     let task = match values.task.as_deref() {
         // The bare `-` defers to stdin (the dsh run face); None is the
         // omitted argument.
@@ -153,6 +154,7 @@ pub(super) fn run_values<O: JsonSink + Clone, E: JsonSink>(
         let recheck = observe(deps, &session_id)?;
         assert_adoptable(&recheck.header, &recheck.events, &session_id, &cwd)?;
     }
+    apply_permission_flags(deps, values, &session_id)?;
     let first_seq = read_total(deps, &session_id)?;
     // The JSON projection advances in log order from the run's first seq;
     // default mode projects nothing live (the final answer comes from the
@@ -262,6 +264,100 @@ pub(super) fn run_values<O: JsonSink + Clone, E: JsonSink>(
         projection.dispose();
     }
     result
+}
+
+/// Validates the permission options before the task is read (the dsh
+/// headless runner order): `--permission-mode` resolves through the
+/// permission-presets service, so an unknown preset fails before stdin is
+/// consumed or an Agent is created. The approval and sandbox-policy
+/// services are static inject edges in fr, so their absence refuses the
+/// plugin activation rather than this run; `--add-dir` path validation ran
+/// at startup and its session registration happens in
+/// [`apply_permission_flags`].
+fn preflight_permission_flags(deps: &RunnerDeps, values: &StartupValues) -> Result<(), String> {
+    if let Some(name) = &values.permission_mode {
+        let payload = encode(&serde_json::json!({ "name": name }), "permission resolve")?;
+        require(
+            deps,
+            permission_presets::SERVICE_NAME,
+            permission_presets::METHOD_RESOLVE,
+            &payload,
+        )?;
+    }
+    Ok(())
+}
+
+/// Applies the permission options after the Agent is created/adopted and
+/// idle, before the run interval starts (the dsh order): `--add-dir`
+/// grants become runtime writable roots for the session, `--permission-mode`
+/// writes the durable preset through the permission-presets service, and
+/// `--approval-policy` appends `approval/policy` without a user notice
+/// only when the session override differs.
+fn apply_permission_flags(
+    deps: &RunnerDeps,
+    values: &StartupValues,
+    session_id: &str,
+) -> Result<(), String> {
+    if let Some(roots) = &values.additional_writable_roots {
+        for directory in roots {
+            let payload = encode(
+                &serde_json::json!({ "session": session_id, "directory": directory }),
+                "writable root",
+            )?;
+            require(
+                deps,
+                sandbox_policy::SERVICE_NAME,
+                sandbox_policy::METHOD_REGISTER_WRITABLE_ROOT,
+                &payload,
+            )?;
+        }
+    }
+    if let Some(name) = &values.permission_mode {
+        let payload = encode(
+            &serde_json::json!({ "session": session_id, "name": name }),
+            "permission set",
+        )?;
+        require(
+            deps,
+            permission_presets::SERVICE_NAME,
+            permission_presets::METHOD_SET,
+            &payload,
+        )?;
+    }
+    if let Some(policy) = &values.approval_policy {
+        let payload = encode(
+            &serde_json::json!({ "session_id": session_id }),
+            "approval override",
+        )?;
+        let reply = require(
+            deps,
+            approval::SERVICE_NAME,
+            approval::METHOD_OVERRIDE_OF,
+            &payload,
+        )?;
+        let current = serde_json::from_slice::<serde_json::Value>(&reply)
+            .map_err(|error| format!("approval override reply decode: {error}"))?
+            .get("policy")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        if current.as_deref() != Some(policy.as_str()) {
+            let payload = encode(
+                &serde_json::json!({
+                    "id": session_id,
+                    "type": "approval/policy",
+                    "data": { "policy": policy },
+                }),
+                "approval policy append",
+            )?;
+            require(
+                deps,
+                persistence::SERVICE_NAME,
+                persistence::METHOD_SESSION_APPEND,
+                &payload,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// A collection-step failure after the turn settled is the dsh quiet
@@ -425,7 +521,7 @@ pub fn run<O: JsonSink + Clone, E: JsonSink>(
     let outcome = parse(argv, tty);
     match outcome {
         StartupOutcome::Help => {
-            JsonSink::write(&mut io.out, HEADLESS_HELP);
+            JsonSink::write(&mut io.out, HEADLESS_HELP_V4);
             request_exit(deps, 0);
         }
         StartupOutcome::Usage(usage) => {

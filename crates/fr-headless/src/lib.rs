@@ -14,6 +14,7 @@
 
 pub mod adopt;
 pub mod help_text;
+pub mod help_text_v4;
 pub mod json_stream;
 pub mod plugin_shell;
 pub mod reasoning;

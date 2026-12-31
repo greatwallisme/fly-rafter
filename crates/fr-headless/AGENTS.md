@@ -6,18 +6,19 @@ headless 入口插件：启动解析、一次性 runner、`--json` 事件投影�
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：`headless-startup`（方法：1 describe / 2 adopt-facts / 3 facts）。
-- inject：`agent`, `session-persistence`, `session-query`, `subagents`。
+- inject：`agent`, `session-persistence`, `session-query`, `subagents`, `agent-default-model`, `permission-presets`, `approval`, `sandbox-policy`。
 - listen：`agent/status`, `agent/error`, `agent/assistant-stream`, `session/event`。`agent/assistant-stream` 批载荷携带 `sessionId`，runner 只把本次运行会话的批喂给推理输出。
 
 ## 关键文件
 
 - `src/plugin_shell.rs` — C-ABI 面与 descriptor；本 crate 唯一的 `dougong-abi` 消费者。
-- `src/startup.rs` — CLI 解析（dsh `startup.ts` 语义：variadic task、`--session-id`、`--json`、`--help`）。
+- `src/startup.rs` — CLI 解析（dsh 0.4 `startup.ts` 语义：variadic task、`--session-id`、`--json`、`--permission-mode`、`--approval-policy`、`--add-dir`、`--help`）。
 - `src/adopt.rs` — `--session-id` 采纳检查（四拒：preset 不匹配、子代理/fork、无 cwd、cwd 不一致，另加 live Agent 拒绝与 resume 双重复查）。
 - `src/runner.rs` — 一次性 runner 入口/公共 re-export：读任务 → 解析/采纳 Agent → whenIdle（followup 前栅栏）→ followup → whenIdle/子代理收尾抑制 → summarize → exit 映射（只调 `followup`，无 `send`）。子模块：`runner/observer.rs`（Observer/whenIdle 探针）、`runner/sinks.rs`（JsonSink 输出面）、`runner/run_flow.rs`（run/run_values 主流程）、`runner/startup_flow.rs`（argv/行解析/任务解析与总线）、`runner/tests.rs`。
 - `src/json_stream.rs` — `--json` 有序事件投影：text/thinking 取自已提交 assistant message，按 step 提交点切分。
 - `src/reasoning.rs` — provider reasoning 实时写 stderr（`fr: reasoning:` 标题，burst 边界收行）。
-- `src/help_text.rs` — 生成的 `--help` 文本（禁止手改；由 `scripts/source/sync-from-dsh.py headless-help` 从 dsh 抽取）。
+- `src/help_text.rs` — 生成的 0.2.1 `--help` 文本（禁止手改；由 `scripts/source/sync-from-dsh.py headless-help` 从 dsh 抽取）。
+- `src/help_text_v4.rs` — 0.4.0-rc.1 的 branded `--help` 文本（临时；Phase 12 anchor 迁移后并入 `help_text.rs` 并删除）。
 
 ## 数据流与状态机
 
@@ -25,6 +26,7 @@ headless 入口插件：启动解析、一次性 runner、`--json` 事件投影�
 - 任务来源：TASK 参数或裸 `-` 读 stdin；无 TASK 且 stdin 为 TTY → usage error。
 - Agent 生命周期：新建 `session-<uuid>`，或采纳持久会话（四拒 + live 拒绝 + resume 复查）。
 - 收尾：等待托管子孙结束（子代理收尾提前唤醒时以 seq 未变且无存活子抑制）→ 取 durable log 最后一段非空 assistant text → 经 `headless/exit {code}` 请求进程退出。
+- 权限 flags：`--permission-mode` 在任务读取前经 `permission-presets#resolve` 预检；Agent 创建/采纳并 idle（含 resume 复查）后、运行区间起始 seq 之前经 `permission-presets#set` 写入；`--approval-policy` 经 `approval#override-of` 比较后按需追加 `approval/policy`（无通知）；`--add-dir` 经 `sandbox-policy#register-writable-root` 注册为会话级运行时额外可写根（静态 inject 偏差与子代理不继承见 Phase 10 CLI 合约）。
 
 ## 失败路径与不变量
 

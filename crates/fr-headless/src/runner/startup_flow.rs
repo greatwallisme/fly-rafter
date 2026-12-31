@@ -210,7 +210,7 @@ pub(super) fn require(
 ) -> Result<Vec<u8>, String> {
     deps.outbound
         .require(service, method, payload)
-        .map_err(|error| error.to_string())
+        .map_err(|error| fr_wire::outbound::error_message(&error.to_string()))
 }
 
 /// Encodes one JSON payload, failing loud on the encode (serde over

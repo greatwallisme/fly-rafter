@@ -9,7 +9,8 @@ use crate::startup::{StartupOutcome, StartupValues};
 use fr_agent_loop::outbound::Outbound;
 use fr_wire::event::{SessionEvent, SessionHeader, TurnEndReasonKind};
 use fr_wire::services::{
-    agent, agent_default_model, session_persistence as persistence, session_query, subagents,
+    agent, agent_default_model, approval, permission_presets, sandbox_policy,
+    session_persistence as persistence, session_query, subagents,
 };
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -1219,6 +1220,9 @@ fn blank_session_id_and_blank_task_fail_verbatim() {
         task: Some("run the tests".to_owned()),
         session_id: Some("   ".to_owned()),
         json: false,
+        permission_mode: None,
+        approval_policy: None,
+        additional_writable_roots: None,
     };
     let mut io = capture_faces();
     let error = run_values(
@@ -1235,6 +1239,9 @@ fn blank_session_id_and_blank_task_fail_verbatim() {
         task: Some("   ".to_owned()),
         session_id: None,
         json: false,
+        permission_mode: None,
+        approval_policy: None,
+        additional_writable_roots: None,
     };
     let mut io = capture_faces();
     let error = run_values(
@@ -1976,4 +1983,273 @@ fn session_id_empty_attached_value_reports_the_domain_error() {
         }
         other => panic!("expected usage with the domain error, got {other:?}"),
     }
+}
+
+/// One recorded cross-plugin call: service, method selector, and the
+/// decoded request payload.
+type CallLog = Arc<Mutex<Vec<(String, u32, serde_json::Value)>>>;
+
+/// Scripts one service method to record its call and answer a fixed reply.
+fn record_handler(
+    host: &ScriptedHost,
+    service: &'static str,
+    method: u32,
+    log: &CallLog,
+    reply: serde_json::Value,
+) {
+    let log = Arc::clone(log);
+    host.on(service, method, move |payload| {
+        let value: serde_json::Value =
+            serde_json::from_slice(payload).map_err(|error| format!("decode: {error}"))?;
+        log.lock()
+            .expect("call log")
+            .push((service.to_owned(), method, value));
+        Ok(serde_json::to_vec(&reply).expect("reply"))
+    });
+}
+
+/// The position of one recorded call in the log.
+fn call_position(calls: &[(String, u32, serde_json::Value)], service: &str, method: u32) -> usize {
+    calls
+        .iter()
+        .position(|(candidate, selector, _)| candidate == service && *selector == method)
+        .unwrap_or_else(|| panic!("{service}/{method} was not called: {calls:?}"))
+}
+
+/// Scripts the create handler to record its payload and echo the session id.
+fn record_create(host: &ScriptedHost, log: &CallLog) {
+    let log = Arc::clone(log);
+    host.on(agent::SERVICE_NAME, agent::METHOD_CREATE, move |payload| {
+        let request: serde_json::Value =
+            serde_json::from_slice(payload).map_err(|error| format!("decode: {error}"))?;
+        let id = request
+            .get("sessionId")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("no sessionId")?
+            .to_owned();
+        log.lock()
+            .expect("call log")
+            .push(("agent".to_owned(), agent::METHOD_CREATE, request));
+        Ok(serde_json::to_vec(&serde_json::json!({ "sessionId": id })).expect("reply"))
+    });
+}
+
+/// Scripts the permission/approval/sandbox-policy call recorders.
+fn record_permission_calls(host: &ScriptedHost, log: &CallLog) {
+    record_handler(
+        host,
+        permission_presets::SERVICE_NAME,
+        permission_presets::METHOD_RESOLVE,
+        log,
+        serde_json::json!({ "sandbox": "read-only", "approval": "ask" }),
+    );
+    record_handler(
+        host,
+        permission_presets::SERVICE_NAME,
+        permission_presets::METHOD_SET,
+        log,
+        serde_json::json!({}),
+    );
+    record_handler(
+        host,
+        approval::SERVICE_NAME,
+        approval::METHOD_OVERRIDE_OF,
+        log,
+        serde_json::json!({}),
+    );
+    record_handler(
+        host,
+        sandbox_policy::SERVICE_NAME,
+        sandbox_policy::METHOD_REGISTER_WRITABLE_ROOT,
+        log,
+        serde_json::json!({ "token": 1 }),
+    );
+    record_handler(
+        host,
+        persistence::SERVICE_NAME,
+        persistence::METHOD_SESSION_APPEND,
+        log,
+        serde_json::json!({}),
+    );
+}
+
+/// The args record the headless permission/approval/add-dir flags as
+/// durable state before the run interval starts: resolve before create,
+/// then the session registration and policy writes after the first idle.
+#[test]
+fn headless_permission_flags_apply_before_the_run_interval() {
+    let host = Arc::new(ScriptedHost::new());
+    let (deps, bus) = rig(&host);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    script_happy_turn(&host, &bus, &events, None, true);
+    script_default_model(&host);
+    let log: CallLog = Arc::new(Mutex::new(Vec::new()));
+    record_create(&host, &log);
+    record_permission_calls(&host, &log);
+    let values = values_of(&[
+        "--permission-mode".to_owned(),
+        "read-only".to_owned(),
+        "--approval-policy".to_owned(),
+        "never".to_owned(),
+        "--add-dir".to_owned(),
+        "/tmp/extra".to_owned(),
+        "run the tests".to_owned(),
+    ]);
+    let mut io = capture_faces();
+    let end = run_values(
+        &deps,
+        &values,
+        &ModelSelection::default(),
+        || Ok(String::new()),
+        &mut io,
+    )
+    .expect("the run completes");
+    assert_eq!(end, DriveEnd::Code(0));
+    let calls = log.lock().expect("call log").clone();
+    let resolve = call_position(
+        &calls,
+        permission_presets::SERVICE_NAME,
+        permission_presets::METHOD_RESOLVE,
+    );
+    let create = call_position(&calls, agent::SERVICE_NAME, agent::METHOD_CREATE);
+    let register = call_position(
+        &calls,
+        sandbox_policy::SERVICE_NAME,
+        sandbox_policy::METHOD_REGISTER_WRITABLE_ROOT,
+    );
+    let set = call_position(
+        &calls,
+        permission_presets::SERVICE_NAME,
+        permission_presets::METHOD_SET,
+    );
+    let override_of = call_position(&calls, approval::SERVICE_NAME, approval::METHOD_OVERRIDE_OF);
+    let append = call_position(
+        &calls,
+        persistence::SERVICE_NAME,
+        persistence::METHOD_SESSION_APPEND,
+    );
+    assert!(resolve < create, "resolve precedes create");
+    assert!(create < register && create < set && create < override_of);
+    assert!(set < override_of && override_of < append);
+    let session = calls[create].2["sessionId"]
+        .as_str()
+        .expect("create sessionId")
+        .to_owned();
+    assert_eq!(calls[resolve].2, serde_json::json!({ "name": "read-only" }));
+    assert_eq!(
+        calls[register].2,
+        serde_json::json!({ "session": session, "directory": "/tmp/extra" })
+    );
+    assert_eq!(
+        calls[set].2,
+        serde_json::json!({ "session": session, "name": "read-only" })
+    );
+    assert_eq!(
+        calls[override_of].2,
+        serde_json::json!({ "session_id": session })
+    );
+    assert_eq!(
+        calls[append].2,
+        serde_json::json!({
+            "id": session,
+            "type": "approval/policy",
+            "data": { "policy": "never" },
+        })
+    );
+}
+
+/// `--approval-policy` matching the session's recorded override appends
+/// nothing (the dsh `overrideOf(session) !== approvalPolicy` guard).
+#[test]
+fn headless_approval_policy_skips_an_unchanged_override() {
+    let host = Arc::new(ScriptedHost::new());
+    let (deps, bus) = rig(&host);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    script_happy_turn(&host, &bus, &events, None, true);
+    script_default_model(&host);
+    let log: CallLog = Arc::new(Mutex::new(Vec::new()));
+    record_handler(
+        &host,
+        approval::SERVICE_NAME,
+        approval::METHOD_OVERRIDE_OF,
+        &log,
+        serde_json::json!({ "policy": "never" }),
+    );
+    let values = values_of(&[
+        "--approval-policy".to_owned(),
+        "never".to_owned(),
+        "run the tests".to_owned(),
+    ]);
+    let mut io = capture_faces();
+    let end = run_values(
+        &deps,
+        &values,
+        &ModelSelection::default(),
+        || Ok(String::new()),
+        &mut io,
+    )
+    .expect("the run completes");
+    assert_eq!(end, DriveEnd::Code(0));
+    let calls = log.lock().expect("call log").clone();
+    assert_eq!(calls.len(), 1, "only the override read happened: {calls:?}");
+    assert_eq!(calls[0].1, approval::METHOD_OVERRIDE_OF);
+}
+
+/// An unknown `--permission-mode` preset fails in preflight, before the
+/// Agent is created or the task is read.
+#[test]
+fn headless_unknown_permission_preset_fails_before_agent_creation() {
+    let host = Arc::new(ScriptedHost::new());
+    host.on(
+        permission_presets::SERVICE_NAME,
+        permission_presets::METHOD_RESOLVE,
+        |_| Err("permission: unknown preset \"nope\" (known: read-only)".to_owned()),
+    );
+    let (deps, _bus) = rig(&host);
+    let values = values_of(&[
+        "--permission-mode".to_owned(),
+        "nope".to_owned(),
+        "run the tests".to_owned(),
+    ]);
+    let mut io = capture_faces();
+    let error = run_values(
+        &deps,
+        &values,
+        &ModelSelection::default(),
+        || panic!("stdin must not be read after a failed preflight"),
+        &mut io,
+    )
+    .expect_err("the unknown preset fails the run");
+    assert!(error.contains("unknown preset \"nope\""), "{error}");
+}
+
+/// A refused `--add-dir` runtime registration fails the run before the
+/// followup is submitted.
+#[test]
+fn headless_add_dir_registration_failure_fails_the_run() {
+    let host = Arc::new(ScriptedHost::new());
+    let (deps, bus) = rig(&host);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    script_happy_turn(&host, &bus, &events, None, true);
+    script_default_model(&host);
+    host.on(
+        sandbox_policy::SERVICE_NAME,
+        sandbox_policy::METHOD_REGISTER_WRITABLE_ROOT,
+        |_| Err("sandbox-policy: directory refused".to_owned()),
+    );
+    let values = values_of(&[
+        "--add-dir".to_owned(),
+        "/tmp/extra".to_owned(),
+        "run the tests".to_owned(),
+    ]);
+    let mut io = capture_faces();
+    let error = run_values(
+        &deps,
+        &values,
+        &ModelSelection::default(),
+        || Ok(String::new()),
+        &mut io,
+    )
+    .expect_err("the registration refusal fails the run");
+    assert!(error.contains("directory refused"), "{error}");
 }
