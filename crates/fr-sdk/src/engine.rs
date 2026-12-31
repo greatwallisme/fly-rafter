@@ -4,11 +4,11 @@
 //! Frame semantics follow the dsh `JsonRpcLineTransport` (the wire
 //! authority): a malformed line is ignored with no answer; a non-object
 //! frame is ignored; a frame with a string-or-number id and a string
-//! method is a request, id alone is a response (the server issues no
-//! outbound requests, so responses are no-ops), method alone is a
-//! notification (no server handler, dropped). Handler failures answer
-//! `-32603` with the failure message and no `data`; `-32601` exists only
-//! for an uninstalled handler, and the SDK server installs one always.
+//! method is a request, id alone is a response (resolved against the
+//! pending outbound-request table), method alone is a notification (no
+//! server handler, dropped). Handler failures answer `-32603` with the
+//! failure message and no `data`; `-32601` exists only for an
+//! uninstalled handler, and the SDK server installs one always.
 
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 use crate::codec::{LineBuffer, MAX_LINE_BYTES};
+use crate::outbound::{OutboundFailure, OutboundRequest, PendingOutbox};
 use crate::server::Server;
 use crate::sync;
 use crate::wire;
@@ -137,6 +138,7 @@ pub struct Connection {
     writer: Arc<dyn LineWriter>,
     closed: AtomicBool,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    outbox: PendingOutbox,
 }
 
 impl Connection {
@@ -147,6 +149,7 @@ impl Connection {
             writer,
             closed: AtomicBool::new(false),
             threads: Mutex::new(Vec::new()),
+            outbox: PendingOutbox::default(),
         }
     }
 
@@ -176,6 +179,56 @@ impl Connection {
         if let Err(error) = self.write_frame(frame) {
             warn(&format!("frame delivery failed: {error}"));
         }
+    }
+
+    /// Registers and writes one server-to-client request; the returned
+    /// handle blocks until the matching response, cancellation, or
+    /// transport failure settles it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport failure when the connection is closed or
+    /// the frame write fails.
+    pub fn send_request(
+        &self,
+        id: &str,
+        method: &str,
+        params: &Value,
+    ) -> Result<OutboundRequest, OutboundFailure> {
+        if self.is_closed() {
+            return Err(OutboundFailure::Transport(
+                "the SDK connection is closed".to_owned(),
+            ));
+        }
+        let request = self.outbox.register(id);
+        let frame = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        if let Err(error) = self.write_frame(&frame) {
+            let failure = OutboundFailure::Transport(format!("frame delivery failed: {error}"));
+            self.outbox.cancel(id, &failure);
+            return Err(failure);
+        }
+        Ok(request)
+    }
+
+    /// Resolves one inbound response frame against the pending table.
+    pub fn resolve_response(&self, id: &str, frame: &Value) {
+        self.outbox.resolve(id, frame);
+    }
+
+    /// Cancels one pending outbound request; returns whether it was
+    /// still waiting.
+    pub fn cancel_request(&self, id: &str, failure: &OutboundFailure) -> bool {
+        self.outbox.cancel(id, failure)
+    }
+
+    /// Cancels every pending outbound request with one failure.
+    pub fn cancel_all_requests(&self, failure: &OutboundFailure) {
+        self.outbox.cancel_all(failure);
     }
 
     /// Sends one server-to-client notification.
@@ -228,9 +281,13 @@ impl Connection {
         }
     }
 
-    /// Marks the connection closed.
+    /// Marks the connection closed and settles every pending outbound
+    /// request as a transport failure.
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        self.outbox.cancel_all(&OutboundFailure::Transport(
+            "the SDK connection is closed".to_owned(),
+        ));
     }
 }
 
@@ -293,11 +350,12 @@ impl Engine {
         }
     }
 
-    /// Stops the server (the single-flight teardown) and joins the
-    /// handler threads (idempotent).
+    /// Stops the server (the single-flight teardown, which cancels and
+    /// settles pending outbound requests), then closes the connection
+    /// and joins the handler threads (idempotent).
     fn shutdown(&self) {
-        self.connection.close();
         let _ = self.server.shutdown();
+        self.connection.close();
         self.connection.join_threads();
     }
 
@@ -322,11 +380,17 @@ impl Engine {
         if let (Some(id), Some(method)) = (id, method) {
             let params = object_params(object.get("params"));
             self.accept_request(id.clone(), method.to_owned(), params);
+            return;
         }
-        // Frames that are not requests — responses (the server issues
-        // none: inbound frames are no-ops), notifications (no server
-        // handler), and anything carrying neither a usable id nor a
-        // method — drop silently.
+        if let (Some(id), None) = (id, method)
+            && let Some(id) = id.as_str()
+        {
+            // A response frame for one pending server-to-client request;
+            // unknown and late ids are ignored by the outbox.
+            self.connection.resolve_response(id, &frame);
+        }
+        // Notifications (no server handler) and frames carrying neither
+        // a usable id nor a method drop silently.
     }
 
     /// Dispatches one request onto a handler thread; the response frame
@@ -459,6 +523,7 @@ mod tests {
     use super::{ChannelInbound, Connection, Engine, LineWriter, RecordingWriter};
     use crate::config::Config;
     use crate::link::ScriptedLink;
+    use crate::outbound::{CancelCause, OutboundFailure, PendingOutbox};
     use crate::server::Server;
 
     /// The engine harness: the frame sender, the recorded writer, and
@@ -468,6 +533,7 @@ mod tests {
         writer: Arc<RecordingWriter>,
         signals: mpsc::Receiver<()>,
         engine: std::thread::JoinHandle<u32>,
+        connection: Arc<Connection>,
         seen: usize,
     }
 
@@ -494,6 +560,7 @@ mod tests {
                 Arc::clone(&connection),
                 &Config::default(),
             ));
+            let engine_connection = Arc::clone(&connection);
             let engine = Engine::new(
                 connection,
                 server,
@@ -506,6 +573,7 @@ mod tests {
                 writer,
                 signals,
                 engine,
+                connection: engine_connection,
                 seen: 0,
             }
         }
@@ -542,6 +610,19 @@ mod tests {
             drop(self.frames);
             let _ = self.engine.join();
             self.writer.lines()
+        }
+
+        fn start_outbound(
+            &self,
+            method: &str,
+            params: &Value,
+        ) -> (String, crate::outbound::OutboundRequest) {
+            let id = PendingOutbox::fresh_id();
+            let request = self
+                .connection
+                .send_request(&id, method, params)
+                .expect("the outbound request writes");
+            (id, request)
         }
     }
 
@@ -720,5 +801,123 @@ mod tests {
                 .expect("emitted lock")
                 .push((event.to_owned(), payload.clone()));
         }
+
+        fn grant(&self, _target: &str, _granted: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn outbound_requests_correlate_responses_and_ignore_late_frames() {
+        let mut harness = Harness::start();
+        let (first_id, first) = harness.start_outbound("approval/request", &json!({"a": 1}));
+        let (second_id, second) = harness.start_outbound("user-question/ask", &json!({"b": 2}));
+        assert!(first_id.starts_with("req_"), "{first_id}");
+        assert_eq!(first_id.len(), 36, "req_ plus 32 hex chars: {first_id}");
+        assert_ne!(first_id, second_id);
+        assert_eq!(first.id(), first_id);
+        let frame1 = harness.next_frame();
+        let frame2 = harness.next_frame();
+        assert_eq!(frame1["id"], json!(first_id));
+        assert_eq!(frame1["method"], json!("approval/request"));
+        assert_eq!(frame1["params"], json!({"a": 1}));
+        assert_eq!(frame2["id"], json!(second_id));
+        assert_eq!(frame2["method"], json!("user-question/ask"));
+
+        // Answer out of order: the second request resolves first with an
+        // error object, the first later with a result.
+        harness.send(&json!({
+            "jsonrpc": "2.0",
+            "id": second_id,
+            "error": { "code": -32_603, "message": "no decision", "data": { "why": "test" } }
+        }));
+        let second_error = second
+            .wait()
+            .expect_err("the error frame settles the request");
+        assert_eq!(
+            second_error,
+            OutboundFailure::Rpc {
+                code: Some(-32_603),
+                message: "no decision".to_owned(),
+                data: Some(json!({ "why": "test" })),
+            }
+        );
+        harness.send(&json!({
+            "jsonrpc": "2.0",
+            "id": first_id,
+            "result": { "outcome": "allowed-once" }
+        }));
+        assert_eq!(
+            first.wait().expect("the result"),
+            json!({ "outcome": "allowed-once" })
+        );
+
+        // A late duplicate and an unknown id never wake anything nor
+        // corrupt the next request; a frame without result resolves null.
+        harness.send(&json!({ "jsonrpc": "2.0", "id": first_id, "result": { "late": true } }));
+        harness.send(&json!({ "jsonrpc": "2.0", "id": "req_unknown", "result": {} }));
+        let (third_id, third) = harness.start_outbound("approval/request", &json!({}));
+        let _ = harness.next_frame();
+        harness.send(&json!({ "jsonrpc": "2.0", "id": third_id }));
+        assert_eq!(third.wait().expect("missing result is null"), Value::Null);
+        let _ = harness.finish();
+    }
+
+    #[test]
+    fn a_dead_activation_settles_an_outbound_wait_as_shutdown_cancelled() {
+        let mut harness = Harness::start();
+        let (id, request) = harness.start_outbound("user-question/ask", &json!({}));
+        let _ = harness.next_frame();
+        let error = request
+            .wait_alive(&|| false)
+            .expect_err("the dead activation cancels the wait");
+        assert_eq!(error, OutboundFailure::Cancelled(CancelCause::Shutdown));
+        assert!(
+            harness
+                .connection
+                .cancel_request(&id, &OutboundFailure::Cancelled(CancelCause::Shutdown),)
+        );
+        let _ = harness.finish();
+    }
+
+    #[test]
+    fn outbound_requests_settle_on_cancel_close_and_close_connection() {
+        let mut harness = Harness::start();
+        let (cancelled_id, cancelled) = harness.start_outbound("approval/request", &json!({}));
+        let _ = harness.next_frame();
+        assert!(harness.connection.cancel_request(
+            &cancelled_id,
+            &OutboundFailure::Cancelled(CancelCause::SessionDisposed),
+        ));
+        assert_eq!(
+            cancelled.wait().expect_err("cancelled"),
+            OutboundFailure::Cancelled(CancelCause::SessionDisposed)
+        );
+        harness.send(&json!({ "jsonrpc": "2.0", "id": cancelled_id, "result": {} }));
+        let _ = harness.finish();
+
+        let mut harness = Harness::start();
+        let (_closed_id, closed) = harness.start_outbound("approval/request", &json!({}));
+        let _ = harness.next_frame();
+        harness.connection.close();
+        assert!(matches!(
+            closed.wait().expect_err("closed"),
+            OutboundFailure::Transport(_)
+        ));
+        let _ = harness.finish();
+
+        let mut harness = Harness::start();
+        let (_shutdown_id, shutdown) = harness.start_outbound("approval/request", &json!({}));
+        let _ = harness.next_frame();
+        harness.send(&json!({
+            "jsonrpc": "2.0", "id": "s1", "method": "shutdown", "params": {}
+        }));
+        assert_eq!(
+            shutdown.wait().expect_err("shutdown cancels"),
+            OutboundFailure::Cancelled(CancelCause::Shutdown)
+        );
+        let response = harness.next_frame();
+        assert_eq!(response["id"], json!("s1"));
+        let _ = harness.finish();
     }
 }

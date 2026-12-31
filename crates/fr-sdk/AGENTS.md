@@ -5,14 +5,16 @@ SDK 服务器入口（M4）：ndjson JSON-RPC 2.0 over stdio，会话生命周�
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）。
-- provide：`sdk-startup`。
-- inject：`agent`, `working-directory`, `attachments`, `llm`, `subagents`, `time-context`, `commands`, `permission-presets`, `session-persistence`, `mcpManager`。
-- listen：`agent/status`, `agent/error`, `session/event`, `subagent/start`, `subagent/end`, `session/disposed`。
+- provide：`sdk-startup`, `sdk-answerer`（approval/user-questions 应答端点面）。
+- inject：`agent`, `working-directory`, `attachments`, `llm`, `subagents`, `time-context`, `commands`, `permission-presets`, `session-persistence`, `mcpManager`, `goals`, `approval`, `user-questions`。
+- listen：`agent/status`, `agent/error`, `session/event`, `subagent/start`, `subagent/end`, `session/disposed`, `goal/activation-changed`。
 
 ## 关键文件
 
-- `src/engine.rs` — 协议引擎：按 `\n` 切帧、UTF-8 跨读边界、每请求处理线程、出站通知面。
-- `src/server.rs` — 八个请求方法（含 `session/query`）、会话表、route 状态、single-flight 关停、startup 等待与 resume permissionMode。
+- `src/engine.rs` — 协议引擎：按 `\n` 切帧、UTF-8 跨读边界、每请求处理线程、出站通知面、入站应答帧路由。
+- `src/outbound.rs` — 服务端→客户端请求的挂起表与 id 关联（`req_<32 hex>`、RPC 错误/传输失败/关停取消结算、迟到应答忽略）。
+- `src/answerer.rs` — approval/user-question 应答桥：`sdk-answerer` 端点注册/授予/注销、归属判定（会话记录 + 存活，或 `subagents#root-of`）、`approval/request` 与 `user-question/ask` 转发、宿主答复校验、`user-question.cancelled` 通知与错误映射。
+- `src/server.rs` — 八个请求方法（含 `session/query`）、会话表、route 状态、single-flight 关停、startup 等待、resume permissionMode、active 出站请求表与关停取消。
 - `src/query.rs` — `session/query` 内容校验、内置命令识别/中文别名、命令附件选择、QueryActivity 与 `session.query.completed`。
 - `src/session.rs` — 每会话记录：事件镜像（状态字/seq 水位）、live 失败闩、并发创建槽。
 - `src/notify.rs` — 通知桥：组合事件经单一 worker 严格有序转成 server→client 帧；`on_event` 只入队；`Barrier` 让命令处理器同步观察执行期事件。
@@ -29,13 +31,14 @@ SDK 服务器入口（M4）：ndjson JSON-RPC 2.0 over stdio，会话生命周�
 - `session/prompt`/`session/query` 的显式 `timeZone` 经 `time-context#canonicalize-zone` 校验并规范化，省略时经 `time-context#process-zone` 采样进程区（不可用则省略）；user source 携带 `clientTimeZone`；命令分支不记录时区。
 - `session/query` 识别四个内置能力（`fr-command-compact`/`-permission`/`-plan`/`-goal`，含中文别名与分隔符规范化），命令执行前登记 QueryActivity，经 notify worker 的 `Barrier` 同步观察执行期事件，输入完成后发送 `session.query.completed`，错误结果立即结算。
 - `session/resume` 拒绝未知参数与非法 `permissionMode`，存在预置时先 `permission-presets#resolve`、恢复后 `#set`；`subagent` 源会话拒绝直接恢复。
-- 组合事件 → notify worker（按内核派发顺序严格串行；`session.event` 帧先写出再推进 seq 水位）→ 客户端通知；agent/status 翻转与 subagent started/finished 按 dsh 映射；`session/disposed` 结束该会话的活动观察者。
-- 关停：single-flight，停止 reader → 停止通知桥 → join 全部插件自有线程。
+- 组合事件 → notify worker（按内核派发顺序严格串行；`session.event` 帧先写出再推进 seq 水位）→ 客户端通知；agent/status 翻转与 subagent started/finished 按 dsh 映射；`session/disposed` 结束该会话的活动观察者并取消该会话挂起的应答者请求。
+- 应答桥：`initialize` 的 `approvalRequests === true` / `capabilities.userQuestions === true` 启用；归属请求经引擎发送服务端→客户端请求并等待对应 id 的结果；审批只接受 `allowed-once`/`rejected`/`cancelled`（其余 fail-closed `unavailable`）；用户问题按 dsh `parseHostAnswer` 校验并规范化 `answers`，`{cancelled:true}` → `ASK_CANCELLED`，非法 → `BAD_ANSWER`，RPC/传输失败 → `PROVIDER_ERROR`，会话处置/关停取消 → `user-question.cancelled` 通知 + `ASK_ABORTED`。
+- 关停：single-flight，设置 shutting_down → 取消全部挂起出站请求（`Cancelled(Shutdown)`）→ 注销两个应答者端点 → 停止通知桥 → 结算会话/子代理 → 停止 reader/连接 → join 全部插件自有线程。
 
 ## 失败路径与不变量
 
-- SDK 协议面没有 cancel；审批/用户问题应答桥（`approval/request`、`user-question/ask`）尚未接入（后续切片）。
-- 坏行不得杀死连接；处理器失败统一 `-32603`。
+- SDK 协议面没有 cancel；审批/用户问题应答桥经同步动态通道端点调用，等待客户端答复期间宿主按实例锁串行化其他外来入口（与 `fr-web-answerer` 同约束；内部挂起表仍支持并发请求关联与关停/处置取消唤醒）。
+- 坏行不得杀死连接；处理器失败统一 `-32603`；用户问题取消/关停不悬挂，迟到应答被忽略。
 - 通知顺序是契约：on_event 外来回调只入队，绝不直接 require/emit。
 - 启动就绪边界：宿主在树 join 收敛后才中继 facts，因此接到 `initialize` 时组合已稳定。
 - 锁中毒必须恢复，避免单会话 panic 拖死整个 server。

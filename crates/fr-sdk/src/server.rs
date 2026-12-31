@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -34,6 +35,7 @@ use crate::config::Config;
 use crate::engine::Connection;
 use crate::link::Link;
 use crate::notify::Job;
+use crate::outbound::{CancelCause, OutboundFailure};
 use crate::query::{self, ActivityRegistry};
 use crate::session::{CreationSlot, SessionRecord, SessionSlot};
 use crate::sync;
@@ -51,6 +53,12 @@ const MAX_SAFE_INTEGER: u64 = fr_wire::ids::SAFE_INTEGER_MAX;
 /// mantissa; the dsh Number.isSafeInteger rule reads a JSON `1.0` as the
 /// same number as `1`).
 const SAFE_INTEGER_CEILING: f64 = 9_007_199_254_740_991.0;
+
+/// Writes one diagnostic to stderr without the print-macro lint family.
+fn warn(message: &str) {
+    let mut err = std::io::stderr().lock();
+    let _ = std::io::Write::write_fmt(&mut err, format_args!("fr: sdk: {message}\n"));
+}
 
 /// The one-flight shutdown cell (the dsh `shutdownTask ??=` twin).
 #[derive(Debug, Default)]
@@ -98,6 +106,27 @@ struct State {
     sessions: HashMap<String, SessionSlot>,
     creations: HashMap<String, Arc<CreationSlot>>,
     seen_children: HashSet<String>,
+    active_requests: HashMap<u64, ActiveRequest>,
+    next_active_request: u64,
+    answerer_tokens: AnswererTokens,
+}
+
+/// One pending server-to-client request (the answerer bridge's
+/// active table entry; cancellation marks it before the waiter's frame
+/// write lands so the tiny register/write window cannot leak a wait).
+#[derive(Debug)]
+struct ActiveRequest {
+    outbound_id: String,
+    session_id: String,
+    cancelled: Option<CancelCause>,
+}
+
+/// The answerer endpoint registration tokens returned by the two
+/// providers (unregistered on shutdown).
+#[derive(Debug, Default)]
+pub(crate) struct AnswererTokens {
+    pub(crate) approval: Option<u64>,
+    pub(crate) questions: Option<u64>,
 }
 
 /// The client capabilities advertised at `initialize`.
@@ -119,6 +148,7 @@ pub struct Server {
     connection: Arc<Connection>,
     config: Config,
     state: Mutex<State>,
+    active_cv: Condvar,
     shutdown_flight: Mutex<Option<Arc<ShutdownFlight>>>,
     jobs: Mutex<Option<Sender<Job>>>,
     activities: Arc<ActivityRegistry>,
@@ -143,6 +173,7 @@ impl Server {
                 model: Some(FALLBACK_MODEL.to_owned()),
                 ..State::default()
             }),
+            active_cv: Condvar::new(),
             shutdown_flight: Mutex::new(None),
             jobs: Mutex::new(None),
             activities: Arc::new(ActivityRegistry::default()),
@@ -175,9 +206,147 @@ impl Server {
         self.activities.observe_agent_error(session_id);
     }
 
-    /// Ends the active query observers of one disposed session.
+    /// Ends the active query observers of one disposed session and
+    /// cancels its pending answerer requests.
     pub fn observe_session_disposed(&self, session_id: &str) {
+        if let Some(record) = self.record(session_id) {
+            record.mark_disposed();
+        }
+        self.cancel_session_requests(session_id);
         self.activities.observe_disposed(session_id);
+    }
+
+    /// Whether the approval bridge may claim asks (initialized, not
+    /// shutting down, and the client enabled `approvalRequests`).
+    pub(crate) fn approval_bridge_enabled(&self) -> bool {
+        let state = sync::lock(&self.state);
+        state.initialized && !state.shutting_down && state.capabilities.approval_requests
+    }
+
+    /// Whether the user-question bridge may claim asks (initialized, not
+    /// shutting down, and the client advertised `capabilities.userQuestions`).
+    pub(crate) fn question_bridge_enabled(&self) -> bool {
+        let state = sync::lock(&self.state);
+        state.initialized && !state.shutting_down && state.capabilities.user_questions
+    }
+
+    /// Whether the server has entered its single-flight shutdown.
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        sync::lock(&self.state).shutting_down
+    }
+
+    /// Registers one pending outbound request under its session for
+    /// session-disposal cancellation.
+    pub(crate) fn begin_active_request(&self, outbound_id: &str, session_id: &str) -> u64 {
+        let mut state = sync::lock(&self.state);
+        let token = state.next_active_request.wrapping_add(1);
+        state.next_active_request = token;
+        let cancelled = state
+            .sessions
+            .get(session_id)
+            .is_some_and(|record| record.is_disposed())
+            .then_some(CancelCause::SessionDisposed);
+        state.active_requests.insert(
+            token,
+            ActiveRequest {
+                outbound_id: outbound_id.to_owned(),
+                session_id: session_id.to_owned(),
+                cancelled,
+            },
+        );
+        token
+    }
+
+    /// Removes one active request entry.
+    pub(crate) fn finish_active_request(&self, token: u64) {
+        let removed = sync::lock(&self.state)
+            .active_requests
+            .remove(&token)
+            .is_some();
+        if removed {
+            self.active_cv.notify_all();
+        }
+    }
+
+    /// Marks every active request cancelled for shutdown and wakes
+    /// every pending waiter; returns once the active table drains (the
+    /// cancellation notices are written before the connection closes).
+    fn cancel_all_active_requests(&self) {
+        {
+            let mut state = sync::lock(&self.state);
+            for request in state.active_requests.values_mut() {
+                request.cancelled.get_or_insert(CancelCause::Shutdown);
+            }
+        }
+        self.connection
+            .cancel_all_requests(&OutboundFailure::Cancelled(CancelCause::Shutdown));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut state = sync::lock(&self.state);
+        while !state.active_requests.is_empty() {
+            let now = Instant::now();
+            if now >= deadline {
+                warn(&format!(
+                    "shutdown continues with {} pending answerer request(s) still settling",
+                    state.active_requests.len()
+                ));
+                return;
+            }
+            let (guard, _) = self
+                .active_cv
+                .wait_timeout(state, deadline.saturating_duration_since(now))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = guard;
+        }
+        drop(state);
+    }
+
+    /// Reads whether an active request was already cancelled (the
+    /// register/write window close: the caller cancels its newly
+    /// pending entry before waiting).
+    pub(crate) fn active_request_cancel(&self, token: u64) -> Option<CancelCause> {
+        sync::lock(&self.state)
+            .active_requests
+            .get(&token)
+            .and_then(|request| request.cancelled)
+    }
+
+    /// Cancels every active outbound request owned by one disposed
+    /// session.
+    pub(crate) fn cancel_session_requests(&self, session_id: &str) {
+        let targets: Vec<String> = {
+            let mut state = sync::lock(&self.state);
+            let mut ids = Vec::new();
+            for request in state.active_requests.values_mut() {
+                if request.session_id == session_id {
+                    request
+                        .cancelled
+                        .get_or_insert(CancelCause::SessionDisposed);
+                    ids.push(request.outbound_id.clone());
+                }
+            }
+            drop(state);
+            ids
+        };
+        for outbound_id in targets {
+            self.connection.cancel_request(
+                &outbound_id,
+                &OutboundFailure::Cancelled(CancelCause::SessionDisposed),
+            );
+        }
+    }
+
+    /// Stores the answerer endpoint registration tokens.
+    pub(crate) fn install_answerer_tokens(&self, approval: u64, questions: u64) {
+        let mut state = sync::lock(&self.state);
+        state.answerer_tokens = AnswererTokens {
+            approval: Some(approval),
+            questions: Some(questions),
+        };
+    }
+
+    /// Takes the answerer endpoint tokens (shutdown cleanup).
+    pub(crate) fn take_answerer_tokens(&self) -> AnswererTokens {
+        std::mem::take(&mut sync::lock(&self.state).answerer_tokens)
     }
 
     /// Applies one process-local `goal/activation-changed` edge: a
@@ -918,6 +1087,12 @@ impl Server {
     /// descendants drain, the handles dispose, failures aggregate.
     fn perform_shutdown(&self) -> Result<(), String> {
         sync::lock(&self.state).shutting_down = true;
+        // Pending server-to-client requests settle before any provider
+        // call below can block on a lock the asker thread holds; the
+        // active table drains so cancellation notices are written before
+        // the connection closes.
+        self.cancel_all_active_requests();
+        self.unregister_answerers();
         self.activities.close_all();
         // The in-flight creations settle (allSettled: failures
         // tolerated, only completion matters).
@@ -1209,5 +1384,7 @@ fn lexical_clean(path: &Path) -> String {
     cleaned.to_string_lossy().into_owned()
 }
 
+#[cfg(test)]
+mod answerer_tests;
 #[cfg(test)]
 mod tests;

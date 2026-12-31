@@ -759,14 +759,18 @@ fn terminal_family_pins_the_output_contracts() {
         status.pointer("/oneOf/1/properties/kind/const"),
         Some(&serde_json::json!("exited"))
     );
-    // The open contract: five snapshot rows plus motd.
+    // The open contract: six snapshot rows (control included) plus motd.
     let open = super::terminal_open_output_schema();
     let rows = open
         .pointer("/properties")
         .and_then(Value::as_object)
         .expect("rows");
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
     assert!(rows.contains_key("motd"));
+    assert_eq!(
+        rows.get("control").and_then(|row| row.pointer("/enum")),
+        Some(&serde_json::json!(["agent", "user"]))
+    );
     assert_eq!(
         open.pointer("/properties/sessionId/type"),
         Some(&serde_json::json!("string"))

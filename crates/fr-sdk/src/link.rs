@@ -21,6 +21,20 @@ pub trait Link: Send + Sync + std::fmt::Debug {
 
     /// Publishes one fire-and-forget event.
     fn emit(&self, event: &str, payload: &Value);
+
+    /// Grants one committed target activation access to a service this
+    /// plugin provides (the D31 registration primitive).
+    ///
+    /// # Errors
+    ///
+    /// Returns the host refusal text.
+    fn grant(&self, target: &str, granted: &str) -> Result<(), String>;
+
+    /// Whether this activation is still alive (the v8 liveness probe;
+    /// scripts and inert fakes default to alive).
+    fn activation_alive(&self) -> bool {
+        true
+    }
 }
 
 pub use fr_host_link::{HostLink, Vtable};
@@ -38,6 +52,16 @@ impl Link for HostLink {
         let bytes = serde_json::to_vec(payload).unwrap_or_default();
         let _ = Self::emit(self, event, &bytes);
     }
+
+    fn grant(&self, target: &str, granted: &str) -> Result<(), String> {
+        Self::grant(self, target, granted)
+    }
+
+    fn activation_alive(&self) -> bool {
+        Self::self_activation(self)
+            .and_then(|id| Self::activation_alive(self, id))
+            .is_none_or(|alive| alive)
+    }
 }
 
 /// A scripted link for unit tests: records every call and answers from a
@@ -47,6 +71,7 @@ pub struct ScriptedLink {
     handler: ScriptedHandler,
     calls: std::sync::Mutex<Vec<(String, u32, Value)>>,
     emitted: std::sync::Mutex<Vec<(String, Value)>>,
+    grants: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 /// The one scripted service handler.
@@ -63,6 +88,7 @@ impl ScriptedLink {
             handler: Box::new(handler),
             calls: std::sync::Mutex::new(Vec::new()),
             emitted: std::sync::Mutex::new(Vec::new()),
+            grants: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -74,6 +100,11 @@ impl ScriptedLink {
     /// The emitted events recorded so far.
     pub fn emitted(&self) -> Vec<(String, Value)> {
         crate::sync::lock(&self.emitted).clone()
+    }
+
+    /// The grants recorded so far (`(target, granted)` pairs).
+    pub fn grants(&self) -> Vec<(String, String)> {
+        crate::sync::lock(&self.grants).clone()
     }
 }
 
@@ -93,6 +124,11 @@ impl Link for ScriptedLink {
 
     fn emit(&self, event: &str, payload: &Value) {
         crate::sync::lock(&self.emitted).push((event.to_owned(), payload.clone()));
+    }
+
+    fn grant(&self, target: &str, granted: &str) -> Result<(), String> {
+        crate::sync::lock(&self.grants).push((target.to_owned(), granted.to_owned()));
+        Ok(())
     }
 }
 

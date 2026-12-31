@@ -94,6 +94,7 @@ pub mod todo_reminder;
 pub mod tool_texts_v4;
 pub mod tools;
 pub mod user_questions;
+mod user_questions_wire;
 #[cfg(test)]
 mod verify;
 pub mod web_config;

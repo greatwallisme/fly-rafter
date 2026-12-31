@@ -1,12 +1,23 @@
-//! The fr-sdk wire vocabulary: the plugin identity, the entry startup
-//! service (the host's facts relay target), the exit event, the five
-//! listened composition events, and the descriptor bytes.
+//! The fr-sdk wire vocabulary.
+//!
+//! It names the plugin identity, the entry startup and answerer services,
+//! the exit event, the seven listened composition events, the outbound
+//! request/notification names, and the descriptor bytes.
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-sdk";
 
 /// The provided startup service (the host's entry-facts relay target).
 pub const PROVIDED_STARTUP: &str = "sdk-startup";
+
+/// The provided answerer service (the approval/user-questions chain
+/// endpoint face).
+pub const PROVIDED_ANSWERER: &str = "sdk-answerer";
+
+/// Answerer method: one approval asker call.
+pub const ANSWERER_METHOD_APPROVAL: u32 = 10;
+/// Answerer method: one user-question asker call.
+pub const ANSWERER_METHOD_QUESTION: u32 = 11;
 
 /// Startup method: shell metadata echo.
 pub const STARTUP_METHOD_DESCRIBE: u32 = 0;
@@ -67,6 +78,18 @@ pub mod notifications {
     pub const SUBAGENT_STARTED: &str = "subagent.started";
     /// One local child run finished.
     pub const SUBAGENT_FINISHED: &str = "subagent.finished";
+    /// One pending host question was cancelled before an answer.
+    pub const USER_QUESTION_CANCELLED: &str = "user-question.cancelled";
+}
+
+/// The server-to-client request method names (the dsh
+/// `HarnessSdkClientRequestMap` / `HarnessSdkHostRequestMap` vocabulary,
+/// verbatim).
+pub mod requests {
+    /// One SDK-owned Session's structured approval ask.
+    pub const APPROVAL_REQUEST: &str = "approval/request";
+    /// One SDK-owned Session's structured user question.
+    pub const USER_QUESTION_ASK: &str = "user-question/ask";
 }
 
 /// The wire-stable server identity name (PRD 18.4: published once,
@@ -81,9 +104,10 @@ pub const USAGE: &str = "Usage: fr sdk [--help]\n\nServe automation clients over
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-sdk\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[\"sdk-startup\"],\"inject\":[\"agent\",\"working-directory\",",
-    "\"attachments\",\"llm\",\"subagents\",\"time-context\",\"commands\",",
-    "\"permission-presets\",\"session-persistence\",\"mcpManager\",\"goals\"],\"listen\":{",
+    "\",\"provide\":[\"sdk-startup\",\"sdk-answerer\"],\"inject\":[\"agent\",",
+    "\"working-directory\",\"attachments\",\"llm\",\"subagents\",\"time-context\",",
+    "\"commands\",\"permission-presets\",\"session-persistence\",\"mcpManager\",",
+    "\"goals\",\"approval\",\"user-questions\"],\"listen\":{",
     "\"session/event\":1,\"agent/error\":2,\"agent/status\":3,\"subagent/start\":4,",
     "\"subagent/end\":5,\"session/disposed\":6,\"goal/activation-changed\":7}}"
 )
@@ -104,7 +128,10 @@ mod tests {
     fn descriptor_pins_the_provider_face_injections_and_listeners() {
         let parsed: Value = serde_json::from_slice(descriptor_bytes()).expect("descriptor");
         assert_eq!(parsed["name"], "fr-sdk");
-        assert_eq!(parsed["provide"], serde_json::json!(["sdk-startup"]));
+        assert_eq!(
+            parsed["provide"],
+            serde_json::json!(["sdk-startup", "sdk-answerer"])
+        );
         assert_eq!(
             parsed["inject"],
             serde_json::json!([
@@ -118,7 +145,9 @@ mod tests {
                 "permission-presets",
                 "session-persistence",
                 "mcpManager",
-                "goals"
+                "goals",
+                "approval",
+                "user-questions"
             ])
         );
         assert_eq!(

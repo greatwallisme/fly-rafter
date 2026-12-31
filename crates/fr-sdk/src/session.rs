@@ -148,6 +148,7 @@ pub struct SessionRecord {
     pub mirror: Mirror,
     failure: Mutex<Option<Failure>>,
     closing: AtomicBool,
+    disposed: AtomicBool,
 }
 
 impl SessionRecord {
@@ -159,6 +160,7 @@ impl SessionRecord {
             mirror: Mirror::default(),
             failure: Mutex::new(None),
             closing: AtomicBool::new(false),
+            disposed: AtomicBool::new(false),
         })
     }
 
@@ -172,6 +174,19 @@ impl SessionRecord {
     #[must_use]
     pub fn is_closing(&self) -> bool {
         self.closing.load(Ordering::Acquire)
+    }
+
+    /// Marks the record's Agent as disposed (a later external Agent may
+    /// reuse the same session id; ownership then no longer trusts this
+    /// record).
+    pub fn mark_disposed(&self) {
+        self.disposed.store(true, Ordering::Release);
+    }
+
+    /// Whether the record's Agent was disposed.
+    #[must_use]
+    pub fn is_disposed(&self) -> bool {
+        self.disposed.load(Ordering::Acquire)
     }
 
     /// Latches one live failure (the `agent/error` mirror arm).

@@ -127,6 +127,8 @@ use activation::{SectionGates, prompt_sections_with};
 use interactions::{serve_user_questions_answer, serve_user_questions_wait_status};
 
 #[cfg(test)]
+mod answerer_tests;
+#[cfg(test)]
 mod extra_tests;
 #[cfg(test)]
 mod plan_tests;

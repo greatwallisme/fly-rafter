@@ -100,7 +100,10 @@ impl InteractionState {
     /// tree, dsh `rootOf(agent) === agent`).
     pub fn production_ask_with<F, R>(answerer: F, root_check: R) -> AskFace
     where
-        F: Fn(&[Question]) -> Result<Value, UserQuestionError> + Send + Sync + 'static,
+        F: Fn(Option<&str>, &[Question]) -> Result<Value, UserQuestionError>
+            + Send
+            + Sync
+            + 'static,
         R: Fn(&str) -> bool + Send + Sync + 'static,
     {
         Box::new(move |request, _seams| {

@@ -66,12 +66,15 @@ pub(super) fn serve_user_questions(
             let request: Value = serde_json::from_slice(payload)
                 .map_err(|error| format!("ask payload must be JSON: {error}"))?;
             let ask = ask_request_of(&request)?;
-            let answerer = |items: &[crate::user_questions::Question]| {
-                answer_via_endpoints(state.link, &state.answerers, items)
+            let answerer = |agent: Option<&str>, items: &[crate::user_questions::Question]| {
+                answer_via_endpoints(state.link, &state.answerers, agent, items)
             };
+            let (caller_live, caller_root) =
+                super::goal_and_plan::ask_caller_seams(state.link, ask.agent.as_deref());
             let seams = crate::user_questions::AskSeams {
                 answerer: Some(&answerer),
-                ..crate::user_questions::AskSeams::default()
+                caller_live,
+                caller_root,
             };
             if method == wire::METHOD_ASK {
                 return Ok(match crate::user_questions::ask(&ask, &seams) {

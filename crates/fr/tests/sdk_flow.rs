@@ -718,6 +718,118 @@ data: {"type":"message_stop"}
     assert_eq!(status.code(), Some(0), "the process exits zero");
 }
 
+/// The bidirectional answerer bridge over the real assembly: the model
+/// calls `ask_user_question`, the SDK server sends `user-question/ask`
+/// to the client, the client answers, and the tool result completes the
+/// turn.
+#[test]
+fn sdk_flow_bridges_user_questions_over_the_wire() {
+    require_artifacts();
+    let ask_call = r#": ping
+
+event: message_start
+data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_ask_1","name":"ask_user_question","input":{"questions":[{"id":"format","question":"Which format?","options":[{"label":"CSV"},{"label":"JSON"}]}]}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":12}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
+    let mock = MockMessages::spawn_scripted(vec![ask_call, FINAL_BODY]);
+    let home = TempHome::new("ask");
+    let mut client = SdkClient::spawn(&home, &mock.base_url());
+
+    client.request(
+        "r1",
+        "initialize",
+        &json!({
+            "cwd": home.path(),
+            "provider": "deepseek-official",
+            "model": "deepseek-flash",
+            "capabilities": { "userQuestions": true }
+        }),
+    );
+    let _ = client.frames.wait_for("the initialize response", |frame| {
+        frame["id"] == json!("r1") && frame.get("result").is_some()
+    });
+    client.request(
+        "r2",
+        "session/prompt",
+        &json!({
+            "sessionId": "sdk-ask",
+            "contentBlocks": [{ "type": "text", "text": "ask me" }]
+        }),
+    );
+    let _ = client
+        .frames
+        .wait_for("the prompt response", |frame| frame["id"] == json!("r2"));
+
+    let log = client
+        .frames
+        .wait_for("the user-question request", |frame| {
+            frame["method"] == json!("user-question/ask")
+        });
+    let request = log
+        .iter()
+        .find_map(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .filter(|frame| frame["method"] == json!("user-question/ask"))
+        })
+        .expect("the outbound user-question request");
+    assert_eq!(request["params"]["sessionId"], json!("sdk-ask"));
+    assert!(
+        request["params"]["requestId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()),
+        "{request}"
+    );
+    assert_eq!(
+        request["params"]["questions"][0]["id"],
+        json!("format"),
+        "{request}"
+    );
+    assert_eq!(
+        request["params"]["questions"][0]["options"][0]["label"],
+        json!("CSV"),
+        "{request}"
+    );
+    client.send(&json!({
+        "jsonrpc": "2.0",
+        "id": request["id"],
+        "result": {
+            "answers": [
+                { "id": "format", "selected": ["CSV"], "custom": "include a header" }
+            ]
+        }
+    }));
+
+    client.request("r3", "session/wait", &json!({ "sessionId": "sdk-ask" }));
+    let log = client
+        .frames
+        .wait_for("the wait response", |frame| frame["id"] == json!("r3"));
+    let wait = SdkClient::response_of(&log, "r3");
+    assert_eq!(wait["result"], json!({}), "{wait}");
+
+    client.request("r4", "shutdown", &json!({}));
+    let log = client
+        .frames
+        .wait_for("the shutdown response", |frame| frame["id"] == json!("r4"));
+    SdkClient::response_of(&log, "r4");
+    let status = client.child.wait().expect("the child exits");
+    assert_eq!(status.code(), Some(0), "the process exits zero");
+    let final_log = client.frames.snapshot();
+    assert_frames_only(&final_log);
+}
+
 /// The entry faces: help prints the usage, stdin EOF exits zero without
 /// stdout noise, and the dump selects the sdk bundle.
 #[test]

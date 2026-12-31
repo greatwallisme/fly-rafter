@@ -17,7 +17,7 @@
 - `src/tools.rs` / `src/persistent.rs` / `src/render.rs` / `src/schema.rs` — bash/pwsh 工具体、持久 shell 对、渲染与 schema。
 - `src/fs_domain.rs` / `src/fsio.rs` / `src/fence.rs` / `src/fs_types.rs` / `src/fs_patch.rs` 由共享 rlib `fr-fs-domain` 提供，本 crate 在根 `pub use fr_fs_domain::{fence, fs_domain, fs_patch, fs_types, fsio};` 保持既有公共路径；`src/fs_tools.rs` / `src/apply_patch_tool.rs` / `src/observation.rs` — fs 工具体、`apply_patch` 补丁执行器与观察门（配置键 `fs-observation-policy` 默认关，dsh 行默认 disabled）；`src/tool_texts_v4.rs` — dsh 0.4 fs 工具 guidance 与 apply_patch 文案；`RemoteFs` trait 支持行键 `fs-backend: ssh` 委托 `fs-ssh`（含 mkdir/patchText/deleteFile/moveFile）。
 - `src/search_core.rs` / `src/search_tools.rs` / `src/search_views.rs` — glob/grep。
-- `src/goal*.rs` / `src/plan_*.rs` / `src/todo.rs` / `src/todo_reminder.rs` / `src/user_questions.rs` — 状态与交互域（含 todo advisory reminder 与 `todo-reminder` source）。
+- `src/goal*.rs` / `src/plan_*.rs` / `src/todo.rs` / `src/todo_reminder.rs` / `src/user_questions.rs` — 状态与交互域（含 todo advisory reminder 与 `todo-reminder` source）；`user-questions` wire 端点链载荷携带调用 `agent` 并支持端点 `{"error":{code,message}}` 已认领错误传播（SDK 应答桥）。
 - `src/skill_runtime.rs` / `src/skill_filesystem.rs` / `src/skill_tools.rs` — skill 能力、文件系统 provider 与加载工具。
 - `src/session_query*.rs` — session-query 引擎与五个模型工具；`src/session_search_tools.rs` — 两个搜索工具体（消费 `session-search` 服务、命中授权与渲染）；`src/session_search_v4.rs` — dsh 0.4.0 `session_search`/`session_event_search` 参数表与描述（`fields` 语义字段）。
 - `src/web_*.rs` — web seam 与各 search/fetch provider。
@@ -47,7 +47,7 @@
 
 - `cargo test -p fr-tools-builtin`（域单测 + schedule + verify）。
 - e2e：`cargo test -p fr --test ptc_run`（真实工具管线）；`tui_entry` 仅入口帮助/config，`headless_run` 不发工具调用。
-- 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（REQ-FR-BUILTIN-TOOLS）。
+- 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（REQ-FR-BUILTIN-TOOLS）；Phase 10 切片合约 `task-req-fr-phase10-sdk-answerer.spec.md`（端点载荷与声明错误传播场景）。
 
 ## 0.4 对齐（Phase 9 切片 2）
 - `BodyError::tool_args`（`ToolArgsError`/`INVALID_ARGS` + `invalid arguments: ` 前缀）；bash/pwsh 未广告升级字段（含单 justification）与 `enable-run-in-background: false` 时的后台请求以 `INVALID_ARGS` 拒绝；shell 参数校验同用 `INVALID_ARGS`；write/edit/apply_patch 无沙箱后端升级字段 `INVALID_ARGS`（no sandboxing filesystem to escalate）；`read_image` 无图像路由 `ImageInputError`/`MODEL_DOES_NOT_SUPPORT_IMAGES`。

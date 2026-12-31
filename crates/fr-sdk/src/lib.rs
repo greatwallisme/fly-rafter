@@ -4,11 +4,12 @@
 //! parallel.
 //!
 //! The crate owns the protocol engine (the dsh transport frame rules:
-//! malformed lines ignored, handler failures `-32603`, no cancel or
-//! approval-answer face), the session lifecycle (initialize route
-//! validation, lazy session creation with concurrent-creation dedup,
-//! overlapping prompts queueing, the descendant-covering wait), the
-//! notification bridge (verbatim session events, status flips,
+//! malformed lines ignored, handler failures `-32603`, bidirectional
+//! server-to-client request correlation), the session lifecycle
+//! (initialize route validation, lazy session creation with
+//! concurrent-creation dedup, overlapping prompts queueing, the
+//! descendant-covering wait), the approval/question answerer bridge,
+//! the notification bridge (verbatim session events, status flips,
 //! subagent started/finished edges with the dsh status mapping), and
 //! the process-level single-flight shutdown.
 //!
@@ -16,12 +17,14 @@
 //! every cross-plugin need rides the service faces (`agent`,
 //! `working-directory`, `attachments`, `llm`, `subagents`).
 
+pub mod answerer;
 pub mod codec;
 pub mod config;
 pub mod content;
 pub mod engine;
 pub mod link;
 pub mod notify;
+pub mod outbound;
 pub mod plugin_shell;
 pub mod query;
 pub mod server;

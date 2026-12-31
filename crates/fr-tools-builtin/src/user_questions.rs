@@ -307,9 +307,7 @@ pub struct AskRequest {
     pub aborted: bool,
 }
 
-/// The composed answerer face (the dsh waterfall; the alias keeps the
-/// seam type named).
-pub type Answerer<'a> = &'a dyn Fn(&[Question]) -> Result<Value, UserQuestionError>;
+pub use crate::user_questions_wire::Answerer;
 
 /// One registered answerer endpoint on the wire (the fr-approval
 /// precedent carried over the dynamic channel).
@@ -489,7 +487,7 @@ pub fn ask(request: &AskRequest, seams: &AskSeams) -> Result<Value, UserQuestion
     }
     seams.answerer.map_or_else(
         || Err(UserQuestionError::no_provider()),
-        |answerer| answerer(&request.questions),
+        |answerer| answerer(request.agent.as_deref(), &request.questions),
     )
 }
 
@@ -1293,8 +1291,10 @@ mod tests {
 
     /// The seam answerer returning a fixed batch (the Q101 family seam
     /// input; the success arm is structurally unreachable in M1).
-    fn fixed_answerer(expected: Value) -> impl Fn(&[Question]) -> Result<Value, UserQuestionError> {
-        move |_| Ok(expected.clone())
+    fn fixed_answerer(
+        expected: Value,
+    ) -> impl Fn(Option<&str>, &[Question]) -> Result<Value, UserQuestionError> {
+        move |_, _| Ok(expected.clone())
     }
 
     #[test]

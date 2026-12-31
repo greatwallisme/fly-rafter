@@ -14,14 +14,16 @@ use std::sync::{Arc, Mutex};
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
 
+use crate::answerer;
 use crate::config::{self, Config};
 use crate::engine::{Connection, Engine, StdioInbound, StdioWriter};
 use crate::link::{HostLink, Link, Vtable};
 use crate::notify;
 use crate::server::Server;
 use crate::wire::{
-    EVENT_EXIT, PLUGIN_NAME, PROVIDED_STARTUP, STARTUP_METHOD_ADOPT_FACTS, STARTUP_METHOD_DESCRIBE,
-    STARTUP_METHOD_FACTS, USAGE, descriptor_bytes,
+    ANSWERER_METHOD_APPROVAL, ANSWERER_METHOD_QUESTION, EVENT_EXIT, PLUGIN_NAME, PROVIDED_STARTUP,
+    STARTUP_METHOD_ADOPT_FACTS, STARTUP_METHOD_DESCRIBE, STARTUP_METHOD_FACTS, USAGE,
+    descriptor_bytes,
 };
 
 /// The ABI version the artifact was built against.
@@ -100,6 +102,22 @@ impl ShellState {
                     .and_then(|slot| slot.clone())
                     .unwrap_or_else(|| json!({}));
                 Ok(facts.to_string().into_bytes())
+            }
+            ANSWERER_METHOD_APPROVAL | ANSWERER_METHOD_QUESTION => {
+                let server = self.server.lock().ok().and_then(|slot| slot.clone());
+                let Some(server) = server else {
+                    let reply = if method == ANSWERER_METHOD_APPROVAL {
+                        json!({ "answer": "delegate" })
+                    } else {
+                        json!({ "delegate": true })
+                    };
+                    return Ok(reply.to_string().into_bytes());
+                };
+                if method == ANSWERER_METHOD_APPROVAL {
+                    server.answer_approval(payload)
+                } else {
+                    server.answer_question(payload)
+                }
             }
             other => Err(format!("fr-sdk provides no startup method {other}")),
         }
@@ -190,6 +208,11 @@ fn run_main(
         Arc::clone(&connection),
         &config,
     ));
+    if let Err(error) = answerer::register_answerers(&link, &server) {
+        warn(&format!(
+            "answerer endpoint registration failed; approval/user-question bridging is unavailable: {error}"
+        ));
+    }
     // The notify worker starts before the engine: early events mirror
     // into the bridge the moment the reader runs.
     let worker = notify::spawn(Arc::clone(&server));
@@ -394,15 +417,15 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::ffi::c_void) {
     // exactly once here.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
     state.stop.store(true, Ordering::Release);
-    if let Ok(connection) = state.connection.lock()
-        && let Some(connection) = connection.as_ref()
-    {
-        connection.close();
-    }
     if let Ok(server) = state.server.lock()
         && let Some(server) = server.as_ref()
     {
         let _ = server.shutdown();
+    }
+    if let Ok(connection) = state.connection.lock()
+        && let Some(connection) = connection.as_ref()
+    {
+        connection.close();
     }
     // The server's shutdown closed the job channel; the notify worker
     // drains its queue and exits.

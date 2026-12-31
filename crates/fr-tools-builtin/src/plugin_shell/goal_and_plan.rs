@@ -120,6 +120,32 @@ impl crate::goal_service::GoalSeams for WireGoalSeams {
     }
 }
 
+/// Resolves the wire ask caller facts (`caller_live` from the agent
+/// liveness face, `caller_root` from the stored session origin).
+/// A missing agent needs no fence (dsh skips `assertLiveRoot`); a
+/// failed liveness probe fails closed and a failed origin read treats
+/// the caller as delegated.
+pub(super) fn ask_caller_seams(link: HostLink, agent: Option<&str>) -> (bool, bool) {
+    let Some(agent) = agent else {
+        return (true, true);
+    };
+    let live = serde_json::to_vec(&json!({ "sessionId": agent }))
+        .ok()
+        .and_then(|payload| {
+            link.require(
+                fr_wire::services::agent::SERVICE_NAME,
+                fr_wire::services::agent::METHOD_LIVE,
+                &payload,
+            )
+            .ok()
+        })
+        .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok())
+        .and_then(|reply| reply.get("live").and_then(Value::as_bool))
+        .unwrap_or(false);
+    let root = live && !session_is_subagent(link, agent);
+    (live, root)
+}
+
 /// Whether one session's header carries the subagent origin (dsh
 /// `session.header.origin === 'subagent'`). An unreadable header is
 /// treated as a subagent (fail-closed: the caller is not a root).
@@ -143,16 +169,21 @@ pub(super) fn session_is_subagent(link: HostLink, session: &str) -> bool {
 /// Dispatches one question batch through the registered answerer
 /// endpoint chain (the dsh waterfall twin over the dynamic channel).
 ///
-/// The first endpoint returning an `answers` array claims the request;
-/// `{"delegate": true}` and any transport/decode failure delegate to
-/// the next endpoint; `{"cancelled": true}` settles as `ASK_CANCELLED`;
-/// an exhausted chain resolves `NO_PROVIDER`.
+/// The endpoint payload carries the original questions and the optional
+/// asking agent (`{"questions": [...], "agent": "..."}`, the dsh
+/// `request.agent` routing fact). The first endpoint returning an
+/// `answers` array claims the request; a claimed error document
+/// (`{"error": {code, message}}`) propagates that error without trying
+/// later endpoints; `{"delegate": true}` and any transport/decode
+/// failure delegate to the next endpoint; `{"cancelled": true}` settles
+/// as `ASK_CANCELLED`; an exhausted chain resolves `NO_PROVIDER`.
 pub(super) fn answer_via_endpoints(
     link: HostLink,
     answerers: &crate::user_questions::Answerers,
+    agent: Option<&str>,
     questions: &[crate::user_questions::Question],
 ) -> Result<Value, crate::user_questions::UserQuestionError> {
-    let payload = serde_json::to_vec(&json!({ "questions": questions }))
+    let payload = serde_json::to_vec(&json!({ "questions": questions, "agent": agent }))
         .map_err(|_error| crate::user_questions::UserQuestionError::no_provider())?;
     for endpoint in answerers.endpoints() {
         let Ok(reply) = link.require(&endpoint.service, endpoint.method, &payload) else {
@@ -161,6 +192,17 @@ pub(super) fn answer_via_endpoints(
         let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
             continue;
         };
+        if let Some(error) = value.get("error").and_then(Value::as_object)
+            && let (Some(code), Some(message)) = (
+                error.get("code").and_then(Value::as_str),
+                error.get("message").and_then(Value::as_str),
+            )
+        {
+            return Err(crate::user_questions::UserQuestionError::from_wire(
+                code,
+                message.to_owned(),
+            ));
+        }
         if value.get("cancelled").and_then(Value::as_bool) == Some(true) {
             return Err(crate::user_questions::UserQuestionError::cancelled());
         }
