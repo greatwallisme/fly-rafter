@@ -74,6 +74,8 @@ pub struct RenderedSessionSnapshot {
     pub pid: Option<u32>,
     /// The top-level status.
     pub status: RenderedSessionStatus,
+    /// Who can write to the session now, when the backend reports it.
+    pub control: Option<String>,
 }
 
 /// Builds one snapshot from the wire shape.
@@ -93,6 +95,10 @@ pub fn snapshot_from_wire(value: &Value) -> Option<RenderedSessionSnapshot> {
             .ok()
             .flatten(),
         status: RenderedSessionStatus::from_wire(value.get("status")?)?,
+        control: value
+            .get("control")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }
 
@@ -262,8 +268,13 @@ pub fn render_list(sessions: &[RenderedSessionSnapshot], max_bytes: usize) -> St
                 .pid
                 .map(|pid| format!(" pid={pid}"))
                 .unwrap_or_default();
+            let control = session
+                .control
+                .as_ref()
+                .map(|control| format!(" control={control}"))
+                .unwrap_or_default();
             format!(
-                "{}{name} [{}] {}{pid}",
+                "{}{name} [{}] {}{pid}{control}",
                 session.session_id,
                 session.backend_type,
                 session.status.word()
@@ -302,6 +313,7 @@ mod tests {
             backend_type: "shell".to_owned(),
             pid,
             status,
+            control: None,
         }
     }
 
@@ -371,6 +383,20 @@ mod tests {
         assert_eq!(line, "pty-1 (main) [shell] running pid=7");
         let exited_line = render_list(&[snapshot(None, None, exited(None))], 4096);
         assert_eq!(exited_line, "pty-1 [shell] exited code=null signal=null");
+        let mut agent = snapshot(Some("main"), Some(7), running());
+        agent.control = Some("agent".to_owned());
+        assert_eq!(
+            render_list(&[agent], 4096),
+            "pty-1 (main) [shell] running pid=7 control=agent"
+        );
+        let wire = serde_json::json!({
+            "sessionId": "pty-2",
+            "type": "shell",
+            "status": { "kind": "running" },
+            "control": "user",
+        });
+        let parsed = super::snapshot_from_wire(&wire).expect("wire snapshot");
+        assert_eq!(parsed.control.as_deref(), Some("user"));
     }
 
     #[test]
@@ -382,6 +408,7 @@ mod tests {
                 backend_type: "shell".to_owned(),
                 pid: None,
                 status: running(),
+                control: None,
             })
             .collect();
         let rendered = render_list(&sessions, 64);

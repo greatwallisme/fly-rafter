@@ -101,6 +101,13 @@ impl ShellService {
                     .collect();
                 Ok(json!({ "sessions": sessions }))
             }
+            fr_wire::services::terminals::METHOD_REGISTER_PANEL_BACKEND => {
+                self.register_panel_backend(request)
+            }
+            fr_wire::services::terminals::METHOD_UNREGISTER_PANEL_BACKEND => {
+                let token = require_str(request, "token", "terminals unregister panel backend")?;
+                Ok(json!({ "removed": self.unregister_panel_backend(&token) }))
+            }
             other => Err(format!("unknown terminals method {other}")),
         }
     }
@@ -295,8 +302,12 @@ impl ShellService {
                     .get("count")
                     .and_then(Value::as_u64)
                     .and_then(|value| usize::try_from(value).ok());
+                let max_bytes = request
+                    .get("maxBytes")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| usize::try_from(value).ok());
                 self.browser()
-                    .read_screen(&session_id, &id, offset, count)
+                    .read_screen(&session_id, &id, offset, count, max_bytes)
                     .map_or_else(
                         |failure| Ok(refused(failure)),
                         |page| {
@@ -329,6 +340,20 @@ impl ShellService {
                 let id = require_str(request, "id", "terminals close")?;
                 let closed = self.browser().close(&session_id, &id);
                 Ok(json!({ "closed": closed }))
+            }
+            wire::METHOD_HAND_BACK => {
+                let session_id = require_str(request, "sessionId", "terminals handBack")?;
+                let id = require_str(request, "id", "terminals handBack")?;
+                let confirmed = request
+                    .get("confirmed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.browser()
+                    .hand_back(&session_id, &id, confirmed)
+                    .map_or_else(
+                        |failure| Ok(refused(failure)),
+                        |outcome| Ok(json!({ "outcome": outcome })),
+                    )
             }
             other => Err(format!("unknown terminals browser method {other}")),
         }

@@ -991,7 +991,7 @@ pub(super) fn terminal_panel_row() -> Schema {
             "shell",
             "Terminal registry type served by sidebar terminals.",
         ),
-        integer_property("cols", 1, Some(65_535), 160, "Initial column count."),
+        integer_property("cols", 2, Some(65_535), 160, "Initial column count."),
         integer_property("rows", 1, Some(65_535), 40, "Initial row count."),
         optional_string_array_property(
             "preferred-shells",
@@ -1011,7 +1011,7 @@ pub(super) fn terminal_panel_row() -> Schema {
         },
         integer_property(
             "startup-silence-ms",
-            0,
+            1,
             Some(2_147_483_647),
             300,
             "Silence that ends terminal startup.",
@@ -1025,21 +1025,21 @@ pub(super) fn terminal_panel_row() -> Schema {
         ),
         integer_property(
             "prompt-silence-ms",
-            0,
+            1,
             Some(2_147_483_647),
             300,
             "Silence before a send checks the foreground.",
         ),
         integer_property(
             "probe-interval-ms",
-            0,
+            1,
             Some(2_147_483_647),
             1_000,
             "Minimum interval between foreground inspections.",
         ),
         integer_property(
             "idle-silence-ms",
-            0,
+            1,
             Some(2_147_483_647),
             3_000,
             "Silence that ends a send as inferred_idle.",
@@ -1053,7 +1053,7 @@ pub(super) fn terminal_panel_row() -> Schema {
         ),
         integer_property(
             "max-read-bytes",
-            1,
+            64,
             None,
             262_144,
             "UTF-8 bound on screen reads, send output and startup output.",

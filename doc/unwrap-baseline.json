@@ -142,7 +142,8 @@
     "crates/fr-tools-builtin/src/fs_sandbox.rs": 1,
     "crates/fr-tools-builtin/src/goal_service.rs": 1,
     "crates/fr-tools-builtin/src/plugin_manager_tools.rs": 2,
-    "crates/fr-tools-builtin/src/schema.rs": 21,
+    "crates/fr-tools-builtin/src/schema.rs": 14,
+    "crates/fr-tools-builtin/src/schema/terminal.rs": 7,
     "crates/fr-tools-builtin/src/search_tools.rs": 2,
     "crates/fr-tools-builtin/src/search_views.rs": 2,
     "crates/fr-tools-builtin/src/service.rs": 1,
@@ -199,6 +200,13 @@
         "crates/fr-workflow-studio/src/model.rs: 1 > baseline 0"
       ],
       "reason": "pure move of workflow observation/records fold sites from fr-tui model/workflow.rs and fr-workflow-ptc engine.rs into fr-workflow-studio/model.rs and fr-workflow-ptc engine/records.rs; total production sites unchanged",
+      "scope": "unwrap-audit"
+    },
+    {
+      "items": [
+        "crates/fr-tools-builtin/src/schema/terminal.rs: 7 > baseline 0"
+      ],
+      "reason": "schema terminal family moved to schema/terminal.rs: the 7 frozen-catalog parse expects were relocated unchanged from schema.rs",
       "scope": "unwrap-audit"
     }
   ]

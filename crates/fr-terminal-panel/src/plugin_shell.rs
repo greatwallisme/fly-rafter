@@ -1,6 +1,8 @@
 // Rust guideline compliant 2026-12-30
-//! The C-ABI dylib shell for the `terminal-panel` tools plugin (dsh
-//! `@deepseek-ai/dsh-terminal-panel` tools half).
+//! The C-ABI dylib shell for the `terminal-panel` plugin (dsh
+//! `@deepseek-ai/dsh-terminal-panel`): the sidebar backend registration,
+//! the `tool:pty-panel` prompt section and the read-only user-terminal
+//! tools.
 //!
 //! `setup` registers the read-only `user_terminal_list` and
 //! `user_terminal_read` tools; the bodies read the user's sidebar terminals
@@ -12,7 +14,9 @@ use std::sync::Mutex;
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use fr_host_link::HostLink;
 use fr_wire::services::session_persistence;
-use fr_wire::services::terminals_browser as terminals;
+use fr_wire::services::system_prompt;
+use fr_wire::services::terminals;
+use fr_wire::services::terminals_browser;
 use fr_wire::services::tools;
 use serde_json::{Value, json};
 
@@ -42,10 +46,21 @@ pub const METHOD_RENDER_READ: u32 = 4;
 pub const METHOD_PRESENT_READ: u32 = 5;
 
 /// The services this artifact injects (descriptor static edges).
-pub const INJECTED_SERVICES: &[&str] = &["tools", "terminals", "session-persistence"];
+pub const INJECTED_SERVICES: &[&str] =
+    &["tools", "terminals", "session-persistence", "system-prompt"];
 
 /// The default complete read-result byte bound (dsh `maxReadBytes`).
 pub const DEFAULT_MAX_READ_BYTES: u64 = 262_144;
+
+/// The prompt section name (dsh `terminal-panel/src/index.ts`).
+pub const SECTION_NAME: &str = "tool:pty-panel";
+
+/// The shared `TOOL_PTY_PANEL` order (dsh `system-prompt` orders table:
+/// 1710; the fixed extraction anchor does not carry the 0.4 entry yet).
+pub const SECTION_ORDER: f64 = 1710.0;
+
+/// The sidebar terminal guidance (dsh `GUIDANCE` source-verbatim).
+pub const GUIDANCE: &str = "Terminals you open with terminal_open appear in the user's side panel. The user can watch them and type into them; once the user types into one, you can only read it until the user hands it back; terminal_list shows control=user for such a terminal and control=agent once it is yours again. After a hand-back, read the terminal before you send, because the user may have left a program running or text on the input line. terminal_close on a terminal the user controls only removes it from your terminal list: its shell and processes keep running for the user, and it can no longer be handed back. Use visible terminals for long-running processes the user should see, such as dev servers and watchers; keep using bash for short commands whose output you need now. Commands in these terminals run in the session sandbox and cannot request more access; when one is denied permission, run it with bash instead. Never type passwords or one-time codes; ask the user to enter them in the terminal.";
 
 /// The static descriptor the loader consumes.
 fn descriptor_json() -> String {
@@ -59,42 +74,230 @@ fn descriptor_json() -> String {
     .to_string()
 }
 
-/// The resolved row configuration.
-#[derive(Debug, Clone, Copy)]
+/// The resolved row configuration (dsh `terminal-panel` Config, kebab-case).
+#[derive(Debug, Clone)]
 pub struct RowConfig {
-    /// Whether the two user-terminal tools are registered (dsh
-    /// `readUserTerminals`).
+    /// Whether the two user-terminal tools are registered.
     pub read_user_terminals: bool,
     /// The complete read-result byte bound (dsh `maxReadBytes`).
     pub max_read_bytes: usize,
+    /// Terminal registry type served by sidebar terminals.
+    pub backend_type: String,
+    /// Initial terminal width.
+    pub cols: u16,
+    /// Initial terminal height.
+    pub rows: u16,
+    /// Executable names tried before the default shell.
+    pub preferred_shells: Vec<String>,
+    /// Variables added to Agent terminal environments.
+    pub environment: std::collections::BTreeMap<String, String>,
+    /// Output silence that ends shell startup.
+    pub startup_silence_ms: u64,
+    /// Bound on shell startup.
+    pub startup_timeout_ms: u64,
+    /// Silence before a send checks the foreground.
+    pub prompt_silence_ms: u64,
+    /// Minimum interval between foreground inspections.
+    pub probe_interval_ms: u64,
+    /// Silence that ends a send as `inferred_idle`.
+    pub idle_silence_ms: u64,
+    /// Bound on one send.
+    pub timeout_ms: u64,
 }
 
-/// Resolves one row config with the dsh defaults.
+impl Default for RowConfig {
+    fn default() -> Self {
+        let mut environment = std::collections::BTreeMap::new();
+        environment.insert("GIT_PAGER".to_owned(), "cat".to_owned());
+        environment.insert("PAGER".to_owned(), "cat".to_owned());
+        Self {
+            read_user_terminals: true,
+            max_read_bytes: usize::try_from(DEFAULT_MAX_READ_BYTES).unwrap_or(262_144),
+            backend_type: "shell".to_owned(),
+            cols: 160,
+            rows: 40,
+            preferred_shells: Vec::new(),
+            environment,
+            startup_silence_ms: 300,
+            startup_timeout_ms: 15_000,
+            prompt_silence_ms: 300,
+            probe_interval_ms: 1000,
+            idle_silence_ms: 3000,
+            timeout_ms: 30_000,
+        }
+    }
+}
+
+impl RowConfig {
+    /// The canonical kebab-case config document sent to the backend
+    /// registration face.
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        let environment: serde_json::Map<String, Value> = self
+            .environment
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect();
+        json!({
+            "backend-type": self.backend_type,
+            "cols": self.cols,
+            "rows": self.rows,
+            "preferred-shells": self.preferred_shells,
+            "environment": environment,
+            "startup-silence-ms": self.startup_silence_ms,
+            "startup-timeout-ms": self.startup_timeout_ms,
+            "prompt-silence-ms": self.prompt_silence_ms,
+            "probe-interval-ms": self.probe_interval_ms,
+            "idle-silence-ms": self.idle_silence_ms,
+            "timeout-ms": self.timeout_ms,
+            "max-read-bytes": self.max_read_bytes,
+            "read-user-terminals": self.read_user_terminals,
+        })
+    }
+}
+
+/// One optional integer row field within `min..=max`.
+fn row_integer(value: &Value, key: &str, min: u64, max: u64) -> Result<Option<u64>, String> {
+    match value.get(key).filter(|item| !item.is_null()) {
+        None => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .filter(|parsed| *parsed >= min && *parsed <= max)
+            .map(Some)
+            .ok_or_else(|| {
+                format!("terminal-panel: {key} must be an integer between {min} and {max}")
+            }),
+        Some(_) => Err(format!(
+            "terminal-panel: {key} must be an integer between {min} and {max}"
+        )),
+    }
+}
+
+/// Resolves one row config with the dsh defaults and validation.
 ///
 /// # Errors
 ///
-/// The field refusal text.
+/// The schema or cross-field refusal text.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the dsh terminal-panel config table reads one key per field; splitting it would scatter the kebab-case order"
+)]
 pub fn resolve_config(config: &Value) -> Result<RowConfig, String> {
-    let read_user_terminals = match config.get("read-user-terminals") {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(flag)) => *flag,
-        Some(_) => {
-            return Err("terminal-panel: read-user-terminals must be a boolean".to_owned());
+    let root = match config {
+        Value::Null => Value::Null,
+        Value::Object(_) => config.clone(),
+        _ => return Err("terminal-panel: config must be an object or null".to_owned()),
+    };
+    let mut resolved = RowConfig::default();
+    let source = &root;
+    if let Some(word) = source.get("backend-type").filter(|item| !item.is_null()) {
+        let Some(word) = word.as_str().filter(|word| !word.is_empty()) else {
+            return Err("terminal-panel: backend-type must be non-empty".to_owned());
+        };
+        word.clone_into(&mut resolved.backend_type);
+    }
+    if let Some(cols) = row_integer(source, "cols", 2, u64::from(u16::MAX))? {
+        resolved.cols = u16::try_from(cols)
+            .map_err(|_error| "terminal-panel: cols exceeds the terminal width".to_owned())?;
+    }
+    if let Some(rows) = row_integer(source, "rows", 1, u64::from(u16::MAX))? {
+        resolved.rows = u16::try_from(rows)
+            .map_err(|_error| "terminal-panel: rows exceeds the terminal height".to_owned())?;
+    }
+    if let Some(items) = source
+        .get("preferred-shells")
+        .filter(|item| !item.is_null())
+    {
+        let Some(array) = items.as_array() else {
+            return Err("terminal-panel: preferred-shells must be an array".to_owned());
+        };
+        let mut shells = Vec::with_capacity(array.len());
+        for item in array {
+            let Some(word) = item.as_str().filter(|word| !word.is_empty()) else {
+                return Err(
+                    "terminal-panel: preferred-shells must contain non-empty strings".to_owned(),
+                );
+            };
+            shells.push(word.to_owned());
         }
-    };
-    let max_read_bytes = match config.get("max-read-bytes") {
-        None | Some(Value::Null) => DEFAULT_MAX_READ_BYTES,
-        Some(value) => value.as_u64().filter(|value| *value > 0).ok_or_else(|| {
-            "terminal-panel: max-read-bytes must be a positive integer".to_owned()
-        })?,
-    };
-    let max_read_bytes = usize::try_from(max_read_bytes).map_err(|_overflow| {
-        "terminal-panel: max-read-bytes exceeds the platform size".to_owned()
-    })?;
-    Ok(RowConfig {
-        read_user_terminals,
-        max_read_bytes,
-    })
+        resolved.preferred_shells = shells;
+    }
+    if let Some(items) = source.get("environment").filter(|item| !item.is_null()) {
+        let Some(map) = items.as_object() else {
+            return Err("terminal-panel: environment must be an object".to_owned());
+        };
+        let mut environment = std::collections::BTreeMap::new();
+        for (key, item) in map {
+            let Some(text) = item.as_str() else {
+                return Err(format!(
+                    "terminal-panel: environment.{key} must be a string"
+                ));
+            };
+            environment.insert(key.clone(), text.to_owned());
+        }
+        resolved.environment = environment;
+    }
+    for (key, target, min, max) in [
+        (
+            "startup-silence-ms",
+            &mut resolved.startup_silence_ms,
+            1,
+            2_147_483_647,
+        ),
+        (
+            "startup-timeout-ms",
+            &mut resolved.startup_timeout_ms,
+            1,
+            2_147_483_647,
+        ),
+        (
+            "prompt-silence-ms",
+            &mut resolved.prompt_silence_ms,
+            1,
+            2_147_483_647,
+        ),
+        (
+            "probe-interval-ms",
+            &mut resolved.probe_interval_ms,
+            1,
+            2_147_483_647,
+        ),
+        (
+            "idle-silence-ms",
+            &mut resolved.idle_silence_ms,
+            1,
+            2_147_483_647,
+        ),
+        ("timeout-ms", &mut resolved.timeout_ms, 1, 2_147_483_647),
+    ] {
+        if let Some(parsed) = row_integer(source, key, min, max)? {
+            *target = parsed;
+        }
+    }
+    if let Some(parsed) = row_integer(source, "max-read-bytes", 64, 9_007_199_254_740_991)? {
+        resolved.max_read_bytes = usize::try_from(parsed).map_err(|_error| {
+            "terminal-panel: max-read-bytes exceeds the platform size".to_owned()
+        })?;
+    }
+    if let Some(flag) = source
+        .get("read-user-terminals")
+        .filter(|item| !item.is_null())
+    {
+        let Some(flag) = flag.as_bool() else {
+            return Err("terminal-panel: read-user-terminals must be a boolean".to_owned());
+        };
+        resolved.read_user_terminals = flag;
+    }
+    if resolved.prompt_silence_ms > resolved.idle_silence_ms {
+        return Err("terminal-panel: promptSilenceMs must not exceed idleSilenceMs".to_owned());
+    }
+    if resolved.idle_silence_ms > resolved.timeout_ms {
+        return Err("terminal-panel: idleSilenceMs must not exceed timeoutMs".to_owned());
+    }
+    if resolved.startup_silence_ms > resolved.startup_timeout_ms {
+        return Err("terminal-panel: startupSilenceMs must not exceed startupTimeoutMs".to_owned());
+    }
+    Ok(resolved)
 }
 
 /// Calls one service and decodes the JSON reply.
@@ -155,8 +358,8 @@ fn require_agent(link: &HostLink, call_frame: &Value) -> Result<String, String> 
 fn user_terminals(link: &HostLink, session_id: &str) -> Result<Vec<Value>, String> {
     let reply = require_service(
         link,
-        terminals::SERVICE_NAME,
-        terminals::METHOD_LIST,
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_LIST,
         &json!({ "sessionId": session_id }),
     )?;
     if let Some(message) = value_refusal(&reply) {
@@ -169,6 +372,9 @@ fn user_terminals(link: &HostLink, session_id: &str) -> Result<Vec<Value>, Strin
         .unwrap_or_default();
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
+        if row.get("control").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
         let id = row
             .get("id")
             .and_then(Value::as_str)
@@ -178,8 +384,8 @@ fn user_terminals(link: &HostLink, session_id: &str) -> Result<Vec<Value>, Strin
         let running = if state == "running" {
             match require_service(
                 link,
-                terminals::SERVICE_NAME,
-                terminals::METHOD_ACTIVITY,
+                terminals_browser::SERVICE_NAME,
+                terminals_browser::METHOD_ACTIVITY,
                 &json!({ "sessionId": session_id, "id": id }),
             ) {
                 Ok(activity) => match activity.get("activity").and_then(Value::as_str) {
@@ -209,7 +415,12 @@ fn execute_list(link: &HostLink, call_frame: &Value) -> Result<Value, String> {
 }
 
 /// Executes `user_terminal_read`.
-fn execute_read(link: &HostLink, arguments: &Value, call_frame: &Value) -> Result<Value, String> {
+fn execute_read(
+    link: &HostLink,
+    arguments: &Value,
+    call_frame: &Value,
+    config: &RowConfig,
+) -> Result<Value, String> {
     let agent = require_agent(link, call_frame)?;
     let id = arguments
         .get("id")
@@ -235,13 +446,14 @@ fn execute_read(link: &HostLink, arguments: &Value, call_frame: &Value) -> Resul
     }
     let reply = require_service(
         link,
-        terminals::SERVICE_NAME,
-        terminals::METHOD_SCREEN_READ,
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_SCREEN_READ,
         &json!({
             "sessionId": agent,
             "id": id,
             "offset": 0,
             "count": lines,
+            "maxBytes": config.max_read_bytes,
         }),
     )?;
     if let Some(message) = value_refusal(&reply) {
@@ -258,7 +470,7 @@ fn text_block(text: &str) -> Value {
 /// Serves one endpoint method of this plugin's face.
 fn dispatch(
     link: &HostLink,
-    config: RowConfig,
+    config: &RowConfig,
     method: u32,
     payload: &[u8],
 ) -> Result<Vec<u8>, String> {
@@ -275,7 +487,7 @@ fn dispatch(
             let result = if method == METHOD_EXECUTE_LIST {
                 execute_list(link, &call_frame)
             } else {
-                execute_read(link, &arguments, &call_frame)
+                execute_read(link, &arguments, &call_frame, config)
             };
             let document = match result {
                 Ok(value) => json!({ "value": value }),
@@ -353,42 +565,119 @@ struct ShellState {
     link: HostLink,
     config: RowConfig,
     tool_ids: Mutex<Vec<String>>,
+    backend_token: String,
 }
 
 impl ShellState {
+    fn unregister_tools(link: &HostLink, ids: &[String]) {
+        for id in ids {
+            let payload = json!({ "id": id }).to_string();
+            let _ = link.require(
+                tools::SERVICE_NAME,
+                tools::METHOD_UNREGISTER,
+                payload.as_bytes(),
+            );
+        }
+    }
+
+    fn unregister_section(link: &HostLink) {
+        let payload = json!({ "kind": "section", "name": SECTION_NAME }).to_string();
+        let _ = link.require_status(
+            system_prompt::SERVICE_NAME,
+            system_prompt::METHOD_UNREGISTER,
+            payload.as_bytes(),
+        );
+    }
+
+    fn unregister_backend(link: &HostLink, token: &str) {
+        let payload = json!({ "token": token }).to_string();
+        let _ = link.require(
+            terminals::SERVICE_NAME,
+            terminals::METHOD_UNREGISTER_PANEL_BACKEND,
+            payload.as_bytes(),
+        );
+    }
+
     fn setup(link: HostLink, config: RowConfig) -> Result<Self, String> {
         let mut tool_ids = Vec::new();
         if config.read_user_terminals {
             for registration in tool_registrations() {
-                let bytes = serde_json::to_vec(&registration)
-                    .map_err(|error| format!("registration encode failed: {error}"))?;
-                let reply = link
-                    .require(tools::SERVICE_NAME, tools::METHOD_REGISTER, &bytes)
-                    .map_err(|error| format!("tool registration failed: {error}"))?;
-                let id = serde_json::from_slice::<Value>(&reply)
+                let bytes = match serde_json::to_vec(&registration) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        Self::unregister_tools(&link, &tool_ids);
+                        return Err(format!("registration encode failed: {error}"));
+                    }
+                };
+                let reply = match link.require(tools::SERVICE_NAME, tools::METHOD_REGISTER, &bytes)
+                {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        Self::unregister_tools(&link, &tool_ids);
+                        return Err(format!("tool registration failed: {error}"));
+                    }
+                };
+                let Some(id) = serde_json::from_slice::<Value>(&reply)
                     .ok()
                     .and_then(|doc| doc.get("id").and_then(Value::as_str).map(str::to_owned))
-                    .ok_or_else(|| "tool registration reply carries no id".to_owned())?;
+                else {
+                    Self::unregister_tools(&link, &tool_ids);
+                    return Err("tool registration reply carries no id".to_owned());
+                };
                 tool_ids.push(id);
             }
             if !tool_ids.is_empty()
                 && let Err(error) = link.grant(tools::SERVICE_NAME, SERVICE_NAME)
             {
-                for id in &tool_ids {
-                    let payload = json!({ "id": id }).to_string();
-                    let _ = link.require(
-                        tools::SERVICE_NAME,
-                        tools::METHOD_UNREGISTER,
-                        payload.as_bytes(),
-                    );
-                }
+                Self::unregister_tools(&link, &tool_ids);
                 return Err(format!("grant {SERVICE_NAME} to tools failed: {error}"));
             }
         }
+        let section = json!({
+            "name": SECTION_NAME,
+            "order": SECTION_ORDER,
+            "text": GUIDANCE,
+        });
+        let section_bytes = serde_json::to_vec(&section)
+            .map_err(|error| format!("section encode failed: {error}"))?;
+        if let Err(error) = link.require_status(
+            system_prompt::SERVICE_NAME,
+            system_prompt::METHOD_REGISTER_SECTION,
+            &section_bytes,
+        ) {
+            Self::unregister_tools(&link, &tool_ids);
+            return Err(format!(
+                "section registration failed: {}",
+                String::from_utf8_lossy(&error.1)
+            ));
+        }
+        let backend_config = serde_json::to_vec(&config.to_value())
+            .map_err(|error| format!("backend config encode failed: {error}"))?;
+        let reply = match link.require(
+            terminals::SERVICE_NAME,
+            terminals::METHOD_REGISTER_PANEL_BACKEND,
+            &backend_config,
+        ) {
+            Ok(reply) => reply,
+            Err(error) => {
+                Self::unregister_section(&link);
+                Self::unregister_tools(&link, &tool_ids);
+                return Err(format!("backend registration failed: {error}"));
+            }
+        };
+        let Some(token) = serde_json::from_slice::<Value>(&reply)
+            .ok()
+            .and_then(|doc| doc.get("token").and_then(Value::as_str).map(str::to_owned))
+        else {
+            Self::unregister_section(&link);
+            Self::unregister_tools(&link, &tool_ids);
+            return Err("backend registration reply carries no token".to_owned());
+        };
         Ok(Self {
             link,
             config,
             tool_ids: Mutex::new(tool_ids),
+            backend_token: token,
         })
     }
 }
@@ -484,7 +773,7 @@ pub(crate) unsafe extern "C" fn call(
         // SAFETY: the payload is readable for this call (host contract).
         unsafe { fr_host_link::read_host_slice(payload, payload_len) }
     };
-    match dispatch(&state.link, state.config, method, bytes) {
+    match dispatch(&state.link, &state.config, method, bytes) {
         Ok(encoded) => {
             // SAFETY: the out buffer and length slot are caller-owned.
             if unsafe { write_out(&encoded, out, out_cap, out_len) } {
@@ -509,19 +798,14 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut c_void) {
     // SAFETY: the handle was produced by `setup` and torn down exactly
     // once.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    ShellState::unregister_backend(&state.link, &state.backend_token);
+    ShellState::unregister_section(&state.link);
     let ids = state
         .tool_ids
         .lock()
         .map(|mut guard| std::mem::take(&mut *guard))
         .unwrap_or_default();
-    for id in ids {
-        let payload = json!({ "id": id }).to_string();
-        let _ = state.link.require(
-            tools::SERVICE_NAME,
-            tools::METHOD_UNREGISTER,
-            payload.as_bytes(),
-        );
-    }
+    ShellState::unregister_tools(&state.link, &ids);
 }
 
 pub(crate) const unsafe extern "C" fn on_event(

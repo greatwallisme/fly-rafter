@@ -19,6 +19,23 @@
   font-size: 13px;
 }
 
+.termAgentBadge {
+  flex: none;
+  margin-right: 4px;
+  padding: 1px 4px;
+  border-radius: var(--dsw-radius-sm);
+  background-color: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.termHandBack {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 12px 0;
+}
+
 .termScreen {
   flex: 1;
   min-height: 0;

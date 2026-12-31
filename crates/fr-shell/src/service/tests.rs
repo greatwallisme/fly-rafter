@@ -80,6 +80,61 @@ impl SandboxConfine for ConfinedPolicy {
     }
 }
 
+/// A standing policy whose mode can be switched between calls (the
+/// sandbox-mode change the Agent terminal policy fence observes).
+struct TogglePolicy {
+    mode: std::sync::Mutex<SandboxMode>,
+}
+
+impl TogglePolicy {
+    fn new(mode: SandboxMode) -> Self {
+        Self {
+            mode: std::sync::Mutex::new(mode),
+        }
+    }
+
+    fn set(&self, mode: SandboxMode) {
+        *crate::recover(&self.mode) = mode;
+    }
+}
+
+impl PolicyResolve for TogglePolicy {
+    fn resolve_policy(&self) -> Result<SandboxExecutionPolicy, String> {
+        Ok(SandboxExecutionPolicy {
+            mode: *crate::recover(&self.mode),
+            workspace_root: "/ws".to_owned(),
+            session_id: None,
+            additional_writable_roots: None,
+        })
+    }
+
+    fn default_mode(&self) -> Result<SandboxMode, String> {
+        Ok(*crate::recover(&self.mode))
+    }
+}
+
+fn toggle_service(policy: Arc<TogglePolicy>) -> ShellService {
+    let registry = LocalJobRegistry::with_config(
+        Arc::new(FakeLog::default()),
+        Arc::new(QuietAnnounce),
+        RegistryConfig::default(),
+    );
+    ShellService::new(
+        registry,
+        Arc::new(ConfinedPolicy {
+            argv: Vec::new(),
+            signatures: Vec::new(),
+        }),
+        policy,
+        executors::ExecutorConfigs::default_configs(),
+        test_terminals(),
+        &crate::terminal_bash::RawBackendConfig::default(),
+        false,
+        None,
+    )
+    .expect("service")
+}
+
 fn danger_service() -> ShellService {
     let registry = LocalJobRegistry::with_config(
         Arc::new(FakeLog::default()),
@@ -1358,6 +1413,107 @@ fn the_web_band_ansi_projection_streams_raw_pty_bytes() {
     service.dispose();
 }
 
+/// Plain attach resynchronizes after the bounded scrollback rotates: a
+/// byte watermark over the rendered page misses same-length output, so
+/// the stream diffs against the last delivered text and resends on a
+/// non-prefix change.
+#[test]
+fn plain_attach_resynchronizes_after_scrollback_rotation() {
+    let service = terminal_service();
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let create = terminals_call(
+        &service,
+        4003,
+        &json!({
+            "sessionId": "s-rotate",
+            "cwd": cwd,
+            "request": { "id": "t1", "cols": 80, "rows": 24 },
+        }),
+    );
+    assert_eq!(create["terminal"]["state"], json!("running"), "{create}");
+    let open = terminals_call(
+        &service,
+        4006,
+        &json!({ "sessionId": "s-rotate", "id": "t1" }),
+    );
+    let stream_id = open["stream"]["streamId"]
+        .as_str()
+        .expect("attach stream")
+        .to_owned();
+    let _ = terminals_call(
+        &service,
+        4007,
+        &json!({
+            "streamId": stream_id,
+            "deposit": {
+                "type": "write",
+                "sequence": 1,
+                "data": "seq 1 1400\necho FIRST_DONE\n",
+            },
+        }),
+    );
+    let mut cursor = 0_u64;
+    let mut seen = String::new();
+    for _ in 0..80 {
+        let reply = terminals_call(
+            &service,
+            4007,
+            &json!({ "streamId": stream_id, "cursor": cursor }),
+        );
+        cursor = reply["cursor"].as_u64().unwrap_or(cursor);
+        for frame in reply["frames"].as_array().cloned().unwrap_or_default() {
+            if frame["type"] == json!("output") {
+                seen.push_str(frame["data"].as_str().unwrap_or_default());
+            }
+        }
+        if seen.contains("FIRST_DONE") {
+            break;
+        }
+        let _tick = fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        seen.contains("FIRST_DONE"),
+        "first command output reached the stream"
+    );
+    let _ = terminals_call(
+        &service,
+        4007,
+        &json!({
+            "streamId": stream_id,
+            "deposit": { "type": "write", "sequence": 2, "data": "echo ROTATE_MARK\n" },
+        }),
+    );
+    let mut rotated = String::new();
+    for _ in 0..80 {
+        let reply = terminals_call(
+            &service,
+            4007,
+            &json!({ "streamId": stream_id, "cursor": cursor }),
+        );
+        cursor = reply["cursor"].as_u64().unwrap_or(cursor);
+        for frame in reply["frames"].as_array().cloned().unwrap_or_default() {
+            if frame["type"] == json!("output") {
+                rotated.push_str(frame["data"].as_str().unwrap_or_default());
+            }
+        }
+        if rotated.contains("ROTATE_MARK") {
+            break;
+        }
+        let _tick = fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        rotated.contains("ROTATE_MARK"),
+        "output after scrollback rotation reaches the plain attach: {rotated:?}"
+    );
+    let close = terminals_call(
+        &service,
+        4009,
+        &json!({ "sessionId": "s-rotate", "id": "t1" }),
+    );
+    assert_eq!(close["closed"], json!(true), "{close}");
+    service.dispose();
+}
+
 #[test]
 fn rapid_character_writes_stay_on_one_terminal_attach_generation() {
     let service = terminal_service();
@@ -1416,6 +1572,379 @@ fn rapid_character_writes_stay_on_one_terminal_attach_generation() {
         output.contains("RAPID_INPUT_OK"),
         "terminal output: {output}"
     );
+    service.dispose();
+}
+
+/// The sidebar Agent-terminal flow: the `terminal-panel` registration
+/// serves `terminal_*` through the Web sidebar backend, the person's
+/// first typed input takes control, hand-back returns it, a close of a
+/// user-controlled terminal gives it up without killing the shell, and a
+/// close of an Agent-controlled terminal kills and removes it.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the wire integration scenario exercises the whole spawn/takeover/hand-back/close chain"
+)]
+fn panel_backend_serves_agent_sidebar_terminals_through_wire() {
+    let service = danger_service();
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let registered = terminals_call(
+        &service,
+        3011,
+        &json!({
+            "backend-type": "shell",
+            "cols": 80,
+            "rows": 24,
+            "startup-silence-ms": 80,
+            "startup-timeout-ms": 5000,
+            "prompt-silence-ms": 80,
+            "probe-interval-ms": 40,
+            "idle-silence-ms": 400,
+            "timeout-ms": 3000,
+            "max-read-bytes": 65536,
+            "read-user-terminals": false,
+        }),
+    );
+    let token = registered["token"]
+        .as_str()
+        .expect("registration token")
+        .to_owned();
+    let spawn = terminals_call(
+        &service,
+        3001,
+        &json!({
+            "owner": "agent-panel",
+            "type": "shell",
+            "name": "main",
+            "cwd": cwd,
+        }),
+    );
+    let terminal_id = spawn["sessionId"]
+        .as_str()
+        .expect("terminal session id")
+        .to_owned();
+    assert_eq!(spawn["control"], json!("agent"), "{spawn}");
+    let browser_list = terminals_call(&service, 4002, &json!({ "sessionId": "agent-panel" }));
+    let row = &browser_list["terminals"][0];
+    assert_eq!(row["origin"], json!("agent"), "{browser_list}");
+    assert_eq!(row["control"], json!("agent"), "{browser_list}");
+    assert_eq!(
+        row["sandboxMode"],
+        json!("danger-full-access"),
+        "{browser_list}"
+    );
+    let sidebar_id = row["id"].as_str().expect("browser terminal id").to_owned();
+    let tool_list = terminals_call(&service, 3009, &json!({ "owner": "agent-panel" }));
+    assert_eq!(tool_list["sessions"][0]["control"], json!("agent"));
+
+    // The sidebar attach takes the person's first typed input as
+    // takeover: control flips to user and the Agent send is refused.
+    let open = terminals_call(
+        &service,
+        4006,
+        &json!({ "sessionId": "agent-panel", "id": sidebar_id }),
+    );
+    let stream_id = open["stream"]["streamId"]
+        .as_str()
+        .expect("attach stream")
+        .to_owned();
+    let _ = terminals_call(
+        &service,
+        4007,
+        &json!({
+            "streamId": stream_id,
+            "deposit": { "type": "write", "sequence": 1, "data": "x", "typed": true },
+        }),
+    );
+    let mut taken_over = false;
+    let mut cursor = 0_u64;
+    for _ in 0..20 {
+        let reply = terminals_call(
+            &service,
+            4007,
+            &json!({ "streamId": stream_id, "cursor": cursor }),
+        );
+        cursor = reply["cursor"].as_u64().unwrap_or(cursor);
+        for frame in reply["frames"].as_array().cloned().unwrap_or_default() {
+            if frame["type"] == json!("state") && frame["info"]["control"] == json!("user") {
+                taken_over = true;
+            }
+        }
+        if taken_over {
+            break;
+        }
+        let _tick = fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(20));
+    }
+    assert!(taken_over, "typed input publishes control=user");
+    let refused = service
+        .serve(
+            3002,
+            &serde_json::to_vec(&json!({
+                "owner": "agent-panel",
+                "sessionId": terminal_id,
+                "text": "echo hi",
+                "submit": true,
+            }))
+            .expect("encode"),
+        )
+        .expect_err("the taken-over terminal refuses Agent sends");
+    assert!(
+        refused.contains("The user has taken over this terminal"),
+        "{refused}"
+    );
+
+    let hand_back = terminals_call(
+        &service,
+        4012,
+        &json!({ "sessionId": "agent-panel", "id": sidebar_id, "confirmed": true }),
+    );
+    assert_eq!(hand_back["outcome"], json!("returned"), "{hand_back}");
+    let send = terminals_call(
+        &service,
+        3002,
+        &json!({
+            "owner": "agent-panel",
+            "sessionId": terminal_id,
+            "text": "echo panel-ok",
+            "submit": true,
+        }),
+    );
+    assert_eq!(send, json!({}), "{send}");
+    let waited = terminals_call(
+        &service,
+        3003,
+        &json!({
+            "owner": "agent-panel",
+            "sessionId": terminal_id,
+            "timeout_ms": 3000,
+        }),
+    );
+    assert_eq!(waited["settled"], json!(true), "{waited}");
+
+    // Take over again, then terminal_close gives the terminal up to the
+    // person instead of killing it.
+    let _ = terminals_call(
+        &service,
+        4007,
+        &json!({
+            "streamId": stream_id,
+            "deposit": { "type": "write", "sequence": 2, "data": "y", "typed": true },
+        }),
+    );
+    for _ in 0..20 {
+        let reply = terminals_call(
+            &service,
+            4007,
+            &json!({ "streamId": stream_id, "cursor": cursor }),
+        );
+        cursor = reply["cursor"].as_u64().unwrap_or(cursor);
+        if reply["frames"].as_array().is_some_and(|frames| {
+            frames.iter().any(|frame| {
+                frame["type"] == json!("state") && frame["info"]["control"] == json!("user")
+            })
+        }) {
+            break;
+        }
+        let _tick = fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(20));
+    }
+    let closed = terminals_call(
+        &service,
+        3008,
+        &json!({
+            "owner": "agent-panel",
+            "sessionId": terminal_id,
+            "reason": "model request",
+        }),
+    );
+    assert_eq!(closed["closed"], json!(true), "{closed}");
+    let after = terminals_call(&service, 4002, &json!({ "sessionId": "agent-panel" }));
+    let remaining = after["terminals"]
+        .as_array()
+        .and_then(|rows| rows.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert_eq!(remaining["control"], json!("user"), "{after}");
+    assert_eq!(remaining["agentReleased"], json!(true), "{after}");
+    let sidebar_close = terminals_call(
+        &service,
+        4009,
+        &json!({ "sessionId": "agent-panel", "id": sidebar_id }),
+    );
+    assert_eq!(sidebar_close["closed"], json!(true), "{sidebar_close}");
+    // A fresh Agent terminal closes its sidebar tab and process while the
+    // Agent still controls it.
+    let second = terminals_call(
+        &service,
+        3001,
+        &json!({
+            "owner": "agent-panel",
+            "type": "shell",
+            "name": "close-me",
+            "cwd": cwd,
+        }),
+    );
+    let second_id = second["sessionId"]
+        .as_str()
+        .expect("second terminal id")
+        .to_owned();
+    let second_close = terminals_call(
+        &service,
+        3008,
+        &json!({
+            "owner": "agent-panel",
+            "sessionId": second_id,
+            "reason": "model request",
+        }),
+    );
+    assert_eq!(second_close["closed"], json!(true), "{second_close}");
+    let empty = terminals_call(&service, 4002, &json!({ "sessionId": "agent-panel" }));
+    assert_eq!(empty["terminals"], json!([]), "{empty}");
+    let unregistered = terminals_call(&service, 3012, &json!({ "token": token }));
+    assert_eq!(unregistered["removed"], json!(true), "{unregistered}");
+    service.dispose();
+}
+
+/// Policy changes refuse Agent sends with the verbatim message, and a
+/// hand-back asks for confirmation when a foreground program (not the
+/// shell) would receive the Agent's input.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the wire integration scenario exercises policy refusal and foreground hand-back confirmation"
+)]
+fn panel_policy_change_refuses_and_hand_back_confirms_foreground_program() {
+    let policy = Arc::new(TogglePolicy::new(SandboxMode::DangerFullAccess));
+    let service = toggle_service(Arc::clone(&policy));
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let _ = terminals_call(
+        &service,
+        3011,
+        &json!({
+            "backend-type": "shell",
+            "cols": 80,
+            "rows": 24,
+            "startup-silence-ms": 80,
+            "startup-timeout-ms": 5000,
+            "prompt-silence-ms": 80,
+            "probe-interval-ms": 40,
+            "idle-silence-ms": 5000,
+            "timeout-ms": 8000,
+        }),
+    );
+    let spawn = terminals_call(
+        &service,
+        3001,
+        &json!({
+            "owner": "agent-policy",
+            "type": "shell",
+            "name": "main",
+            "cwd": cwd,
+        }),
+    );
+    let terminal_id = spawn["sessionId"]
+        .as_str()
+        .expect("terminal session id")
+        .to_owned();
+    // No foreground program yet: policy change refuses the next send.
+    policy.set(SandboxMode::WorkspaceWrite);
+    let refused = service
+        .serve(
+            3002,
+            &serde_json::to_vec(&json!({
+                "owner": "agent-policy",
+                "sessionId": terminal_id,
+                "text": "echo hi",
+                "submit": true,
+            }))
+            .expect("encode"),
+        )
+        .expect_err("a changed policy refuses the send");
+    assert!(
+        refused.contains("The session sandbox settings changed after this terminal opened"),
+        "{refused}"
+    );
+    policy.set(SandboxMode::DangerFullAccess);
+    // Start a foreground program (the send stays unsettled while it
+    // runs), then take over through a typed sidebar write.
+    let _ = terminals_call(
+        &service,
+        3002,
+        &json!({
+            "owner": "agent-policy",
+            "sessionId": terminal_id,
+            "text": "sleep 5",
+            "submit": true,
+        }),
+    );
+    let browser = terminals_call(&service, 4002, &json!({ "sessionId": "agent-policy" }));
+    let sidebar_id = browser["terminals"][0]["id"]
+        .as_str()
+        .expect("sidebar id")
+        .to_owned();
+    let open = terminals_call(
+        &service,
+        4006,
+        &json!({ "sessionId": "agent-policy", "id": sidebar_id }),
+    );
+    let stream_id = open["stream"]["streamId"]
+        .as_str()
+        .expect("attach stream")
+        .to_owned();
+    let _ = terminals_call(
+        &service,
+        4007,
+        &json!({
+            "streamId": stream_id,
+            "deposit": { "type": "write", "sequence": 1, "data": "x", "typed": true },
+        }),
+    );
+    let mut cursor = 0_u64;
+    let mut taken_over = false;
+    for _ in 0..30 {
+        let reply = terminals_call(
+            &service,
+            4007,
+            &json!({ "streamId": stream_id, "cursor": cursor }),
+        );
+        cursor = reply["cursor"].as_u64().unwrap_or(cursor);
+        for frame in reply["frames"].as_array().cloned().unwrap_or_default() {
+            if frame["type"] == json!("state") && frame["info"]["control"] == json!("user") {
+                taken_over = true;
+            }
+        }
+        if taken_over {
+            break;
+        }
+        let _tick = fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(20));
+    }
+    assert!(taken_over, "typed input takes over");
+    // `sleep` owns the foreground: an unconfirmed hand-back asks first.
+    let unconfirmed = terminals_call(
+        &service,
+        4012,
+        &json!({ "sessionId": "agent-policy", "id": sidebar_id, "confirmed": false }),
+    );
+    assert_eq!(
+        unconfirmed["outcome"],
+        json!("needs-confirmation"),
+        "{unconfirmed}"
+    );
+    let confirmed = terminals_call(
+        &service,
+        4012,
+        &json!({ "sessionId": "agent-policy", "id": sidebar_id, "confirmed": true }),
+    );
+    assert_eq!(confirmed["outcome"], json!("returned"), "{confirmed}");
+    let closed = terminals_call(
+        &service,
+        3008,
+        &json!({
+            "owner": "agent-policy",
+            "sessionId": terminal_id,
+            "reason": "model request",
+        }),
+    );
+    assert_eq!(closed["closed"], json!(true), "{closed}");
     service.dispose();
 }
 

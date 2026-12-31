@@ -389,7 +389,15 @@ pub struct ShellService {
     /// The PTY session registry (the `'terminals'` 3000+ band).
     terminals: Arc<TerminalRegistry>,
     /// The browser-terminal domain (the `'terminals'` 4000+ web band).
-    browser: crate::terminal_browser::BrowserTerminals,
+    browser: Arc<crate::terminal_browser::BrowserTerminals>,
+    /// The sandbox policy seam (the sidebar Agent terminal backend's
+    /// per-Session policy and policy-change checks).
+    policy: Arc<dyn crate::executors::PolicyResolve>,
+    /// The confinement seam (the sidebar Agent terminal backend's argv
+    /// wrap).
+    confine: Arc<dyn crate::executors::SandboxConfine>,
+    /// Registered sidebar backends keyed by registration token.
+    panel_backends: Mutex<HashMap<String, Arc<dyn crate::terminal_registry::TerminalBackend>>>,
     /// The live send operations keyed by `(owner, session id)`.
     sends: Mutex<HashMap<(String, String), Arc<SendOperation>>>,
     /// The copied host vtable (external producer job cancellation rides
@@ -522,6 +530,9 @@ fn terminal_snapshot_json(snapshot: &TerminalSessionSnapshot) -> Value {
         object.insert("pid".to_owned(), json!(pid));
     }
     object.insert("status".to_owned(), terminal_status_json(&snapshot.status));
+    if let Some(control) = &snapshot.control {
+        object.insert("control".to_owned(), json!(control));
+    }
     Value::Object(object)
 }
 
@@ -537,6 +548,9 @@ fn terminal_spawn_json(result: &crate::terminal_registry::TerminalSpawnResult) -
         object.insert("pid".to_owned(), json!(pid));
     }
     object.insert("status".to_owned(), terminal_status_json(&result.status));
+    if let Some(control) = &result.control {
+        object.insert("control".to_owned(), json!(control));
+    }
     object.insert("motd".to_owned(), json!(result.motd));
     Value::Object(object)
 }

@@ -110,13 +110,16 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("schedule", "run"),
     ("schedule", "deliveryLimits"),
     // The W4-c terminal rows (appendix v3 §8.5 row 3): the dsh
-    // eight-`@Remote` set — six unary plus the two streams (the
-    // `retain`/`attach` faces; the terminal bytes ride stream frames).
+    // `@Remote` set — seven unary (the six W4-c rows plus the 0.4
+    // `handBack`) plus the two streams (`retain`/`attach`; the terminal
+    // bytes ride stream frames). The 0.4 `watch` roster stream is a
+    // recorded deviation.
     ("terminal", "environment"),
     ("terminal", "shells"),
     ("terminal", "list"),
     ("terminal", "create"),
     ("terminal", "rename"),
+    ("terminal", "handBack"),
     ("terminal", "close"),
     ("terminal", "retain"),
     ("terminal", "attach"),
@@ -722,6 +725,15 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
         ("terminal", "rename") => Some((
             "unary",
             vec![text("agentId", true), text("id", true), text("title", true)],
+            true,
+        )),
+        ("terminal", "handBack") => Some((
+            "unary",
+            vec![
+                text("agentId", true),
+                text("id", true),
+                boolean("confirmed", true),
+            ],
             true,
         )),
         ("terminal", "close") => {

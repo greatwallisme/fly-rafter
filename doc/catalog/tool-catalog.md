@@ -419,7 +419,7 @@ Create a persistent, owner-isolated terminal session from a registered backend t
 | `name` | string | 否 | — | — | Optional owner-local display name such as "main" or "gdb". |
 | `cwd` | string | 否 | — | — | Initial working directory, relative to the Session current directory when not absolute. |
 
-输出 schema 顶层键：sessionId, name, type, pid, status, motd。
+输出 schema 顶层键：sessionId, name, type, pid, status, control, motd。
 
 ## `terminal_send`
 

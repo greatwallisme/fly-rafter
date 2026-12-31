@@ -1164,3 +1164,55 @@ fn coded_live_failure_extracts_the_dsh_codes() {
     );
     assert_eq!(coded_live_failure("the require refused"), None);
 }
+
+/// The terminal hand-back adapter forwards the outcome and projects the
+/// value-shaped unavailable refusal onto the RPC error face.
+#[test]
+fn terminal_hand_back_forwards_the_outcome_and_projects_refusals() {
+    use crate::roster::terminal_jobs::terminal_dispatch;
+    use fr_wire::services::terminals_browser as terminals_wire;
+    let services = Scripted::default().with(
+        terminals_wire::SERVICE_NAME,
+        terminals_wire::METHOD_HAND_BACK,
+        json!({ "outcome": "needs-confirmation" }),
+    );
+    let result = terminal_dispatch(
+        &services,
+        "handBack",
+        &json!({ "agentId": "s1", "id": "t1", "confirmed": false }),
+    )
+    .expect("owned");
+    assert_eq!(value_of(result)["outcome"], json!("needs-confirmation"));
+    assert_eq!(
+        services.calls_of(
+            terminals_wire::SERVICE_NAME,
+            terminals_wire::METHOD_HAND_BACK
+        ),
+        1
+    );
+    let services = Scripted::default().with(
+        terminals_wire::SERVICE_NAME,
+        terminals_wire::METHOD_HAND_BACK,
+        json!({
+            "error": {
+                "code": "terminal/unavailable",
+                "message": "Terminal no longer exists in this Session",
+                "details": {},
+            }
+        }),
+    );
+    let result = terminal_dispatch(
+        &services,
+        "handBack",
+        &json!({ "agentId": "s1", "id": "ghost", "confirmed": true }),
+    )
+    .expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the unavailable refusal maps onto the error face: {result:?}");
+    };
+    assert_eq!(failure.error.code, "terminal/unavailable");
+    assert_eq!(
+        failure.error.message,
+        "Terminal no longer exists in this Session"
+    );
+}

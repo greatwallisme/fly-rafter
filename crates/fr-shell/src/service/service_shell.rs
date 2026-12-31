@@ -118,6 +118,8 @@ impl ShellService {
                 .map_err(|failure| failure.message)?;
         }
         let executor_remote = remote.clone();
+        let service_policy = Arc::clone(&policy);
+        let service_confine = Arc::clone(&confine);
         let executors = [ShellKind::Bash, ShellKind::Pwsh]
             .into_iter()
             .map(move |kind| {
@@ -146,13 +148,133 @@ impl ShellService {
             started: Mutex::new(HashMap::new()),
             run_threads: Arc::new(Mutex::new(Vec::new())),
             sends: Mutex::new(HashMap::new()),
-            browser: crate::terminal_browser::BrowserTerminals::new(Arc::clone(&terminals)),
+            browser: Arc::new(crate::terminal_browser::BrowserTerminals::new()),
+            policy: service_policy,
+            confine: service_confine,
+            panel_backends: Mutex::new(HashMap::new()),
             terminals,
             link,
             remote,
             remote_subprocesses: Mutex::new(HashMap::new()),
         })
     }
+    /// Registers the sidebar Agent-terminal backend (the dsh
+    /// `terminal-panel` `registerBackend` effect).
+    ///
+    /// # Errors
+    ///
+    /// The config validation or duplicate backend text.
+    pub(crate) fn register_panel_backend(&self, payload: &Value) -> Result<Value, String> {
+        let config = crate::terminal_panel::PanelConfig::parse(payload)?;
+        let link = self.link;
+        let base_policy = Arc::clone(&self.policy);
+        let policy_resolver: crate::terminal_panel::backend::PolicyResolver =
+            Arc::new(move |session: Option<&str>| {
+                let Some((link, session)) = link.zip(session) else {
+                    return base_policy.resolve_policy();
+                };
+                let payload = json!({ "session": session }).to_string();
+                let reply = link.require(
+                    fr_wire::services::sandbox_policy::SERVICE_NAME,
+                    fr_wire::services::sandbox_policy::METHOD_RESOLVE,
+                    payload.as_bytes(),
+                )?;
+                serde_json::from_slice(&reply)
+                    .map_err(|error| format!("sandbox policy reply decode failed: {error}"))
+            });
+        let link = self.link;
+        let working_directory_seam: crate::terminal_panel::backend::WorkingDirectory =
+            Arc::new(move |owner: &str| {
+                let Some(link) = link else {
+                    return std::env::current_dir()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .map_err(|error| format!("working directory read failed: {error}"));
+                };
+                // The persisted header carries the Session cwd; the
+                // terminal tools always pass the working-directory
+                // service's resolved cwd, so this arm only backs a
+                // direct low-level spawn without one (no extra inject
+                // on the shell artifact).
+                let reply = link.require(
+                    fr_wire::services::session_persistence::SERVICE_NAME,
+                    fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+                    b"{}",
+                )?;
+                let reply: Value = serde_json::from_slice(&reply)
+                    .map_err(|error| format!("persisted list reply decode failed: {error}"))?;
+                if let Some(cwd) =
+                    reply
+                        .get("sessions")
+                        .and_then(Value::as_array)
+                        .and_then(|sessions| {
+                            sessions.iter().find_map(|row| {
+                                (row.pointer("/header/id").and_then(Value::as_str) == Some(owner))
+                                    .then(|| {
+                                        row.pointer("/header/cwd")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_owned)
+                                    })
+                                    .flatten()
+                            })
+                        })
+                {
+                    return Ok(cwd);
+                }
+                std::env::current_dir()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .map_err(|error| format!("working directory read failed: {error}"))
+            });
+        let link = self.link;
+        let is_subagent: crate::terminal_panel::backend::SubagentCheck =
+            Arc::new(move |owner: &str| {
+                let Some(link) = link else {
+                    return Ok(false);
+                };
+                let reply = link.require(
+                    fr_wire::services::session_persistence::SERVICE_NAME,
+                    fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+                    b"{}",
+                )?;
+                let reply: Value = serde_json::from_slice(&reply)
+                    .map_err(|error| format!("persisted list reply decode failed: {error}"))?;
+                Ok(reply
+                    .get("sessions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|sessions| {
+                        sessions.iter().any(|row| {
+                            row.pointer("/header/id").and_then(Value::as_str) == Some(owner)
+                                && row.pointer("/header/origin").and_then(Value::as_str)
+                                    == Some("subagent")
+                        })
+                    }))
+            });
+        let backend: Arc<dyn crate::terminal_registry::TerminalBackend> =
+            Arc::new(crate::terminal_panel::PanelTerminalBackend::new(
+                config,
+                Arc::clone(&self.browser),
+                policy_resolver,
+                Arc::clone(&self.confine),
+                working_directory_seam,
+                is_subagent,
+            ));
+        self.terminals
+            .register_backend(Arc::clone(&backend))
+            .map_err(|failure| failure.message)?;
+        let token = format!("panel-{}", uuid::Uuid::new_v4());
+        recover(&self.panel_backends).insert(token.clone(), backend);
+        Ok(json!({ "token": token }))
+    }
+
+    /// Releases one sidebar backend registration.
+    pub(crate) fn unregister_panel_backend(&self, token: &str) -> bool {
+        recover(&self.panel_backends)
+            .remove(token)
+            .is_some_and(|backend| {
+                self.terminals.unregister_backend(&backend);
+                true
+            })
+    }
+
     /// The hosted PTY registry (tests drive the terminals band
     /// directly).
     #[must_use]
@@ -162,7 +284,7 @@ impl ShellService {
     /// The hosted browser-terminal domain (tests drive the web band
     /// directly).
     #[must_use]
-    pub const fn browser(&self) -> &crate::terminal_browser::BrowserTerminals {
+    pub fn browser(&self) -> &crate::terminal_browser::BrowserTerminals {
         &self.browser
     }
     /// The hosted registry (tests drive the jobs face directly).

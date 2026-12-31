@@ -2,7 +2,8 @@
 //! The W4-c roster adapters (appendix v3 §8.5 rows 3-4/§11.3 rows
 //! 445-455).
 //!
-//! The `terminal` eight-method set rides the fr-shell browser band and
+//! The `terminal` unary set (six W4-c methods plus the 0.4 `handBack`)
+//! rides the fr-shell browser band and
 //! the `job` three-method set the fr-shell jobs observation band. The
 //! dsh controllers answer value-shaped `RemoteError`s and stream
 //! frames; this adapter forwards the same payloads across the wire and
@@ -140,6 +141,15 @@ pub fn terminal_dispatch(services: &dyn Services, method: &str, args: &Value) ->
                 "sessionId": session(args),
                 "id": args.get("id").cloned().unwrap_or(Value::Null),
                 "title": args.get("title").cloned().unwrap_or(Value::Null),
+            }),
+        )),
+        "handBack" => Some(call_terminals(
+            services,
+            terminals_wire::METHOD_HAND_BACK,
+            &json!({
+                "sessionId": session(args),
+                "id": args.get("id").cloned().unwrap_or(Value::Null),
+                "confirmed": args.get("confirmed").and_then(Value::as_bool).unwrap_or(false),
             }),
         )),
         "close" => Some(call_terminals(

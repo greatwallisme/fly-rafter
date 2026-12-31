@@ -892,6 +892,16 @@ pub mod terminals {
     /// the send pull source; the closure cannot cross the wire, so the
     /// job registration lives here — the `shell.start` judgment).
     pub const METHOD_SEND_BACKGROUND: u32 = 3010;
+    /// Register the sidebar Agent-terminal backend from the
+    /// `terminal-panel` plugin config (the dsh
+    /// `ctx.terminals.registerBackend` effect; the backend lives next to
+    /// the registry that owns the PTY sessions).
+    ///
+    /// Request: the kebab-case `terminal-panel` config document; reply
+    /// `{token}` naming the registration for teardown.
+    pub const METHOD_REGISTER_PANEL_BACKEND: u32 = 3011;
+    /// Release one sidebar backend registration (`{token}` → `{removed}`).
+    pub const METHOD_UNREGISTER_PANEL_BACKEND: u32 = 3012;
 }
 
 /// The `'terminals'` browser band (the W4-c web user-terminal face; the
@@ -960,6 +970,13 @@ pub mod terminals_browser {
     /// The session-id env var the spawned browser terminal carries (the
     /// dsh `DSH_SESSION_ID` face; FR-prefixed per the naming rules).
     pub const SESSION_ENV_VAR: &str = "FR_SESSION_ID";
+    /// Return input control of an Agent terminal to its Agent (the dsh
+    /// `TerminalController.handBack` Remote face).
+    ///
+    /// `{sessionId, id, confirmed}` → `{outcome: "returned" |
+    /// "needs-confirmation" | "unavailable"}` or the value-shaped
+    /// `terminal/unavailable` refusal.
+    pub const METHOD_HAND_BACK: u32 = 4012;
 }
 
 /// The `'compaction'` service face (owner crate `fr-compaction`).

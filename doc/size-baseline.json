@@ -89,15 +89,10 @@
       "lines": 2339,
       "reason": "CI root-cause fixes: fr-shell terminal tests use production initialize and marker-chunk regression; foreground job awaited reservation suppresses premature completion notices; mount-ready gate tests"
     },
-    "crates/fr-shell/src/terminal_registry.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 2399
-    },
     "crates/fr-shell/src/terminal_session.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1913,
+      "lines": 1675,
       "reason": "fr-shell CI flake fix: input-write fence on idle arm plus deterministic stdin-read test deadlines"
     },
     "crates/fr-subagent/src/plugin_shell.rs": {
@@ -146,7 +141,7 @@
     "crates/fr-tools-builtin/src/schema.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1849
+      "lines": 1590
     },
     "crates/fr-tools-builtin/src/search_tools.rs": {
       "kind": "rust-production",
@@ -184,11 +179,6 @@
       "limit": 1500,
       "lines": 1547
     },
-    "crates/fr-tools-builtin/src/terminal_tools.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1565
-    },
     "crates/fr-tools-builtin/src/user_questions.rs": {
       "kind": "rust-production",
       "limit": 1500,
@@ -215,12 +205,6 @@
       "kind": "rust-production",
       "limit": 1500,
       "lines": 1772
-    },
-    "crates/fr-web-api/src/aux_rpc.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1852,
-      "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/plugin_shell.rs": {
       "kind": "rust-production",
@@ -795,9 +779,7 @@
     "crates/fr-shell/src/terminal.rs": 1,
     "crates/fr-shell/src/terminal_bash.rs": 1,
     "crates/fr-shell/src/terminal_buffer.rs": 1,
-    "crates/fr-shell/src/terminal_registry.rs": 1,
     "crates/fr-shell/src/terminal_sanitize.rs": 1,
-    "crates/fr-shell/src/terminal_session.rs": 1,
     "crates/fr-ssh/src/config.rs": 1,
     "crates/fr-ssh/src/plugin_shell.rs": 1,
     "crates/fr-ssh/src/protocol.rs": 1,
@@ -893,7 +875,6 @@
     "crates/fr-tools-builtin/src/skill_tools.rs": 1,
     "crates/fr-tools-builtin/src/sre_tools.rs": 1,
     "crates/fr-tools-builtin/src/terminal_render.rs": 1,
-    "crates/fr-tools-builtin/src/terminal_tools.rs": 2,
     "crates/fr-tools-builtin/src/todo.rs": 1,
     "crates/fr-tools-builtin/src/user_questions.rs": 1,
     "crates/fr-tools-builtin/src/web_config.rs": 1,
@@ -927,7 +908,6 @@
     "crates/fr-tui/src/theme.rs": 1,
     "crates/fr-web-answerer/src/plugin_shell.rs": 1,
     "crates/fr-web-answerer/src/wait.rs": 1,
-    "crates/fr-web-api/src/aux_rpc.rs": 1,
     "crates/fr-web-api/src/bodies.rs": 1,
     "crates/fr-web-api/src/config_batch.rs": 1,
     "crates/fr-web-api/src/descriptors.rs": 1,
@@ -1013,7 +993,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 501,
+    "inline_test_modules": 496,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

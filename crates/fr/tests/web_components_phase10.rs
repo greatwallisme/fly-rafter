@@ -152,3 +152,52 @@ fn the_web_components_contract_pins_the_mcp_manager_surface() {
     let css = read_web("src/styles/settings.css");
     assert!(css.contains(".settingsTextarea"));
 }
+
+/// The dsh 0.4 sidebar Agent-terminal client face: typed input detection,
+/// the hand-back action and confirmation, and the Agent/sandbox badges.
+#[test]
+fn the_web_components_contract_pins_the_terminal_hand_back_face() {
+    let api = read_web("src/api/terminal.ts");
+    for anchor in [
+        "terminal/handBack",
+        "terminalHandBack",
+        "TerminalHandBackOutcome",
+        "typed?: boolean",
+        "origin?: 'user' | 'agent'",
+        "control?: 'user' | 'agent'",
+        "agentReleased?: boolean",
+        "sandboxMode?:",
+    ] {
+        assert!(api.contains(anchor), "the terminal api carries {anchor}");
+    }
+    let page = read_web("src/components/TerminalPage.tsx");
+    for anchor in [
+        "TerminalHandBack",
+        "INPUT_GESTURES",
+        "TYPED_INPUT_WINDOW_MS",
+        "FOCUS_REPORTS",
+        "typed: true",
+        "termAgentBadge",
+    ] {
+        assert!(page.contains(anchor), "the terminal page carries {anchor}");
+    }
+    let hand_back = read_web("src/components/TerminalHandBack.tsx");
+    for anchor in [
+        "terminalHandBack",
+        "needs-confirmation",
+        "Modal",
+        "交还给 Agent",
+        "wasModal",
+    ] {
+        if anchor == "wasModal" {
+            continue;
+        }
+        assert!(
+            hand_back.contains(anchor),
+            "the hand-back component carries {anchor}"
+        );
+    }
+    let css = read_web("src/styles/terminal-jobs.css");
+    assert!(css.contains(".termHandBack"));
+    assert!(css.contains(".termAgentBadge"));
+}

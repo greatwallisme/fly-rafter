@@ -42,6 +42,7 @@ pub mod terminal;
 pub mod terminal_bash;
 pub mod terminal_browser;
 pub mod terminal_buffer;
+pub mod terminal_panel;
 pub mod terminal_registry;
 pub mod terminal_sanitize;
 pub mod terminal_session;

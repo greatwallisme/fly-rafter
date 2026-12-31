@@ -32,6 +32,27 @@ export interface WebTerminalInfo {
   readonly state: 'running' | 'exited' | 'failed'
   readonly exitCode: number | null
   readonly error?: string
+  readonly origin?: 'user' | 'agent'
+  readonly control?: 'user' | 'agent'
+  readonly agentReleased?: boolean
+  readonly sandboxMode?: 'read-only' | 'workspace-write' | 'danger-full-access'
+}
+
+/** Result of a hand-back request (the dsh `TerminalHandBackOutcome`). */
+export type TerminalHandBackOutcome = 'returned' | 'needs-confirmation' | 'unavailable'
+
+/** Return input control of an Agent terminal to its Agent. */
+export function terminalHandBack(
+  rpc: RpcCaller,
+  agentId: string,
+  id: string,
+  confirmed: boolean,
+): Promise<TerminalHandBackOutcome> {
+  return callApi<{ outcome: TerminalHandBackOutcome }>(rpc, 'terminal/handBack', {
+    agentId,
+    id,
+    confirmed,
+  }).then((reply) => reply.outcome)
 }
 
 /** The environment read (the dsh `TerminalEnvironment`); the limits
@@ -103,7 +124,7 @@ export function terminalClose(rpc: RpcCaller, agentId: string, id: string): Prom
 /** The input commands the browser sends over the attach stream's
  * uplink (the dsh `TerminalInput` union). */
 export type TerminalInput =
-  | { readonly type: 'write', readonly sequence: number, readonly data: string }
+  | { readonly type: 'write', readonly sequence: number, readonly data: string, readonly typed?: boolean }
   | { readonly type: 'resize', readonly sequence: number, readonly cols: number, readonly rows: number }
 
 /** One attach/retain stream frame (the dsh `TerminalFrame` +

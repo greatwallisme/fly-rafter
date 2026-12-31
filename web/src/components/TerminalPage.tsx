@@ -29,6 +29,7 @@ import {
 } from '../api/terminal.ts'
 import { useAppState } from '../state/hooks.ts'
 import type { RpcCaller } from '../transport/rpc.ts'
+import { TerminalHandBack } from './TerminalHandBack.tsx'
 
 /** The zh dictionary (ui-sidebar-terminal `locales.ts` verbatim; the
  * keys the page consumes). */
@@ -45,7 +46,19 @@ const zh = {
   failed: '终端错误',
   terminalLimit: '终端数量已达上限，请关闭不用的终端后重试。已退出的终端也计入数量。',
   workdir: (cwd: string): string => `工作目录 ${cwd}`,
+  badgeAgent: 'Agent',
+  badgeAgentHint: '由 Agent 打开。你一输入就由你接管，交还之前 Agent 只能读取。',
+  badgeSandbox: '沙箱',
+  readOnlyHint: '命令在 Agent 的只读沙箱里运行，包括你在这里输入的命令。',
+  workspaceWriteHint: '命令在 Agent 的工作区沙箱里运行，包括你在这里输入的命令。',
 } as const
+
+/** Person-input gesture window and the gesture event family (the dsh
+ * `TYPED_INPUT_WINDOW_MS`/`INPUT_GESTURES`). Focus reports (DECSET 1004)
+ * arrive from xterm on focus changes and do not count as typing. */
+const TYPED_INPUT_WINDOW_MS = 250
+const INPUT_GESTURES = ['keydown', 'beforeinput', 'paste', 'compositionend', 'drop', 'mousedown', 'touchstart'] as const
+const FOCUS_REPORTS = new Set(['\x1b[I', '\x1b[O'])
 
 /** One open page tab (the identity plus its recovered info). */
 interface TerminalTab {
@@ -55,7 +68,7 @@ interface TerminalTab {
 
 /** One input command before the attach generation stamps its sequence. */
 type TerminalInputCommand =
-  | { readonly type: 'write'; readonly data: string }
+  | { readonly type: 'write'; readonly data: string; readonly typed?: boolean }
   | { readonly type: 'resize'; readonly cols: number; readonly rows: number }
 
 /** Localized copy for the terminal service's stable English refusals (the
@@ -189,10 +202,15 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
       foreground: style.color,
       cursor: style.color,
     }
+    let gestureAt = Number.NEGATIVE_INFINITY
+    const gesture = (): void => { gestureAt = performance.now() }
+    for (const type of INPUT_GESTURES) host.addEventListener(type, gesture, { capture: true, passive: true })
     const dataDisposable = term.onData((data) => {
+      const typed = performance.now() - gestureAt < TYPED_INPUT_WINDOW_MS && !FOCUS_REPORTS.has(data)
+      const command: TerminalInputCommand = typed ? { type: 'write', data, typed: true } : { type: 'write', data }
       const push = pushInputRef.current
-      if (push === null) pendingInputRef.current.push({ type: 'write', data })
-      else push({ type: 'write', data })
+      if (push === null) pendingInputRef.current.push(command)
+      else push(command)
     })
     const resizeDisposable = term.onResize(({ cols, rows }) => {
       const push = pushInputRef.current
@@ -216,6 +234,7 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
     return () => {
       disposed = true
       observer.disconnect()
+      for (const type of INPUT_GESTURES) host.removeEventListener(type, gesture, { capture: true })
       dataDisposable.dispose()
       resizeDisposable.dispose()
       term.dispose()
@@ -249,7 +268,7 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
     const enqueue = (command: TerminalInputCommand): void => {
       sequence += 1
       const item: TerminalInput = command.type === 'write'
-        ? { type: 'write', sequence, data: command.data }
+        ? { type: 'write', sequence, data: command.data, ...(command.typed === true ? { typed: true } : {}) }
         : { type: 'resize', sequence, cols: command.cols, rows: command.rows }
       const resolve = resolvers.shift()
       if (resolve === undefined) {
@@ -311,7 +330,9 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
       if (pushInputRef.current === pushInput) pushInputRef.current = null
       if (pending.length > 0) {
         pendingInputRef.current = pending.map((item) => item.type === 'write'
-          ? { type: 'write' as const, data: item.data }
+          ? (item.typed === true
+              ? { type: 'write' as const, data: item.data, typed: true }
+              : { type: 'write' as const, data: item.data })
           : { type: 'resize' as const, cols: item.cols, rows: item.rows })
         pending.length = 0
       }
@@ -436,6 +457,17 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
               className={`dkTab${tab.id === activeId ? ' dkTabActive' : ''}`}
               onClick={() => setActiveId(tab.id)}
             >
+              {(() => {
+                const info = tab.info
+                const agentControl = info?.origin === 'agent' && info.control === 'agent'
+                const sandboxHint = info?.origin === 'agent'
+                  ? (info.sandboxMode === 'read-only' ? zh.readOnlyHint : info.sandboxMode === 'workspace-write' ? zh.workspaceWriteHint : undefined)
+                  : undefined
+                const badge = agentControl
+                  ? { text: zh.badgeAgent, title: sandboxHint === undefined ? zh.badgeAgentHint : `${zh.badgeAgentHint} ${sandboxHint}` }
+                  : sandboxHint !== undefined ? { text: zh.badgeSandbox, title: sandboxHint } : undefined
+                return badge === undefined ? null : <span className="termAgentBadge" title={badge.title}>{badge.text}</span>
+              })()}
               <span className="dkTabTitle">{tab.info?.title ?? zh.title}</span>
             </button>
             <span
@@ -456,6 +488,10 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
           </button>
         </div>
       </div>
+      {activeTab !== undefined && activeTab.info?.state === 'running' && activeTab.info.origin === 'agent'
+        && activeTab.info.control === 'user' && activeTab.info.agentReleased !== true && sessionId !== undefined
+        ? <TerminalHandBack rpc={rpc} sessionId={sessionId} terminalId={activeTab.id} />
+        : null}
       <div className="termScreen" ref={termHostRef} />
       {limitReached ? <p className="termError">{zh.terminalLimit}</p> : null}
       {createError !== undefined ? <p className="termError">{createError}</p> : null}

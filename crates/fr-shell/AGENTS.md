@@ -5,7 +5,7 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）；支持 `plugin` feature（默认开）隔离 DSO 导出符号。
-- provide：`shell`, `subprocess`, `jobs`, `terminals`（一个导出表，四分带：subprocess 低带、jobs 1000+、shell 2000+、terminals 3000+）。
+- provide：`shell`, `subprocess`, `jobs`, `terminals`（一个导出表，四分带：subprocess 低带、jobs 1000+、shell 2000+、terminals 3000+）。`terminals` 的 3011/3012 是侧栏 Agent 终端后端注册/注销（`terminal-panel` 插件经此把配置落到同 crate 后端），4000+ 浏览器带含 4012 `handBack`。
 - inject：`session-persistence`, `sandbox`, `sandbox-policy`, `tools`。
 - listen：无。
 
@@ -19,7 +19,7 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 - `src/jobs_local.rs` / `src/jobs_types.rs` — 内存 job 注册表与 client-safe 视图。
 - `src/ring.rs` / `src/pump.rs` — 有界输出环与 registry 拉取泵。
 - `src/shell_types.rs` — 执行请求/结果与首因分类。
-- `src/terminal*.rs` — PTY 原语、持久 shell 后端、有界滚动缓冲、控制序列清洗、终端注册表与会话状态机；`LocalPtySession` 经 `TerminalSessionHandle` 统一本地 `TerminalHandle` 与 `RemoteTerminalHandle`（远端 monitor 轮询 done/read、reader 喂 pump、write/resize/inspect/signal/terminate 透传）。
+- `src/terminal*.rs` — PTY 原语、持久 shell 后端、有界滚动缓冲、控制序列清洗、终端注册表与会话状态机；`LocalPtySession` 经 `TerminalSessionHandle` 统一本地 `TerminalHandle` 与 `RemoteTerminalHandle`（远端 monitor 轮询 done/read、reader 喂 pump、write/resize/inspect/signal/terminate 透传）。`terminal_browser` 直接持有 `LocalPtySession` 承载用户与 Agent 侧栏终端（`origin`/`control`/`agentReleased`/`sandboxMode`、typed 首键接管、handBack、closeOrRelease 语义），`terminal_browser/agent.rs` 是 `AgentTerminal` 句柄；`terminal_panel`（`config.rs`/`backend.rs`/`session.rs`）是 `terminal-panel` 注册的侧栏后端（配置校验、shell/沙箱/HISTFILE、startup/send 阈值、策略变化 `POLICY_CHANGED` 拒绝），后端状态由 `terminals` 3011/3012 注册；`TerminalBackendSession::control()` 透传到 3000 带快照。
 - `src/inspect.rs` — Linux `/proc` 进程检查。
 
 ## 数据流与状态机
