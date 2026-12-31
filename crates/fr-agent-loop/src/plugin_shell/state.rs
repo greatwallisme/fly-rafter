@@ -141,6 +141,12 @@ pub(super) struct ResumeRequest {
     pub(super) model: Option<String>,
     pub(super) reasoning_effort: Option<fr_wire::ReasoningEffortId>,
     pub(super) max_tokens: Option<u64>,
+    /// Whether the route fields restore the Session's recorded model
+    /// selection (the dsh `AgentModel.current()` value), making them
+    /// authoritative instead of a resume-named route that continues the
+    /// logged request header's explicit effort.
+    #[serde(default)]
+    pub(super) selection_recorded: bool,
 }
 
 /// The shell's activation state.

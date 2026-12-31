@@ -795,6 +795,18 @@ fn the_client_engine_drives_a_real_acp_session_with_schema_valid_frames() {
     );
     assert_eq!(outcome.output, "ACP flow complete.");
 
+    // `session/new` records the canonical workspace spelling in the
+    // Session header (the real fs service resolution).
+    let log = session_log(&home);
+    let header: Value = serde_json::from_str(log.lines().next().expect("the session header line"))
+        .expect("the session header decodes");
+    let canonical = std::fs::canonicalize(workspace.path()).expect("the workspace canonicalizes");
+    assert_eq!(
+        header["cwd"],
+        json!(canonical.to_string_lossy()),
+        "session/new records the canonical workspace path"
+    );
+
     // The created session id comes from the session/new response.
     let created = child
         .log

@@ -591,26 +591,7 @@ impl Session {
         value: &Value,
     ) -> Result<Vec<SessionConfigOption>, AcpError> {
         self.assert_active()?;
-        let options = self
-            .model
-            .set(config_id, value)
-            .map_err(AcpError::invalid)?;
-        if let Some(selection) = self.model.snapshot() {
-            let mut payload = json!({
-                "sessionId": self.id,
-                "provider": selection.provider,
-                "model": selection.model,
-            });
-            if let Some(effort) = selection.reasoning_effort {
-                payload["reasoningEffort"] = Value::String(effort);
-            }
-            self.link
-                .require(agent::SERVICE_NAME, agent::METHOD_SET_OPTIONS, &payload)
-                .map_err(|error| {
-                    AcpError::internal(format!("session config update failed: {error}"))
-                })?;
-        }
-        Ok(options)
+        self.model.set(config_id, value)
     }
 
     /// Admits one prompt, drives it to settlement, and answers the
@@ -641,7 +622,6 @@ impl Session {
         let watch = Arc::clone(&self.watch);
         token.set_waker(Arc::new(move || watch.wake()));
         let cancelled = || token.is_cancelled() || inflight.is_cancelled();
-        let selection = self.model.snapshot();
         let baseline = self.watch.snapshot().seq;
         let admission = (|| {
             if !self.agent_live() {
@@ -649,6 +629,23 @@ impl Session {
                     "prompt was not queued: the agent was disposed outside the bridge",
                 ));
             }
+            // Only an image prompt needs the admission route check; a text
+            // prompt avoids the projection read entirely.
+            let selection = if blocks
+                .iter()
+                .any(|block| matches!(block, fr_wire::acp::AcpContentBlock::Image { .. }))
+            {
+                if cancelled() {
+                    return Ok(Vec::new());
+                }
+                self.model.current().map_err(|error| {
+                    AcpError::internal(format!(
+                        "the current model selection could not be read: {error}"
+                    ))
+                })?
+            } else {
+                None
+            };
             let content = admit_prompt(
                 self.link.as_ref(),
                 selection.as_ref(),
@@ -681,17 +678,7 @@ impl Session {
                 "content": content,
                 "source": { "kind": "user" },
             });
-            let mut payload = json!({ "sessionId": self.id, "message": message });
-            if let Some(selection) = &selection {
-                let mut carried = json!({
-                    "provider": selection.provider,
-                    "model": selection.model,
-                });
-                if let Some(effort) = &selection.reasoning_effort {
-                    carried["reasoningEffort"] = Value::String(effort.clone());
-                }
-                payload["selection"] = carried;
-            }
+            let payload = json!({ "sessionId": self.id, "message": message });
             if let Err(error) =
                 self.link
                     .require(agent::SERVICE_NAME, agent::METHOD_FOLLOWUP, &payload)
@@ -969,7 +956,7 @@ mod tests {
         AssistantMessageData, SessionEvent, SessionEventData, TurnEndData, TurnEndReason,
         TurnEndReasonKind, TurnStartData,
     };
-    use fr_wire::services::{agent, mcp, session_persistence, subagents};
+    use fr_wire::services::{agent, mcp, session_persistence, session_projections, subagents};
     use serde_json::json;
 
     use super::Session;
@@ -999,6 +986,9 @@ mod tests {
             (session_persistence::SERVICE_NAME, session_persistence::METHOD_SESSION_FLUSH) => {
                 Ok(json!({"participated": true}))
             }
+            (session_projections::SERVICE_NAME, session_projections::METHOD_STATE_OF) => {
+                Ok(json!({}))
+            }
             _ => Err(format!("unscripted {service}/{method}")),
         });
         (link, rx)
@@ -1009,7 +999,11 @@ mod tests {
         let line_writer: Arc<dyn LineWriter> = Arc::clone(&writer) as Arc<dyn LineWriter>;
         let connection = Arc::new(Connection::new(line_writer));
         let service: Arc<dyn Link> = Arc::clone(&link) as Arc<dyn Link>;
-        let model = Arc::new(ModelControl::new(Arc::clone(&service), None));
+        let model = Arc::new(ModelControl::new(
+            Arc::clone(&service),
+            "s1".to_owned(),
+            None,
+        ));
         let session = Session::new("s1".to_owned(), service, connection, model);
         (session, writer, link)
     }
@@ -1216,7 +1210,7 @@ mod tests {
             "s2".to_owned(),
             Arc::clone(&service),
             connection,
-            Arc::new(ModelControl::new(service, None)),
+            Arc::new(ModelControl::new(service, "s2".to_owned(), None)),
         );
         first.close("test close").expect("close");
         second.close("test close").expect("close");
@@ -1246,7 +1240,11 @@ mod tests {
         let (link, followups) = host();
         let connection = Arc::new(Connection::new(Arc::new(RefusingWriter)));
         let service: Arc<dyn Link> = Arc::clone(&link) as Arc<dyn Link>;
-        let model = Arc::new(ModelControl::new(Arc::clone(&service), None));
+        let model = Arc::new(ModelControl::new(
+            Arc::clone(&service),
+            "s1".to_owned(),
+            None,
+        ));
         let session = Session::new("s1".to_owned(), service, connection, model);
         let (handle, _token) = prompt(&session);
         followups
@@ -1296,6 +1294,9 @@ mod tests {
             (session_persistence::SERVICE_NAME, session_persistence::METHOD_SESSION_FLUSH) => {
                 Ok(json!({ "participated": true }))
             }
+            (session_projections::SERVICE_NAME, session_projections::METHOD_STATE_OF) => {
+                Ok(json!({}))
+            }
             _ => Err(format!("unscripted {service}/{method}")),
         });
         let writer = RecordingWriter::new();
@@ -1306,13 +1307,17 @@ mod tests {
             "s1".to_owned(),
             Arc::clone(&service),
             Arc::clone(&connection),
-            Arc::new(ModelControl::new(Arc::clone(&service), None)),
+            Arc::new(ModelControl::new(
+                Arc::clone(&service),
+                "s1".to_owned(),
+                None,
+            )),
         );
         let second = Session::new(
             "s2".to_owned(),
             Arc::clone(&service),
             Arc::clone(&connection),
-            Arc::new(ModelControl::new(service, None)),
+            Arc::new(ModelControl::new(service, "s2".to_owned(), None)),
         );
         let (first_prompt, _first_token) = prompt(&first);
         let (second_prompt, _second_token) = prompt(&second);
@@ -1353,5 +1358,73 @@ mod tests {
         assert_eq!(reason, StopReason::Cancelled);
         first.close("test close").expect("close the first");
         second.close("test close").expect("close the second");
+    }
+
+    #[test]
+    fn prompt_followup_carries_no_pinned_selection() {
+        let (tx, rx) = mpsc::channel();
+        let link = ScriptedLink::new(move |service, method, payload| match (service, method) {
+            (agent::SERVICE_NAME, agent::METHOD_LIVE) => Ok(json!({ "live": true })),
+            (agent::SERVICE_NAME, agent::METHOD_FOLLOWUP) => {
+                let _ = tx.send(payload.clone());
+                Ok(json!({ "queued": true }))
+            }
+            (
+                agent::SERVICE_NAME,
+                agent::METHOD_CANCEL | agent::METHOD_DISPOSE | agent::METHOD_SET_OPTIONS,
+            )
+            | (subagents::SERVICE_NAME, subagents::METHOD_DRAIN_DESCENDANTS)
+            | (mcp::SERVICE_NAME, mcp::METHOD_UNMOUNT) => Ok(json!({})),
+            (subagents::SERVICE_NAME, subagents::METHOD_WAIT_FOR_CHILDREN) => {
+                Ok(json!({ "progressing": false }))
+            }
+            (session_persistence::SERVICE_NAME, session_persistence::METHOD_SESSION_FLUSH) => {
+                Ok(json!({ "participated": true }))
+            }
+            (session_projections::SERVICE_NAME, session_projections::METHOD_STATE_OF) => {
+                Ok(json!({
+                    "state": {
+                        "lastUsed": { "provider": "q", "model": "n" },
+                        "pending": {
+                            "provider": "q",
+                            "model": "n",
+                            "reasoningEffort": "low"
+                        }
+                    }
+                }))
+            }
+            _ => Err(format!("unscripted {service}/{method}")),
+        });
+        let writer = RecordingWriter::new();
+        let line_writer: Arc<dyn LineWriter> = Arc::clone(&writer) as Arc<dyn LineWriter>;
+        let connection = Arc::new(Connection::new(line_writer));
+        let service: Arc<dyn Link> = Arc::clone(&link) as Arc<dyn Link>;
+        let model = Arc::new(ModelControl::new(
+            Arc::clone(&service),
+            "s1".to_owned(),
+            None,
+        ));
+        let session = Session::new("s1".to_owned(), service, connection, model);
+        let (handle, _token) = prompt(&session);
+        let payload = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the followup reached the agent");
+        assert!(
+            payload.get("selection").is_none(),
+            "the prompt does not pin its admitted selection: {payload}"
+        );
+        session.watch().apply_status("running");
+        session.on_session_event(event(
+            1,
+            SessionEventData::TurnStart(TurnStartData {
+                turn: 1,
+                extra: RawObject::new(),
+            }),
+        ));
+        session.on_session_event(turn_end(2));
+        session.watch().apply_status("idle");
+        let reason = handle.join().expect("prompt thread").expect("settled");
+        assert_eq!(reason, StopReason::EndTurn);
+        session.close("test close").expect("close");
     }
 }

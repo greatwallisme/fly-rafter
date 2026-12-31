@@ -1,10 +1,5 @@
 {
   "files": {
-    "crates/fr-acp/src/server.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1531
-    },
     "crates/fr-compaction/src/plugin_shell/tests.rs": {
       "kind": "rust-test",
       "limit": 2500,
@@ -512,7 +507,6 @@
     "crates/fr-acp/src/mcp.rs": 1,
     "crates/fr-acp/src/model_control.rs": 1,
     "crates/fr-acp/src/plugin_shell.rs": 1,
-    "crates/fr-acp/src/server.rs": 1,
     "crates/fr-acp/src/session.rs": 1,
     "crates/fr-acp/src/wire.rs": 1,
     "crates/fr-agent-default-model/src/core.rs": 1,
@@ -992,7 +986,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 495,
+    "inline_test_modules": 494,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

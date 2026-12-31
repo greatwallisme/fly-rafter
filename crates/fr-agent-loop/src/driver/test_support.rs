@@ -731,6 +731,29 @@ pub(super) struct ScriptedTools {
     pub(super) captured: usize,
     /// Released model step ids (dsh `ToolStep` lifetime).
     pub(super) released: Vec<u64>,
+    /// Apply one live selection when the named call dispatches (the
+    /// mid-turn model switch probe).
+    pub(super) switch_on_dispatch: Option<(String, crate::plugin_shell::RouteSelection)>,
+}
+
+/// The base parallel tools double over one mailbox.
+pub(super) fn base_tools(mailbox: &Arc<crate::plugin_shell::SessionMailbox>) -> ScriptedTools {
+    ScriptedTools {
+        mailbox: Some(Arc::clone(mailbox)),
+        mode: ToolExecutionMode::Parallel,
+        mode_overrides: std::collections::HashMap::new(),
+        flip_on_dispatch: None,
+        results: Vec::new().into(),
+        settled: Vec::new(),
+        dispatches: Vec::new(),
+        cancel_on_dispatch: false,
+        in_flight_now: Vec::new(),
+        timeline: Vec::new(),
+        settle_fault: None,
+        captured: 0,
+        released: Vec::new(),
+        switch_on_dispatch: None,
+    }
 }
 
 impl ToolsFace for ScriptedTools {
@@ -763,6 +786,15 @@ impl ToolsFace for ScriptedTools {
             self.mode_overrides
                 .insert(target, ToolExecutionMode::Exclusive);
             self.flip_on_dispatch = None;
+        }
+        if self
+            .switch_on_dispatch
+            .as_ref()
+            .is_some_and(|(call, _)| *call == id)
+            && let Some((_, selection)) = self.switch_on_dispatch.take()
+            && let Some(mailbox) = &self.mailbox
+        {
+            mailbox.apply_selection(&selection);
         }
         self.in_flight_now.push(id.clone());
         self.timeline
@@ -993,21 +1025,7 @@ pub(super) fn harness_with_prompt(
         ))
     });
     let prompt_tools = Arc::new(Mutex::new(initial_tools));
-    let tools = Arc::new(Mutex::new(ScriptedTools {
-        mailbox: Some(Arc::clone(&mailbox)),
-        mode: ToolExecutionMode::Parallel,
-        mode_overrides: std::collections::HashMap::new(),
-        flip_on_dispatch: None,
-        results: Vec::new().into(),
-        settled: Vec::new(),
-        dispatches: Vec::new(),
-        cancel_on_dispatch: false,
-        in_flight_now: Vec::new(),
-        timeline: Vec::new(),
-        settle_fault: None,
-        captured: 0,
-        released: Vec::new(),
-    }));
+    let tools = Arc::new(Mutex::new(base_tools(&mailbox)));
     let llm = Arc::new(Mutex::new(ScriptedLlm {
         session: Arc::clone(&session),
         mailbox: Some(Arc::clone(&mailbox)),
@@ -1148,6 +1166,7 @@ pub(super) fn zero_limit_driver(
         settle_fault: None,
         captured: 0,
         released: Vec::new(),
+        switch_on_dispatch: None,
     }));
     LoopDriver::new(
         "s1",
@@ -1228,6 +1247,7 @@ pub(super) fn harness_with(
         settle_fault: None,
         captured: 0,
         released: Vec::new(),
+        switch_on_dispatch: None,
     }));
     let llm = Arc::new(Mutex::new(ScriptedLlm {
         session: Arc::clone(&session),
@@ -1687,6 +1707,7 @@ pub(super) fn harness_with_dispatch(
         settle_fault: None,
         captured: 0,
         released: Vec::new(),
+        switch_on_dispatch: None,
     }));
     let llm = Arc::new(Mutex::new(ScriptedLlm {
         session: Arc::clone(&session),

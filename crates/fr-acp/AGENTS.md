@@ -6,7 +6,7 @@ ACP 服务器入口（M3）：ACP v1 over stdio（ndjson JSON-RPC），一条连
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：`acp-startup`。
-- inject：`agent`, `session-persistence`, `subagents`, `approval`, `attachments`, `llm`, `token-meter`, `mcp`。
+- inject：`agent`, `session-persistence`, `session-projections`, `subagents`, `approval`, `attachments`, `llm`, `token-meter`, `mcp`, `fs`。
 - listen：`agent/status`, `agent/error`, `session/event`。
 
 ## 关键文件
@@ -16,7 +16,7 @@ ACP 服务器入口（M3）：ACP v1 over stdio（ndjson JSON-RPC），一条连
 - `src/session.rs` — 单会话：owned agent 身份、模型控制、有序 update worker、in-flight prompt 槽、记忆化静默 teardown。
 - `src/updates.rs` — 仅从已提交会话事件派生 ACP update（assistant text/thought、tool-call 生命周期、上下文占用）。
 - `src/content.rs` — prompt 内容准入与 assistant 投影（图片先过附件存储）。
-- `src/model_control.rs` — 基于 live `llm` 面的模型目录与选择。
+- `src/model_control.rs` — 基于 live `llm` 面与会话 `modelSelection` 投影（`pending ?? lastUsed`，部署配置兜底）的模型目录与选择；选择变更写入 `model/selection` 事件并更新下一 step 的 live 选项。
 - `src/mcp.rs` — MCP server 声明校验（先校验后发布）与挂载行翻译。
 - `src/link.rs` — 跨插件 seam：复制的 host vtable 包在可测 trait 后；每次 require 都在插件自有线程。
 - `src/wire.rs` — 插件身份、`acp-startup` 入口服务、审批 answerer 选择子、退出事件与 descriptor。

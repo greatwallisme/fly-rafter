@@ -1540,6 +1540,44 @@ fn a_live_selection_switch_routes_the_next_request() {
     drop(thread);
 }
 
+/// A live selection switch landing while a tool step runs reaches the
+/// following step in the same turn (the dsh ACP model-control contract:
+/// a change applies from the next model step, including a tool
+/// continuation; an already prepared step keeps its captured selection).
+#[test]
+fn a_mid_turn_selection_switch_reaches_the_following_step() {
+    let harness = harness(vec![
+        with_tool_calls(1),
+        ScriptedLlm::text_generation("done"),
+    ]);
+    harness.tools.lock().expect("tools lock").switch_on_dispatch = Some((
+        "call-0".to_owned(),
+        crate::plugin_shell::RouteSelection {
+            provider: Some("q".to_owned()),
+            model: Some("n".to_owned()),
+            reasoning_effort: Some(fr_wire::ReasoningEffortId::new("low")),
+        },
+    ));
+    let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+    run_turn(&harness.mailbox, &harness.session, "m1", 1);
+    assert_eq!(
+        prepared_routes(&harness.llm),
+        [
+            ("p".to_owned(), "m".to_owned(), None),
+            ("q".to_owned(), "n".to_owned(), Some("low".to_owned())),
+        ],
+        "the switch applies to the tool-continuation step"
+    );
+    let steps = harness
+        .session
+        .lock()
+        .expect("test session lock")
+        .typed("step/start")
+        .len();
+    assert_eq!(steps, 2, "the turn ran the tool step and its continuation");
+    drop(thread);
+}
+
 /// The first request a switched route serves ends with the durable
 /// `[model changed: …]` notice (dsh `installModelSelection`'s pre-step
 /// listener): it is the batch's last message, it is logged as a

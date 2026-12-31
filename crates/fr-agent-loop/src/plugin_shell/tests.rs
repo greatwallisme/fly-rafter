@@ -1976,6 +1976,12 @@ fn resume_continues_the_logged_explicit_effort() {
         "r-other",
         resumed_header_data("p", "other", Some("high"), false),
     );
+    seed_resumed_session(
+        &root,
+        &vocabulary,
+        "r-recorded",
+        resumed_header_data("p", "m", Some("high"), false),
+    );
     let (state, service) = lifecycle_state(&root);
     let declared = |id: &str, provider: Option<&str>, model: Option<&str>| {
         let payload = serde_json::json!({
@@ -2011,6 +2017,29 @@ fn resume_continues_the_logged_explicit_effort() {
         declared("r-other", Some("p"), Some("m")).reasoning_effort,
         None,
         "another route's effort does not follow the resume"
+    );
+    let payload = serde_json::json!({
+        "sessionId": "r-recorded",
+        "provider": "p",
+        "model": "m",
+        "reasoningEffort": null,
+        "maxTokens": null,
+        "selectionRecorded": true,
+    });
+    dispatch_lifecycle(METHOD_RESUME, payload.to_string().as_bytes(), &state)
+        .expect("the resume arm serves")
+        .expect("the recorded-selection resume succeeds");
+    let recorded = state
+        .sessions
+        .sessions
+        .lock()
+        .expect("session map lock")
+        .get("r-recorded")
+        .expect("the resumed session's mailbox")
+        .declared_options();
+    assert_eq!(
+        recorded.reasoning_effort, None,
+        "a recorded selection without an effort means the provider default"
     );
     lifecycle_teardown(&state, service);
 }

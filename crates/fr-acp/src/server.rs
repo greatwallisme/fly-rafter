@@ -20,13 +20,13 @@ use fr_wire::acp::{
     SetSessionConfigResult,
 };
 use fr_wire::event::SessionEvent;
-use fr_wire::services::{agent, mcp, session_persistence};
+use fr_wire::services::{agent, fs, mcp, session_persistence};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::engine::{Connection, RequestToken};
 use crate::link::Link;
-use crate::model_control::{ModelControl, Selection};
+use crate::model_control::{ModelControl, Selection, recorded_selection};
 use crate::session::Session;
 
 /// The ACP bridge implementation identity (the dsh brand string).
@@ -46,28 +46,33 @@ fn initial_selection(provider: Option<&str>, model: Option<&str>) -> Option<Sele
     }
 }
 
-/// Restores the latest logged route before falling back to the
-/// deployment config (the dsh `selectionFor`).
-fn selection_for(logged: Option<&Value>, fallback: Option<Selection>) -> Option<Selection> {
-    let Some(logged) = logged else {
-        return fallback;
-    };
-    let provider = logged.pointer("/config/provider").and_then(Value::as_str)?;
-    let model = logged.pointer("/config/model").and_then(Value::as_str)?;
-    let effort = logged
-        .pointer("/config/reasoningEffort")
-        .and_then(Value::as_str);
-    let adapter_default = logged
-        .pointer("/adapterDefaults/reasoningEffort")
-        .and_then(Value::as_bool)
-        == Some(true);
-    Some(Selection {
-        provider: provider.to_owned(),
-        model: model.to_owned(),
-        reasoning_effort: match effort {
-            Some(effort) if !adapter_default => Some(effort.to_owned()),
-            _ => None,
-        },
+/// One resume payload carrying the recorded selection as authoritative
+/// (the agent loop does not continue a logged header effort over it).
+fn resume_payload(session_id: &str, selection: Option<&Selection>) -> Value {
+    let mut payload = json!({
+        "sessionId": session_id,
+        "selectionRecorded": true,
+    });
+    if let Some(selection) = selection {
+        payload["provider"] = Value::String(selection.provider.clone());
+        payload["model"] = Value::String(selection.model.clone());
+        if let Some(effort) = &selection.reasoning_effort {
+            payload["reasoningEffort"] = Value::String(effort.clone());
+        }
+    }
+    payload
+}
+
+/// Extracts one fs body-level `{error: {code, message}}` refusal detail.
+fn fs_reply_error(reply: &Value) -> Option<String> {
+    let error = reply.get("error")?.as_object()?;
+    let code = error.get("code").and_then(Value::as_str);
+    let message = error.get("message").and_then(Value::as_str);
+    Some(match (code, message) {
+        (Some(code), Some(message)) => format!("{code}: {message}"),
+        (Some(code), None) => code.to_owned(),
+        (None, Some(message)) => message.to_owned(),
+        (None, None) => "fs refused the request".to_owned(),
     })
 }
 
@@ -382,13 +387,14 @@ impl Server {
             RpcError::invalid_params(&format!("session/new params are invalid: {error}"))
         })?;
         Self::validate_workspace(&params.cwd, params.additional_directories.as_ref())?;
+        let cwd = self.canonical_workspace(&params.cwd)?;
         let servers = crate::mcp::resolve_servers(&params.mcp_servers, &params.cwd)
             .map_err(|error| RpcError::invalid_params(&error))?;
         let session_id = Uuid::new_v4().to_string();
         let mut create = json!({
             "sessionId": session_id,
-            "cwd": params.cwd,
-            "meta": { "cwd": params.cwd },
+            "cwd": cwd,
+            "meta": { "cwd": cwd },
         });
         if let Some(provider) = &self.provider {
             create["provider"] = Value::String(provider.clone());
@@ -407,6 +413,7 @@ impl Server {
         }
         let model = Arc::new(ModelControl::new(
             Arc::clone(&self.link),
+            session_id.clone(),
             initial_selection(self.provider.as_deref(), self.model.as_deref()),
         ));
         let session = Session::new(
@@ -460,6 +467,53 @@ impl Server {
         serde_json::to_value(&result).map_err(|error| {
             RpcError::internal_error(&format!("session/new encode failed: {error}"))
         })
+    }
+
+    /// Resolves the requested workspace into the canonical spelling the
+    /// Session header records (the dsh `fs.resolve` + `fs.processPath`).
+    fn canonical_workspace(&self, cwd: &str) -> Result<String, RpcError> {
+        let reply = self
+            .link
+            .require(
+                fs::SERVICE_NAME,
+                fs::METHOD_RESOLVE,
+                &json!({ "path": cwd }),
+            )
+            .map_err(|error| {
+                RpcError::internal_error(&format!("session/new workspace resolve failed: {error}"))
+            })?;
+        if let Some(detail) = fs_reply_error(&reply) {
+            return Err(RpcError::internal_error(&format!(
+                "session/new workspace resolve failed: {detail}"
+            )));
+        }
+        let target = reply.get("target").cloned().ok_or_else(|| {
+            RpcError::internal_error("session/new workspace resolve reply carries no target")
+        })?;
+        let reply = self
+            .link
+            .require(
+                fs::SERVICE_NAME,
+                fs::METHOD_PROCESS_PATH,
+                &json!({ "target": target }),
+            )
+            .map_err(|error| {
+                RpcError::internal_error(&format!(
+                    "session/new workspace process-path failed: {error}"
+                ))
+            })?;
+        if let Some(detail) = fs_reply_error(&reply) {
+            return Err(RpcError::internal_error(&format!(
+                "session/new workspace process-path failed: {detail}"
+            )));
+        }
+        reply
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                RpcError::internal_error("session/new workspace process-path reply carries no path")
+            })
     }
 
     /// Disposes one unpublished agent (the rollback path).
@@ -586,10 +640,6 @@ impl Server {
                 .activating
                 .contains(session_id)
             || header.get("origin").and_then(Value::as_str) == Some("subagent")
-            || header
-                .get("parentSession")
-                .and_then(Value::as_str)
-                .is_some_and(|parent| !parent.is_empty())
         {
             return None;
         }
@@ -688,6 +738,17 @@ impl Server {
         outcome
     }
 
+    /// The selection a resumed session runs under: its recorded model
+    /// selection, else the deployment fallback.
+    fn resume_selection(&self, session_id: &str) -> Result<Option<Selection>, RpcError> {
+        let recorded = recorded_selection(self.link.as_ref(), session_id).map_err(|error| {
+            RpcError::internal_error(&format!(
+                "session/resume model selection read failed: {error}"
+            ))
+        })?;
+        Ok(recorded.or_else(|| initial_selection(self.provider.as_deref(), self.model.as_deref())))
+    }
+
     /// The resume body behind the activating guard.
     fn resume_body(&self, params: &ResumeSessionParams) -> Result<Value, RpcError> {
         let session_id = &params.session_id;
@@ -700,12 +761,7 @@ impl Server {
                 "session is not resumable: {session_id}"
             )));
         };
-        if header.get("origin").and_then(Value::as_str) == Some("subagent")
-            || header
-                .get("parentSession")
-                .and_then(Value::as_str)
-                .is_some_and(|parent| !parent.is_empty())
-        {
+        if header.get("origin").and_then(Value::as_str) == Some("subagent") {
             return Err(RpcError::invalid_params(&format!(
                 "session is not resumable: {session_id}"
             )));
@@ -719,19 +775,8 @@ impl Server {
         }
         let servers = crate::mcp::resolve_servers(&params.mcp_servers, &params.cwd)
             .map_err(|error| RpcError::invalid_params(&error))?;
-        let logged = self.persisted_request_header(session_id)?;
-        let selection = selection_for(
-            logged.as_ref(),
-            initial_selection(self.provider.as_deref(), self.model.as_deref()),
-        );
-        let mut resume = json!({ "sessionId": session_id });
-        if let Some(selection) = &selection {
-            resume["provider"] = Value::String(selection.provider.clone());
-            resume["model"] = Value::String(selection.model.clone());
-            if let Some(effort) = &selection.reasoning_effort {
-                resume["reasoningEffort"] = Value::String(effort.clone());
-            }
-        }
+        let selection = self.resume_selection(session_id)?;
+        let resume = resume_payload(session_id, selection.as_ref());
         self.link
             .require(agent::SERVICE_NAME, agent::METHOD_RESUME, &resume)
             .map_err(|error| {
@@ -743,7 +788,11 @@ impl Server {
                 "connection closed during session/resume",
             ));
         }
-        let model = Arc::new(ModelControl::new(Arc::clone(&self.link), selection));
+        let model = Arc::new(ModelControl::new(
+            Arc::clone(&self.link),
+            session_id.clone(),
+            initial_selection(self.provider.as_deref(), self.model.as_deref()),
+        ));
         let session = Session::new(
             session_id.clone(),
             Arc::clone(&self.link),
@@ -783,24 +832,6 @@ impl Server {
         serde_json::to_value(&result).map_err(|error| {
             RpcError::internal_error(&format!("session/resume encode failed: {error}"))
         })
-    }
-
-    /// The stored log's latest route header (`PERSISTED_REQUEST_HEADER`).
-    fn persisted_request_header(&self, session_id: &str) -> Result<Option<Value>, RpcError> {
-        let reply = self
-            .link
-            .require(
-                session_persistence::SERVICE_NAME,
-                session_persistence::METHOD_PERSISTED_REQUEST_HEADER,
-                &json!({ "id": session_id }),
-            )
-            .map_err(|error| {
-                RpcError::internal_error(&format!("persisted request-header read failed: {error}"))
-            })?;
-        Ok(reply
-            .get("header")
-            .cloned()
-            .filter(|value| !value.is_null()))
     }
 
     /// `session/close`: cancel, drain, dispose descendants, flush, and
@@ -965,567 +996,4 @@ impl Server {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        Cursor, after_cursor, decode_cursor, encode_cursor, same_directory, selection_for,
-    };
-    use crate::model_control::Selection;
-    use serde_json::json;
-
-    #[test]
-    fn cursors_round_trip_canonically_and_refuse_tampering() {
-        let cursor = Cursor {
-            created_at: 1_700_000_000_000,
-            session_id: "session-1".to_owned(),
-        };
-        let encoded = encode_cursor(&cursor);
-        assert!(!encoded.contains('='), "base64url is unpadded");
-        assert_eq!(decode_cursor(&encoded).expect("decode"), cursor);
-        let mut tampered = encoded;
-        tampered.push('A');
-        decode_cursor(&tampered).expect_err("tampered cursor");
-        decode_cursor("bad+char").expect_err("bad alphabet");
-        decode_cursor("").expect_err("empty cursor");
-    }
-
-    #[test]
-    fn cursor_order_is_newest_first_with_byte_tiebreak() {
-        let cursor = Cursor {
-            created_at: 10,
-            session_id: "b".to_owned(),
-        };
-        let older = super::ListEntry {
-            session_id: "z".to_owned(),
-            cwd: "/w".to_owned(),
-            created_at: 9,
-        };
-        let newer = super::ListEntry {
-            session_id: "a".to_owned(),
-            cwd: "/w".to_owned(),
-            created_at: 11,
-        };
-        let same_time_after = super::ListEntry {
-            session_id: "c".to_owned(),
-            cwd: "/w".to_owned(),
-            created_at: 10,
-        };
-        let same_time_before = super::ListEntry {
-            session_id: "a".to_owned(),
-            cwd: "/w".to_owned(),
-            created_at: 10,
-        };
-        assert!(after_cursor(&older, &cursor));
-        assert!(!after_cursor(&newer, &cursor));
-        assert!(after_cursor(&same_time_after, &cursor));
-        assert!(!after_cursor(&same_time_before, &cursor));
-    }
-
-    #[test]
-    fn directories_compare_physically_then_lexically() {
-        let temp = std::env::temp_dir();
-        let path = temp.to_string_lossy().into_owned();
-        assert!(same_directory(Some(&path), &path));
-        assert!(!same_directory(None, &path));
-        assert!(same_directory(Some("/work/a/../a"), "/work/a"));
-        assert!(!same_directory(Some("/work/a"), "/work/b"));
-    }
-
-    #[test]
-    fn selection_prefers_the_logged_route_but_drops_materialized_defaults() {
-        let fallback = Some(Selection {
-            provider: "p".to_owned(),
-            model: "m".to_owned(),
-            reasoning_effort: None,
-        });
-        assert_eq!(selection_for(None, fallback.clone()), fallback);
-        let logged = json!({
-            "config": { "provider": "x", "model": "y", "reasoningEffort": "high" },
-            "adapterDefaults": { "reasoningEffort": true }
-        });
-        assert_eq!(
-            selection_for(Some(&logged), fallback.clone())
-                .and_then(|selection| selection.reasoning_effort),
-            None,
-            "a materialized adapter default is not a caller selection"
-        );
-        let explicit = json!({
-            "config": { "provider": "x", "model": "y", "reasoningEffort": "high" }
-        });
-        assert_eq!(
-            selection_for(Some(&explicit), fallback)
-                .and_then(|selection| selection.reasoning_effort),
-            Some("high".to_owned())
-        );
-    }
-
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    use crate::config::Config;
-    use crate::engine::{Connection, LineWriter, RecordingWriter};
-    use crate::link::ScriptedLink;
-    use fr_wire::acp::Id;
-    use fr_wire::services::{agent, llm, mcp, session_persistence, subagents};
-    use serde_json::Value;
-
-    /// One scripted host for the server handlers: creation, flush,
-    /// listing, resume, mounts, and the live probe.
-    fn host_link(rows: serde_json::Value, logged: serde_json::Value) -> Arc<ScriptedLink> {
-        ScriptedLink::new(move |service, method, payload| match (service, method) {
-            (
-                agent::SERVICE_NAME,
-                agent::METHOD_CREATE
-                | agent::METHOD_RESUME
-                | agent::METHOD_DISPOSE
-                | agent::METHOD_CANCEL
-                | agent::METHOD_SET_OPTIONS,
-            )
-            | (mcp::SERVICE_NAME, mcp::METHOD_MOUNT | mcp::METHOD_UNMOUNT)
-            | (subagents::SERVICE_NAME, subagents::METHOD_DRAIN_DESCENDANTS) => Ok(json!({})),
-            (agent::SERVICE_NAME, agent::METHOD_LIVE) => Ok(json!({ "live": false })),
-            (agent::SERVICE_NAME, agent::METHOD_LIVE_SET) => {
-                // Every asked id is dead: the batch arm answers the same
-                // shape the single probe's "not live" does.
-                let live = payload
-                    .get("sessionIds")
-                    .and_then(Value::as_array)
-                    .map(|ids| {
-                        ids.iter()
-                            .filter_map(Value::as_str)
-                            .map(|id| (id.to_owned(), Value::Bool(false)))
-                            .collect::<serde_json::Map<String, Value>>()
-                    })
-                    .unwrap_or_default();
-                Ok(json!({ "live": live }))
-            }
-            (session_persistence::SERVICE_NAME, session_persistence::METHOD_SESSION_FLUSH) => {
-                Ok(json!({ "participated": true }))
-            }
-            (session_persistence::SERVICE_NAME, session_persistence::METHOD_SESSION_READ) => {
-                Ok(json!({ "events": [] }))
-            }
-            (session_persistence::SERVICE_NAME, session_persistence::METHOD_PERSISTED_LIST) => {
-                Ok(json!({ "sessions": rows }))
-            }
-            (
-                session_persistence::SERVICE_NAME,
-                session_persistence::METHOD_PERSISTED_REQUEST_HEADER,
-            ) => Ok(json!({ "header": logged })),
-            (subagents::SERVICE_NAME, subagents::METHOD_WAIT_FOR_CHILDREN) => {
-                Ok(json!({ "progressing": false }))
-            }
-            (llm::SERVICE_NAME, llm::METHOD_LIST_PROVIDERS) => Ok(json!({
-                "providers": [{ "id": "alpha", "name": "Alpha" }]
-            })),
-            (llm::SERVICE_NAME, llm::METHOD_LIST_MODELS) => Ok(json!({
-                "models": [{ "id": "a-1", "name": "A One" }]
-            })),
-            (llm::SERVICE_NAME, llm::METHOD_RESOLVE_MODEL_INFO) => Ok(json!({
-                "provider": payload["provider"],
-                "id": payload["model"],
-                "name": "A One",
-                "inputModalities": ["text"],
-                "reasoning": { "efforts": [{ "id": "low", "name": "Low" }] }
-            })),
-            _ => Err(format!("unscripted {service}/{method}")),
-        })
-    }
-
-    /// One server over a scripted host and a recording writer.
-    fn server_at(
-        link: Arc<ScriptedLink>,
-        config: &Config,
-    ) -> (Arc<super::Server>, Arc<RecordingWriter>) {
-        let writer = RecordingWriter::new();
-        let line_writer: Arc<dyn LineWriter> = Arc::clone(&writer) as Arc<dyn LineWriter>;
-        let connection = Arc::new(Connection::new(line_writer));
-        let service: Arc<dyn crate::link::Link> = link;
-        (super::Server::new(service, connection, config), writer)
-    }
-
-    /// The default server (no deployment route, declared page size).
-    fn server_with(link: Arc<ScriptedLink>) -> (Arc<super::Server>, Arc<RecordingWriter>) {
-        server_at(link, &Config::default())
-    }
-
-    #[test]
-    fn new_session_publishes_with_the_complete_config_options() {
-        let (server, _writer) = server_with(host_link(json!([]), json!(null)));
-        let result = server
-            .new_session(&json!({ "cwd": "/", "mcpServers": [] }))
-            .expect("the session publishes");
-        let session_id = result["sessionId"].as_str().expect("the session id");
-        assert_eq!(result["configOptions"], json!([]));
-        assert!(
-            server.session(session_id).is_some(),
-            "the created session is retained"
-        );
-        assert_eq!(server.state.lock().expect("state lock").sessions.len(), 1);
-        server.shutdown();
-    }
-
-    #[test]
-    fn new_session_refuses_before_publishing_invalid_declarations() {
-        let link = host_link(json!([]), json!(null));
-        let (server, _writer) = server_with(Arc::clone(&link));
-        let error = server
-            .new_session(&json!({ "cwd": "relative", "mcpServers": [] }))
-            .expect_err("a relative cwd refuses");
-        assert!(error.message.contains("cwd must be an absolute path"));
-        let error = server
-            .new_session(&json!({
-                "cwd": "/",
-                "mcpServers": [
-                    { "name": "dup", "command": "/bin/true" },
-                    { "name": "dup", "command": "/bin/true" }
-                ]
-            }))
-            .expect_err("duplicate MCP names refuse");
-        assert!(error.message.contains("duplicate"), "{error:?}");
-        assert!(
-            !link.calls().iter().any(|(service, method, _)| {
-                service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
-            }),
-            "no agent was created before validation"
-        );
-        assert!(
-            server.state.lock().expect("state lock").sessions.is_empty(),
-            "no session was published"
-        );
-        server.shutdown();
-    }
-
-    #[test]
-    fn list_sessions_filters_and_pages_newest_first() {
-        let rows = json!([
-            { "header": { "id": "s-new", "cwd": "/w", "createdAt": 30 } },
-            { "header": { "id": "s-old", "cwd": "/w", "createdAt": 10 } },
-            { "header": { "id": "s-mid", "cwd": "/w", "createdAt": 20 } },
-            { "header": { "id": "s-sub", "cwd": "/w", "createdAt": 40, "origin": "subagent" } },
-            { "header": { "id": "s-child", "cwd": "/w", "createdAt": 41, "parentSession": "p" } },
-            { "header": { "id": "s-relative", "cwd": "rel", "createdAt": 42 } },
-            { "header": { "id": "s-no-cwd", "createdAt": 43 } }
-        ]);
-        let (server, _writer) = server_at(
-            host_link(rows, json!(null)),
-            &Config {
-                session_list_page_size: 2,
-                ..Config::default()
-            },
-        );
-        let first = server.list_sessions(&json!({})).expect("page one");
-        assert_eq!(
-            first["sessions"],
-            json!([
-                { "sessionId": "s-new", "cwd": "/w" },
-                { "sessionId": "s-mid", "cwd": "/w" }
-            ]),
-            "filtered, newest first, page-sized"
-        );
-        let cursor = first["nextCursor"].as_str().expect("the next cursor");
-        let second = server
-            .list_sessions(&json!({ "cursor": cursor }))
-            .expect("page two");
-        assert_eq!(
-            second["sessions"],
-            json!([{ "sessionId": "s-old", "cwd": "/w" }])
-        );
-        assert!(
-            second["nextCursor"].is_null(),
-            "the last page carries no cursor"
-        );
-        server.shutdown();
-        // Same-instant entries break the tie by session-id byte order.
-        let ties = json!([
-            { "header": { "id": "b", "cwd": "/w", "createdAt": 5 } },
-            { "header": { "id": "a", "cwd": "/w", "createdAt": 5 } },
-            { "header": { "id": "c", "cwd": "/w", "createdAt": 6 } }
-        ]);
-        let (tie_server, _tie_writer) = server_with(host_link(ties, json!(null)));
-        let ordered = tie_server.list_sessions(&json!({})).expect("the tie order");
-        assert_eq!(
-            ordered["sessions"],
-            json!([
-                { "sessionId": "c", "cwd": "/w" },
-                { "sessionId": "a", "cwd": "/w" },
-                { "sessionId": "b", "cwd": "/w" }
-            ])
-        );
-        tie_server.shutdown();
-    }
-
-    /// The listing filters live sessions with ONE batch liveness call:
-    /// the per-header probe it replaced cost a cross-plugin round trip per
-    /// stored row.
-    #[test]
-    fn list_sessions_asks_liveness_once_for_the_whole_page() {
-        let rows = json!([
-            { "header": { "id": "s-live", "cwd": "/w", "createdAt": 30 } },
-            { "header": { "id": "s-dead", "cwd": "/w", "createdAt": 20 } },
-            { "header": { "id": "s-also-dead", "cwd": "/w", "createdAt": 10 } }
-        ]);
-        let link = ScriptedLink::new(move |service, method, payload| {
-            match (service, method) {
-                (agent::SERVICE_NAME, agent::METHOD_LIVE_SET) => {
-                    // One id is live; the other two are not.
-                    let live = payload
-                        .get("sessionIds")
-                        .and_then(Value::as_array)
-                        .map(|ids| {
-                            ids.iter()
-                                .filter_map(Value::as_str)
-                                .map(|id| (id.to_owned(), Value::Bool(id == "s-live")))
-                                .collect::<serde_json::Map<String, Value>>()
-                        })
-                        .unwrap_or_default();
-                    Ok(json!({ "live": live }))
-                }
-                (session_persistence::SERVICE_NAME, session_persistence::METHOD_PERSISTED_LIST) => {
-                    Ok(json!({ "sessions": rows }))
-                }
-                _ => Err(format!("unscripted {service}/{method}")),
-            }
-        });
-        let (server, _writer) = server_with(Arc::clone(&link));
-        let page = server.list_sessions(&json!({})).expect("the listing");
-        assert_eq!(
-            page["sessions"],
-            json!([
-                { "sessionId": "s-dead", "cwd": "/w" },
-                { "sessionId": "s-also-dead", "cwd": "/w" }
-            ]),
-            "the live session is filtered out of the listing"
-        );
-        let calls = link.calls();
-        assert_eq!(
-            calls
-                .iter()
-                .filter(|(service, method, _)| {
-                    service == agent::SERVICE_NAME && *method == agent::METHOD_LIVE_SET
-                })
-                .count(),
-            1,
-            "the batch arm answers the whole page"
-        );
-        assert!(
-            !calls.iter().any(|(service, method, _)| {
-                service == agent::SERVICE_NAME && *method == agent::METHOD_LIVE
-            }),
-            "no per-header probe remains"
-        );
-        let batch = calls
-            .iter()
-            .find(|(service, method, _)| {
-                service == agent::SERVICE_NAME && *method == agent::METHOD_LIVE_SET
-            })
-            .map(|(_, _, payload)| payload)
-            .expect("the batch call");
-        assert_eq!(
-            batch["sessionIds"],
-            json!(["s-live", "s-dead", "s-also-dead"]),
-            "the batch carries the plausible candidates in stored order"
-        );
-        server.shutdown();
-    }
-
-    /// A refused batch chunk falls back to the per-id probe for its ids, so
-    /// one failed call cannot fail the whole listing open (a live session
-    /// would otherwise be listed as resumable).
-    #[test]
-    fn a_refused_liveness_batch_falls_back_to_the_single_probe() {
-        let rows = json!([
-            { "header": { "id": "s-live", "cwd": "/w", "createdAt": 30 } },
-            { "header": { "id": "s-dead", "cwd": "/w", "createdAt": 20 } }
-        ]);
-        let link = ScriptedLink::new(move |service, method, payload| match (service, method) {
-            (agent::SERVICE_NAME, agent::METHOD_LIVE_SET) => {
-                Err("live-set is not served by this host".to_owned())
-            }
-            (agent::SERVICE_NAME, agent::METHOD_LIVE) => {
-                let live = payload["sessionId"] == "s-live";
-                Ok(json!({ "live": live }))
-            }
-            (session_persistence::SERVICE_NAME, session_persistence::METHOD_PERSISTED_LIST) => {
-                Ok(json!({ "sessions": rows }))
-            }
-            _ => Err(format!("unscripted {service}/{method}")),
-        });
-        let (server, _writer) = server_with(Arc::clone(&link));
-        let page = server.list_sessions(&json!({})).expect("the listing");
-        assert_eq!(
-            page["sessions"],
-            json!([{ "sessionId": "s-dead", "cwd": "/w" }]),
-            "the live session is still filtered out through the fallback probe"
-        );
-        assert!(
-            link.calls().iter().any(|(service, method, _)| {
-                service == agent::SERVICE_NAME && *method == agent::METHOD_LIVE
-            }),
-            "the fallback probe ran"
-        );
-        server.shutdown();
-    }
-
-    #[test]
-    fn list_sessions_refuses_tampered_cursors_and_filters_by_cwd() {
-        let rows = json!([
-            { "header": { "id": "s-a", "cwd": "/w", "createdAt": 10 } },
-            { "header": { "id": "s-b", "cwd": "/other", "createdAt": 20 } }
-        ]);
-        let (server, _writer) = server_with(host_link(rows, json!(null)));
-        let mut tampered = encode_cursor(&Cursor {
-            created_at: 10,
-            session_id: "s-a".to_owned(),
-        });
-        tampered.push('A');
-        let error = server
-            .list_sessions(&json!({ "cursor": tampered }))
-            .expect_err("a tampered cursor refuses");
-        assert!(error.message.contains("cursor is invalid"));
-        let error = server
-            .list_sessions(&json!({ "cwd": "relative" }))
-            .expect_err("a relative filter refuses");
-        assert!(error.message.contains("cwd must be an absolute path"));
-        let filtered = server
-            .list_sessions(&json!({ "cwd": "/w" }))
-            .expect("the cwd filter");
-        assert_eq!(
-            filtered["sessions"],
-            json!([{ "sessionId": "s-a", "cwd": "/w" }])
-        );
-        server.shutdown();
-    }
-
-    #[test]
-    fn resume_restores_the_logged_route_without_replaying_updates() {
-        let rows = json!([{ "header": { "id": "s1", "cwd": "/w", "createdAt": 1 } }]);
-        let logged = json!({
-            "config": { "provider": "alpha", "model": "a-1" },
-            "adapterDefaults": { "reasoningEffort": true }
-        });
-        let link = host_link(rows, logged);
-        let (server, writer) = server_with(Arc::clone(&link));
-        let result = server
-            .resume_session(&json!({ "sessionId": "s1", "cwd": "/w", "mcpServers": [] }))
-            .expect("the session resumes");
-        assert!(
-            result["configOptions"].is_array(),
-            "the option state returns"
-        );
-        assert!(server.session("s1").is_some(), "the session is published");
-        let resumed = link
-            .calls()
-            .into_iter()
-            .find(|(service, method, _)| {
-                service == agent::SERVICE_NAME && *method == agent::METHOD_RESUME
-            })
-            .expect("the resume call");
-        assert_eq!(resumed.2["provider"], json!("alpha"));
-        assert_eq!(resumed.2["model"], json!("a-1"));
-        assert!(
-            !resumed
-                .2
-                .get("reasoningEffort")
-                .is_some_and(serde_json::Value::is_string),
-            "a materialized adapter default is not replayed: {resumed:?}"
-        );
-        assert!(
-            writer
-                .lines()
-                .iter()
-                .all(|line| !line.contains("session/update")),
-            "resume does not replay pre-resume updates"
-        );
-        server.shutdown();
-    }
-
-    #[test]
-    fn resume_refuses_active_subagent_and_fork_sessions() {
-        let rows = json!([
-            { "header": { "id": "s-active", "cwd": "/w", "createdAt": 1 } },
-            { "header": { "id": "s-sub", "cwd": "/w", "createdAt": 2, "origin": "subagent" } },
-            { "header": { "id": "s-fork", "cwd": "/w", "createdAt": 3, "parentSession": "p" } },
-            { "header": { "id": "s-cwd", "cwd": "/w", "createdAt": 4 } }
-        ]);
-        let link = host_link(rows, json!(null));
-        let (server, _writer) = server_with(link);
-        let created = server
-            .new_session(&json!({ "cwd": "/", "mcpServers": [] }))
-            .expect("the active session");
-        let active_id = created["sessionId"].as_str().expect("id");
-        let error = server
-            .resume_session(&json!({ "sessionId": active_id, "cwd": "/", "mcpServers": [] }))
-            .expect_err("an active session refuses");
-        assert!(error.message.contains("already active"));
-        for session_id in ["s-sub", "s-fork"] {
-            let error = server
-                .resume_session(&json!({ "sessionId": session_id, "cwd": "/w", "mcpServers": [] }))
-                .expect_err("a child session refuses");
-            assert!(
-                error.message.contains("not resumable"),
-                "{session_id}: {error:?}"
-            );
-        }
-        let error = server
-            .resume_session(&json!({ "sessionId": "s-cwd", "cwd": "/elsewhere", "mcpServers": [] }))
-            .expect_err("a mismatched cwd refuses");
-        assert!(error.message.contains("cwd does not match"));
-        server.shutdown();
-    }
-
-    #[test]
-    fn approval_asks_gate_and_round_trip_through_the_client() {
-        let (server, writer) = server_with(host_link(json!([]), json!(null)));
-        let created = server
-            .new_session(&json!({ "cwd": "/", "mcpServers": [] }))
-            .expect("the session");
-        let session_id = created["sessionId"].as_str().expect("id").to_owned();
-        assert_eq!(
-            server
-                .approval_ask(&json!({ "agent": session_id }))
-                .expect("a call without an id delegates"),
-            json!({ "answer": "delegate" })
-        );
-        assert_eq!(
-            server
-                .approval_ask(&json!({ "agent": "ghost", "call_id": "c" }))
-                .expect("a foreign session delegates"),
-            json!({ "answer": "delegate" })
-        );
-        let conn = Arc::clone(&server.conn);
-        let ask_server = Arc::clone(&server);
-        let ask_id = session_id;
-        let responder = std::thread::spawn(move || {
-            ask_server.approval_ask(&json!({ "agent": ask_id, "call_id": "call-1" }))
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let request = loop {
-            if let Some(line) = writer
-                .lines()
-                .into_iter()
-                .find(|line| line.contains("session/request_permission"))
-            {
-                break line;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the permission request goes down"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        let frame: serde_json::Value = serde_json::from_str(&request).expect("the frame");
-        let request_id: Id = serde_json::from_value(frame["id"].clone()).expect("the request id");
-        assert_eq!(frame["params"]["options"][0]["kind"], "allow_once");
-        assert_eq!(frame["params"]["options"][1]["kind"], "reject_once");
-        conn.route_response(
-            &request_id,
-            Ok(json!({ "outcome": "selected", "optionId": "allow-once" })),
-        );
-        let answer = responder
-            .join()
-            .expect("the ask thread")
-            .expect("the answer");
-        assert_eq!(answer, json!({ "answer": "allowed-once" }));
-        server.shutdown();
-    }
-}
+mod handler_tests;

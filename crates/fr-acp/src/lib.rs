@@ -12,8 +12,8 @@
 //!
 //! The wire vocabulary is the shared `fr_wire::acp` module; every other
 //! cross-plugin need rides the service faces (`agent`, `llm`,
-//! `session-persistence`, `subagents`, `attachments`, `approval`,
-//! `token-meter`, `mcp`).
+//! `session-persistence`, `session-projections`, `subagents`,
+//! `attachments`, `approval`, `token-meter`, `mcp`, `fs`).
 
 pub mod codec;
 pub mod config;

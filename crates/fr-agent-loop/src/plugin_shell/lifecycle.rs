@@ -612,6 +612,7 @@ pub(super) fn resume_session_driver(state: &ShellState, payload: &[u8]) -> Resul
             Ok,
         )?;
     let session_id = request.session_id;
+    let selection_recorded = request.selection_recorded;
     let mut options = AgentOptions {
         provider: request.provider,
         model: request.model,
@@ -622,7 +623,10 @@ pub(super) fn resume_session_driver(state: &ShellState, payload: &[u8]) -> Resul
     // when the resume names the route but no effort — the resume's
     // options are not a pick, and `selection.current = picked ??
     // loggedHeader.config` keeps the logged selection, effort included.
-    if let Some(effort) = continued_effort(&outbound, &session_id, &options) {
+    // A recorded-selection resume (the dsh `AgentModel.current()` value)
+    // is authoritative instead: its effort presence/absence is the choice.
+    if !selection_recorded && let Some(effort) = continued_effort(&outbound, &session_id, &options)
+    {
         options.reasoning_effort = Some(effort);
     }
     attach_session_driver(state, &session_id, &cwd, options, "resume")
