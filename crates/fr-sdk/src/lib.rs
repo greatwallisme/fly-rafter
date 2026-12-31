@@ -26,6 +26,7 @@ pub mod link;
 pub mod notify;
 pub mod outbound;
 pub mod plugin_shell;
+pub mod presets;
 pub mod query;
 pub mod server;
 pub mod session;

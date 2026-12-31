@@ -126,6 +126,7 @@ struct MockMessages {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     port: u16,
+    requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl MockMessages {
@@ -137,6 +138,8 @@ impl MockMessages {
             .expect("the mock goes nonblocking");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let requests_sink = Arc::clone(&requests);
         let handle = std::thread::spawn(move || {
             let mut served = 0_usize;
             while !stop_thread.load(Ordering::Acquire) {
@@ -156,6 +159,10 @@ impl MockMessages {
                         common::answer_model_listing(&mut stream);
                         continue;
                     }
+                    requests_sink
+                        .lock()
+                        .expect("requests lock")
+                        .push(request.clone());
                     let body = bodies[served.min(bodies.len() - 1)];
                     common::answer_scripted(&mut stream, body);
                     served += 1;
@@ -168,7 +175,13 @@ impl MockMessages {
             stop,
             handle: Some(handle),
             port,
+            requests,
         }
+    }
+
+    /// The model request bodies received so far.
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().expect("requests lock").clone()
     }
 
     fn base_url(&self) -> String {
@@ -321,9 +334,14 @@ impl FrameLog {
 impl SdkClient {
     /// Spawns the entry over the isolated home and the mock endpoint.
     fn spawn(home: &TempHome, base_url: &str) -> Self {
+        Self::spawn_profile(home, base_url, "sdk")
+    }
+
+    /// Spawns one named profile (the sdk-preset twin) over the mock.
+    fn spawn_profile(home: &TempHome, base_url: &str, profile: &str) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fr"));
         command
-            .arg("sdk")
+            .arg(profile)
             .env("FR_HOME", home.path())
             .env("DEEPSEEK_API_KEY", "test-key")
             .env("DEEPSEEK_BASE_URL", base_url)
@@ -891,5 +909,186 @@ fn sdk_entry_help_eof_and_dump() {
     assert!(
         !stdout.contains("headless-entry") && !stdout.contains("acp-entry"),
         "only the sdk entry row mounts: {stdout}"
+    );
+}
+
+/// The sdk-preset profile: help prints the SDK usage and the default dump
+/// carries the preset-enabled SDK entry row.
+#[test]
+fn sdk_preset_profile_help_and_dump() {
+    require_artifacts();
+    let home = TempHome::new("entry-preset");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_fr"))
+        .arg("sdk-preset")
+        .arg("--help")
+        .env("FR_HOME", home.path())
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(output.status.code(), Some(0), "help exits zero");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Usage: fr sdk [--help]"),
+        "the help prints the sdk usage: {stdout}"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_fr"))
+        .arg("dump-config")
+        .arg("--profile")
+        .arg("sdk-preset")
+        .arg("--default-only")
+        .env("FR_HOME", home.path())
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the sdk-preset dump succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("sdk-entry"),
+        "the sdk row is dumped: {stdout}"
+    );
+    assert!(
+        stdout.contains("fr-sdk"),
+        "the sdk plugin is dumped: {stdout}"
+    );
+    assert!(
+        stdout.contains("agent-presets: true"),
+        "the sdk-preset layer enables agent presets: {stdout}"
+    );
+    assert!(
+        !stdout.contains("headless-entry") && !stdout.contains("acp-entry"),
+        "only the sdk entry row mounts: {stdout}"
+    );
+}
+
+/// The first model request's tool names (parsed from the captured body).
+fn first_model_request_tools(mock: &MockMessages) -> Vec<String> {
+    let requests = mock.requests();
+    let request = requests
+        .first()
+        .expect("the first model request was captured");
+    let body = request
+        .split_once("\r\n\r\n")
+        .map_or(request.as_str(), |(_, body)| body);
+    let parsed: Value = serde_json::from_str(body).expect("the model request body is JSON");
+    parsed["tools"]
+        .as_array()
+        .expect("the model request lists tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Recursively collects one home's `session.v4.jsonl` artifacts.
+fn collect_session_logs(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_session_logs(&path, found);
+        } else if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("session.v4.jsonl"))
+        {
+            found.push(path);
+        }
+    }
+}
+
+/// The sdk-preset profile over the real composition: a session created by
+/// the SDK server records the registry default preset in its header.
+#[test]
+fn sdk_preset_profile_composes_sessions_from_the_preset_registry() {
+    require_artifacts();
+    let mock = MockMessages::spawn_scripted(vec![TEXT_BODY]);
+    let home = TempHome::new("preset-flow");
+    let mut client = SdkClient::spawn_profile(&home, &mock.base_url(), "sdk-preset");
+    client.request(
+        "r1",
+        "initialize",
+        &json!({
+            "cwd": home.path(),
+            "provider": "deepseek-official",
+            "model": "deepseek-flash"
+        }),
+    );
+    let log = client.frames.wait_for("the initialize response", |frame| {
+        frame["id"] == json!("r1") && frame.get("result").is_some()
+    });
+    SdkClient::response_of(&log, "r1");
+    client.request(
+        "r2",
+        "session/prompt",
+        &json!({
+            "sessionId": "sdk-preset-e2e",
+            "contentBlocks": [{ "type": "text", "text": "say hi" }]
+        }),
+    );
+    client
+        .frames
+        .wait_for("the prompt response", |frame| frame["id"] == json!("r2"));
+    client.frames.wait_for("the assistant text event", |frame| {
+        frame["method"] == json!("session.event")
+            && serde_json::to_string(&frame["params"]["event"]["data"])
+                .is_ok_and(|data| data.contains("mocked answer"))
+    });
+    client.request(
+        "r3",
+        "session/wait",
+        &json!({ "sessionId": "sdk-preset-e2e" }),
+    );
+    let log = client
+        .frames
+        .wait_for("the wait response", |frame| frame["id"] == json!("r3"));
+    SdkClient::response_of(&log, "r3");
+    client.request("r4", "shutdown", &json!({}));
+    let log = client
+        .frames
+        .wait_for("the shutdown response", |frame| frame["id"] == json!("r4"));
+    SdkClient::response_of(&log, "r4");
+    let status = client.child.wait().expect("the child exits");
+    assert_eq!(status.code(), Some(0), "the process exits zero");
+    let final_log = client.frames.snapshot();
+    assert_frames_only(&final_log);
+
+    // The standard preset's tool restriction applied to the first model
+    // request: hosted tools outside the allow list are masked, and the
+    // subagent model list is present.
+    let tool_names = first_model_request_tools(&mock);
+    assert!(
+        tool_names.iter().any(|name| name == "bash"),
+        "the standard preset exposes bash: {tool_names:?}"
+    );
+    assert!(
+        tool_names.iter().any(|name| name == "list_subagent_models"),
+        "the standard preset exposes the subagent model list: {tool_names:?}"
+    );
+    assert!(
+        !tool_names.iter().any(|name| name == "terminal_open"),
+        "the standard preset masks tools outside its allow list: {tool_names:?}"
+    );
+
+    let mut logs = Vec::new();
+    collect_session_logs(&home.path().join("sessions"), &mut logs);
+    assert_eq!(logs.len(), 1, "exactly one session log: {logs:?}");
+    let bytes = std::fs::read(&logs[0]).expect("the log reads");
+    let text = if logs[0].to_string_lossy().ends_with(".zstd") {
+        zstd::stream::decode_all(bytes.as_slice()).expect("the log decodes")
+    } else {
+        bytes
+    };
+    let text = String::from_utf8(text).expect("the log is utf-8");
+    let header: Value =
+        serde_json::from_str(text.lines().next().expect("the header line")).expect("header json");
+    assert_eq!(
+        header["agentPreset"],
+        json!("standard"),
+        "the SDK preset profile records the registry default: {header}"
     );
 }

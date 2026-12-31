@@ -71,14 +71,12 @@ pub fn collect_dump_layers(
                 false,
             )?,
         });
-        // The entry's extra bundle layers (the dsh `dsh.bundle.patch` file
-        // list; the presets layer, W3-b 条 52) mount directly after the
-        // entry bundle in the boot stack (`load_stack`), so the dump mounts
-        // them in the same slot — otherwise the dump could not equal the
-        // boot mount and the preset declarations would vanish from every
-        // dump face (measured 2026-11-29: `dump-config --profile web`
+        // The entry's extra bundle layers (the dsh `dsh.bundle.patch` list;
+        // the presets layer, W3-b 条 52) mount directly after the entry
+        // bundle in the boot stack (`load_stack`), so the dump mounts them
+        // in the same slot (measured 2026-11-29: `dump-config --profile web`
         // composed no `preset-*` row while the real boot ran all four).
-        for extra in builtin_bundle_extras(entry.bundle_name()) {
+        for extra in builtin_bundle_extras(&loaded.name) {
             // Boot hard-errors a name without a YAML body (`load_stack`'s
             // "absent from this build"); the dump must refuse the same way,
             // or a future drift between the two tables would silently drop

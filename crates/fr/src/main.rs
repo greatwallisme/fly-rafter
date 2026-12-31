@@ -21,7 +21,7 @@ use fr_config::{
     prepare_profile, render_dump, schema_lookup,
 };
 
-const USAGE: &str = "Usage:\n  fr --profile <name> [app args...]                  boot the entry composition selected by <name> (headless, tui, acp, sdk or web)\n  fr <profile> [app args...]                         profile shorthand (dsh args.ts:205-208 twin)\n  fr dump-config [--profile <name>] [--from-default-profile <name>] [--patch <path>]... [--default-only]\n  fr dump-config-schema [--profile <name>] [--from-default-profile <name>] [--patch <path>]...\n  fr sessions export <session-id> [--out <path>]      write one stored session's canonical JSONL\n  fr sessions import <path>                          import one canonical JSONL file (source retained)\n  fr -V, --version    output the version number\n  fr -h, --help       show this help";
+const USAGE: &str = "Usage:\n  fr --profile <name> [app args...]                  boot the entry composition selected by <name> (headless, tui, acp, sdk, sdk-preset or web)\n  fr <profile> [app args...]                         profile shorthand (dsh args.ts:205-208 twin)\n  fr dump-config [--profile <name>] [--from-default-profile <name>] [--patch <path>]... [--default-only]\n  fr dump-config-schema [--profile <name>] [--from-default-profile <name>] [--patch <path>]...\n  fr sessions export <session-id> [--out <path>]      write one stored session's canonical JSONL\n  fr sessions import <path>                          import one canonical JSONL file (source retained)\n  fr -V, --version    output the version number\n  fr -h, --help       show this help";
 
 fn main() -> ExitCode {
     fr_config::process::install_process_snapshot();

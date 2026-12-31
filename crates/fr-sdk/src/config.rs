@@ -1,5 +1,5 @@
 //! The `fr-sdk` row configuration (the dsh `JsonRpcConfig` deployment
-//! face): `max-tokens-as-success` and `startup-wait-ms`.
+//! face): `max-tokens-as-success`, `startup-wait-ms`, and `agent-presets`.
 //!
 //! The shipped sdk bundle bakes the env mapping (`FR_MAX_TOKENS_AS_SUCCESS`
 //! unset → true, given → `JSON.parse`, an illegal value refuses the
@@ -22,6 +22,9 @@ pub struct Config {
     /// Longest `initialize` wait for MCP first connections to settle
     /// (milliseconds; `0` skips the wait).
     pub startup_wait_ms: u64,
+    /// Compose sessions from the agent preset registry (the `sdk-preset`
+    /// profile sets it; the plain `sdk` profile leaves the host plane).
+    pub agent_presets: bool,
 }
 
 /// The row-config section of one setup document.
@@ -70,9 +73,16 @@ impl Config {
                     )
                 })?,
         };
+        let agent_presets = match section.get("agent-presets") {
+            None | Some(Value::Null) => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| "fr-sdk agent-presets must be a boolean".to_owned())?,
+        };
         Ok(Self {
             max_tokens_as_success,
             startup_wait_ms,
+            agent_presets,
         })
     }
 }
@@ -133,5 +143,17 @@ mod tests {
         assert_eq!(row_section(&facts), json!({ "b": 2 }));
         let bare_facts = json!({ "app": {} });
         assert_eq!(row_section(&bare_facts), json!({}));
+    }
+
+    #[test]
+    fn agent_presets_flag_parses_with_the_schema_default() {
+        let config = Config::parse(&json!({})).expect("empty config");
+        assert!(!config.agent_presets);
+        let config = Config::parse(&json!({ "agent-presets": true })).expect("preset flag");
+        assert!(config.agent_presets);
+        for bad in [json!("yes"), json!(1), json!(0.0)] {
+            let error = Config::parse(&json!({ "agent-presets": bad })).expect_err("refused type");
+            assert!(error.contains("agent-presets must be a boolean"), "{error}");
+        }
     }
 }

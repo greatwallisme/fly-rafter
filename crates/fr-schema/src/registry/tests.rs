@@ -124,7 +124,10 @@ fn sdk_rail_pins_the_max_tokens_deployment_key() {
         .iter()
         .map(|property| property.name.as_str())
         .collect();
-    assert_eq!(names, ["max-tokens-as-success", "startup-wait-ms"]);
+    assert_eq!(
+        names,
+        ["max-tokens-as-success", "startup-wait-ms", "agent-presets"]
+    );
     // The schema default stays false (the dsh Schema.default(false)
     // twin); the shipped sdk bundle maps the environment variable the
     // Q1A way on top.
@@ -147,6 +150,36 @@ fn sdk_rail_pins_the_max_tokens_deployment_key() {
     );
     assert_eq!(violations.len(), 1, "{violations:?}");
     let violations = validate(schema, &serde_json::json!({"startup-wait-ms": 0}));
+    assert_eq!(violations.len(), 0, "{violations:?}");
+    let Schema::Boolean { default, .. } = &properties
+        .iter()
+        .find(|p| p.name == "agent-presets")
+        .expect("the agent-presets key")
+        .schema
+    else {
+        panic!("the agent-presets key is a boolean");
+    };
+    assert_eq!(*default, Some(false));
+    let violations = validate(schema, &serde_json::json!({"agent-presets": "yes"}));
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    let violations = validate(schema, &serde_json::json!({"agent-presets": true}));
+    assert_eq!(violations.len(), 0, "{violations:?}");
+}
+
+#[test]
+fn sdk_rail_declares_the_agent_presets_key() {
+    let schema = lookup("fr-sdk").expect("the sdk rail declaration");
+    let names: Vec<_> = match schema {
+        Schema::Object { properties, .. } => properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect(),
+        _ => panic!("the sdk declaration is an object"),
+    };
+    assert!(names.contains(&"agent-presets"), "missing: {names:?}");
+    let violations = validate(schema, &serde_json::json!({"agent-presets": "yes"}));
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    let violations = validate(schema, &serde_json::json!({"agent-presets": true}));
     assert_eq!(violations.len(), 0, "{violations:?}");
 }
 

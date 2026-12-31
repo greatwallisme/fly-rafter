@@ -11,7 +11,7 @@ agent preset 注册表（附录 v3 §8.4/§9.1；条目归属 PRD 19.2 条 52）
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — dylib 壳：descriptor、七个方法号（`describe`/`roster`/`read-document`/`select`/`mount`/`compositions`/`resolve`）、选择写链的 seam（投影读 + 事件追加 + bus emit）与 `agent/pre-step` deferred 桥（plan-mode 边界冲刷 + todo reminder 追加，reject 原样透传，无附加时原样回传 chain bytes）。
+- `src/plugin_shell.rs` — dylib 壳：descriptor、七个方法号（`describe`/`roster`/`read-document`/`select`/`mount`/`compositions`/`resolve`）、选择写链的 seam（投影读 + 事件追加 + bus emit）与 `agent/pre-step` deferred 桥（plan-mode 边界冲刷 + todo reminder 追加，reject 原样透传，无附加时原样回传 chain bytes）；`mount` 支持可选 `agentPreset` 显式 id（dsh `presets.mount(agentCtx, id)`，未知/损坏按 `agent-preset/not-found`/`invalid` 拒绝）。
 - `src/registry.rs` — 注册表本体：从装配文档枚举 preset 声明行 + `config.default` 解析默认 id + `plugins` 子清单结构审计（`entryListProblem` 对位，失败行以 `broken` 如实上报）。
 - `src/executor.rs` + `src/executor/tests.rs` — preset 行到工具面的投影（含 `tool-registry-native.config.allow` 交集过滤）与一致性钉测。
 

@@ -343,6 +343,11 @@ pub(super) fn sdk_row() -> Schema {
             0,
             "Longest initialize wait, in milliseconds, for startup work (MCP first connections) that finishes after Loader settlement; 0 skips it.",
         ),
+        boolean_default_property(
+            "agent-presets",
+            false,
+            "Compose SDK Sessions from the agent preset registry (the sdk-preset profile enables it).",
+        ),
     ])
 }
 

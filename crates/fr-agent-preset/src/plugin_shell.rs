@@ -471,6 +471,43 @@ fn serve_mount(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     if session_id.is_empty() {
         return Err("mount payload requires sessionId".to_owned());
     }
+    // The explicit id form (the dsh preset mount call with an id): resolve
+    // and mount the named definition, recording the composed fact the
+    // running hook later writes when the log names none. Unknown or broken
+    // definitions refuse with the structured registry failure.
+    if let Some(id) = request
+        .get("agentPreset")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+    {
+        let Some(link) = state.link() else {
+            return serde_json::to_vec(&json!({ "mounted": false }))
+                .map_err(|error| format!("mount encode: {error}"));
+        };
+        let plan = {
+            let registry = state.registry();
+            let definition = registry.resolve_mountable(&id).map_err(|failure| {
+                serde_json::to_string(&failure)
+                    .unwrap_or_else(|_| "agent-preset/not-found".to_owned())
+            })?;
+            let plan = crate::executor::tool_plan(&definition.plugins);
+            drop(registry);
+            plan
+        };
+        let failures = crate::executor::apply_plan(&link, &session_id, &plan);
+        state
+            .composed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id, id.clone());
+        return serde_json::to_vec(&json!({
+            "mounted": true,
+            "agentPreset": id,
+            "failures": failures,
+        }))
+        .map_err(|error| format!("mount encode: {error}"));
+    }
     // Resolve the projection and apply the plan idempotently; every failure
     // degrades to the plain native session with a stderr diagnostic — the
     // mount never blocks the driver (dsh throws; fr's projection-first

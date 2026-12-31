@@ -6,7 +6,7 @@ SDK 服务器入口（M4）：ndjson JSON-RPC 2.0 over stdio，会话生命周�
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：`sdk-startup`, `sdk-answerer`（approval/user-questions 应答端点面）。
-- inject：`agent`, `working-directory`, `attachments`, `llm`, `subagents`, `time-context`, `commands`, `permission-presets`, `session-persistence`, `mcpManager`, `goals`, `approval`, `user-questions`。
+- inject：`agent`, `working-directory`, `attachments`, `llm`, `subagents`, `time-context`, `commands`, `permission-presets`, `session-persistence`, `mcpManager`, `goals`, `approval`, `user-questions`, `agentPresets`。
 - listen：`agent/status`, `agent/error`, `session/event`, `subagent/start`, `subagent/end`, `session/disposed`, `goal/activation-changed`。
 
 ## 关键文件
@@ -20,7 +20,8 @@ SDK 服务器入口（M4）：ndjson JSON-RPC 2.0 over stdio，会话生命周�
 - `src/notify.rs` — 通知桥：组合事件经单一 worker 严格有序转成 server→client 帧；`on_event` 只入队；`Barrier` 让命令处理器同步观察执行期事件。
 - `src/content.rs` — prompt 内容准入（inline image 先入附件存储）。
 - `src/link.rs` — 跨插件 seam：require 仅在插件自有线程执行。
-- `src/config.rs` — `max-tokens-as-success` 与 `startup-wait-ms` 部署键。
+- `src/config.rs` — `max-tokens-as-success`、`startup-wait-ms` 与 `agent-presets` 部署键。
+- `src/presets.rs` — `sdk-preset` profile 的 preset 组合面：registry resolve/mount、resume 读取会话头与 `agent-preset/selected`、结构化错误文案解包。
 - `fr_wire::sync`（`src/lib.rs` re-export）— 毒性容忍锁。
 - `src/wire.rs` — 插件身份、`sdk-startup`、退出事件与 descriptor。
 
@@ -31,6 +32,7 @@ SDK 服务器入口（M4）：ndjson JSON-RPC 2.0 over stdio，会话生命周�
 - `session/prompt`/`session/query` 的显式 `timeZone` 经 `time-context#canonicalize-zone` 校验并规范化，省略时经 `time-context#process-zone` 采样进程区（不可用则省略）；user source 携带 `clientTimeZone`；命令分支不记录时区。
 - `session/query` 识别四个内置能力（`fr-command-compact`/`-permission`/`-plan`/`-goal`，含中文别名与分隔符规范化），命令执行前登记 QueryActivity，经 notify worker 的 `Barrier` 同步观察执行期事件，输入完成后发送 `session.query.completed`，错误结果立即结算。
 - `session/resume` 拒绝未知参数与非法 `permissionMode`，存在预置时先 `permission-presets#resolve`、恢复后 `#set`；`subagent` 源会话拒绝直接恢复。
+- `agent-presets: true`（`sdk-preset` profile 层）时：create 先解析 registry 默认 preset 并写入 `meta.agentPreset`、成功后显式 mount；resume 在恢复后读取记录 preset（缺省回落默认）、校验并显式 mount，未知 preset/缺失默认 dispose 已恢复 Agent 并拒绝；失败不登记会话记录。
 - 组合事件 → notify worker（按内核派发顺序严格串行；`session.event` 帧先写出再推进 seq 水位）→ 客户端通知；agent/status 翻转与 subagent started/finished 按 dsh 映射；`session/disposed` 结束该会话的活动观察者并取消该会话挂起的应答者请求。
 - 应答桥：`initialize` 的 `approvalRequests === true` / `capabilities.userQuestions === true` 启用；归属请求经引擎发送服务端→客户端请求并等待对应 id 的结果；审批只接受 `allowed-once`/`rejected`/`cancelled`（其余 fail-closed `unavailable`）；用户问题按 dsh `parseHostAnswer` 校验并规范化 `answers`，`{cancelled:true}` → `ASK_CANCELLED`，非法 → `BAD_ANSWER`，RPC/传输失败 → `PROVIDER_ERROR`，会话处置/关停取消 → `user-question.cancelled` 通知 + `ASK_ABORTED`。
 - 关停：single-flight，设置 shutting_down → 取消全部挂起出站请求（`Cancelled(Shutdown)`）→ 注销两个应答者端点 → 停止通知桥 → 结算会话/子代理 → 停止 reader/连接 → join 全部插件自有线程。

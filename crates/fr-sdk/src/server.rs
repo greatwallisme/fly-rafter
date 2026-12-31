@@ -36,6 +36,7 @@ use crate::engine::Connection;
 use crate::link::Link;
 use crate::notify::Job;
 use crate::outbound::{CancelCause, OutboundFailure};
+use crate::presets;
 use crate::query::{self, ActivityRegistry};
 use crate::session::{CreationSlot, SessionRecord, SessionSlot};
 use crate::sync;
@@ -1256,13 +1257,25 @@ impl Server {
         resume: bool,
         permission_mode: Option<&str>,
     ) -> Result<SessionSlot, String> {
+        let created_preset = if resume || !self.config.agent_presets {
+            None
+        } else {
+            Some(presets::resolve(self.link.as_ref(), None)?)
+        };
         let mut payload = if resume {
             json!({ "sessionId": session_id })
         } else {
-            json!({
-                "sessionId": session_id,
-                "cwd": sync::lock(&self.state).cwd.clone(),
-            })
+            let cwd = sync::lock(&self.state).cwd.clone();
+            created_preset.as_ref().map_or_else(
+                || json!({ "sessionId": session_id, "cwd": cwd }),
+                |preset| {
+                    json!({
+                        "sessionId": session_id,
+                        "meta": { "cwd": &cwd, "agentPreset": preset },
+                        "cwd": cwd,
+                    })
+                },
+            )
         };
         // The initialize route rides the agent-options projection;
         // absent optionals drop (the dsh conditional spread).
@@ -1288,6 +1301,25 @@ impl Server {
         self.link
             .require(agent::SERVICE_NAME, selector, &payload)
             .map_err(|error| format!("agent {face} failed: {error}"))?;
+        let mounted_preset = if resume && self.config.agent_presets {
+            match presets::recorded_preset(self.link.as_ref(), session_id)
+                .and_then(|id| presets::resolve(self.link.as_ref(), id.as_deref()))
+            {
+                Ok(preset) => Some(preset),
+                Err(error) => {
+                    self.dispose_session(session_id);
+                    return Err(error);
+                }
+            }
+        } else {
+            created_preset
+        };
+        if let Some(preset) = &mounted_preset
+            && let Err(error) = presets::mount(self.link.as_ref(), session_id, preset)
+        {
+            self.dispose_session(session_id);
+            return Err(error);
+        }
         if let Some(mode) = permission_mode
             && let Err(error) = self.link.require(
                 permission_presets::SERVICE_NAME,
@@ -1297,11 +1329,7 @@ impl Server {
         {
             // A failed preset write must not leave a live session with
             // the old permissions behind an already-claimed record.
-            let _ = self.link.require(
-                agent::SERVICE_NAME,
-                agent::METHOD_DISPOSE,
-                &json!({ "sessionId": session_id }),
-            );
+            self.dispose_session(session_id);
             return Err(error);
         }
         let record = SessionRecord::new(session_id);
@@ -1309,6 +1337,23 @@ impl Server {
             .sessions
             .insert(session_id.to_owned(), Arc::clone(&record));
         Ok(record)
+    }
+
+    /// Releases a created or restored Agent after a failed apply (the dsh
+    /// setup-throw disposal); a failed dispose is a stderr diagnostic.
+    fn dispose_session(&self, session_id: &str) {
+        if let Err(error) = self.link.require(
+            agent::SERVICE_NAME,
+            agent::METHOD_DISPOSE,
+            &json!({ "sessionId": session_id }),
+        ) {
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!(
+                    "fr: sdk: dispose of \"{session_id}\" after a failed session setup failed: {error}\n"
+                ),
+            );
+        }
     }
 }
 

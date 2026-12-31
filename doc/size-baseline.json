@@ -13,12 +13,12 @@
     "crates/fr-config/src/dump.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2034
+      "lines": 2032
     },
     "crates/fr-config/src/stack.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1840
+      "lines": 1839
     },
     "crates/fr-llm-anthropic/src/adapter.rs": {
       "kind": "rust-production",

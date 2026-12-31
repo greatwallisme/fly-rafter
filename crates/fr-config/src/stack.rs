@@ -19,18 +19,13 @@ use crate::patch::{PatchLine, parse_patch_lines};
 /// Directory under the fr home holding every profile (dsh `PROFILES_DIR`).
 pub const PROFILES_DIR: &str = "profiles";
 
-/// The patch file name shared by the profile patch and the home patch
-/// (brand mapping of dsh `PROFILE_PATCH_FILENAME`).
+/// The patch file name shared by the profile patch and the home patch.
 pub const PATCH_FILENAME: &str = "fr.patch.yml";
 
-/// Profile root file name (brand mapping of dsh `PROFILE_ROOT_FILENAME`,
-/// profile-boot.ts:88; 2026-10-22 Q23A).
+/// Profile root file name (dsh `PROFILE_ROOT_FILENAME`, profile-boot.ts:88; Q23A).
 ///
-/// The root stays an empty entry list: the whole assembly is composed as
-/// patch layers, so the root exists only to give boot and the dump the same
-/// readable base anchor — dsh writes it on every prepare for the same
-/// reason, and its loader include-root role does not exist in fr (the
-/// dougong loader takes a whole JSON document).
+/// The root stays an empty entry list; it only anchors boot and dump alike
+/// (fr's loader takes a whole JSON document, no include-root role).
 pub const ROOT_FILENAME: &str = "fr.yml";
 
 /// Root file content rewritten on every prepare (dsh `PROFILE_ROOT_CONFIG`
@@ -42,12 +37,9 @@ pub const ROOT_CONFIG: &str = "# 本 profile 的根文件：一份空 entry list
 /// and pnpm projects; fr owns a dedicated file because there is no npm layer.
 pub const MANIFEST_FILENAME: &str = "profile.yml";
 
-/// Headless entry default bundle (M1 minimal set): embedded YAML text parsed
-/// through the same [`crate::patch::parse_patch_lines`] path as user patches
-/// (Q4A), a single flat `insert` group with config values aligned to the
-/// PRD 6.4 table (Q5B). Tool-level config defaults from PRD 6.4
-/// (repeat/glob/task-list/bash-timeout) land with the fr-tools-builtin config
-/// schema (Phase 16) and are intentionally absent here.
+/// Headless entry default bundle (M1 minimal set): embedded YAML parsed by
+/// [`crate::patch::parse_patch_lines`] (Q4A/Q5B), PRD 6.4 tool defaults
+/// awaiting the fr-tools-builtin schema (Phase 16).
 const HEADLESS_BUNDLE_YAML: &str = include_str!("bundles/headless/fr.patch.yml");
 
 /// TUI entry default bundle (M2): the headless set plus the command
@@ -63,19 +55,19 @@ const TUI_PRESETS_YAML: &str = include_str!("bundles/tui/presets.yml");
 /// mount manager and the `acp-entry` row (no `fr-commands`).
 const ACP_BUNDLE_YAML: &str = include_str!("bundles/acp/fr.patch.yml");
 
-/// SDK entry default bundle (M4): the headless set plus the `sdk-entry`
-/// row (no `mcp-mount`: the 18.4 method table carries no mount face).
+/// SDK entry default bundle (M4): headless set + `sdk-entry` (no mount face).
 const SDK_BUNDLE_YAML: &str = include_str!("bundles/sdk/fr.patch.yml");
+
+/// The sdk-preset profile layer (the dsh `dsh-sdk-preset` bundle over sdk-app).
+const SDK_PRESET_BUNDLE_YAML: &str = include_str!("bundles/sdk-preset/fr.patch.yml");
 
 /// Web entry default bundle (M5): the headless set plus the twelve web rows
 /// (appendix v3 §9.1 B-case). Layer 1 is always mounted; user patches stack
 /// on top as usual.
 const WEB_BUNDLE_YAML: &str = include_str!("bundles/web/fr.patch.yml");
 
-/// Web profile preset declarations (W3-b; PRD 19.2 条 52): the five
-/// dsh web-app presets projected onto the fr assembly vocabulary. The
-/// loader mounts this layer directly after the web bundle (the dsh
-/// `presets/*.patch.yml` ordering in `package.json dsh.bundle.patch`).
+/// Web profile preset declarations (W3-b; PRD 19.2 条 52): the five dsh
+/// web-app presets in fr vocabulary, mounted after the web bundle.
 const WEB_PRESETS_YAML: &str = include_str!("bundles/web/presets.yml");
 
 /// Entry kinds; later milestones extend this set (PRD 20 M2-M5).
@@ -89,6 +81,8 @@ pub enum EntryKind {
     Acp,
     /// SDK server entry (`fr sdk`).
     Sdk,
+    /// SDK server entry with the agent preset roster (`fr sdk-preset`).
+    SdkPreset,
     /// Web server entry (`fr --profile web`, M5).
     Web,
 }
@@ -102,7 +96,7 @@ impl EntryKind {
             Self::Headless => "headless",
             Self::Tui => "tui",
             Self::Acp => "acp",
-            Self::Sdk => "sdk",
+            Self::Sdk | Self::SdkPreset => "sdk",
             Self::Web => "web",
         }
     }
@@ -115,6 +109,7 @@ impl EntryKind {
             "tui" => Self::Tui,
             "acp" => Self::Acp,
             "sdk" => Self::Sdk,
+            "sdk-preset" => Self::SdkPreset,
             "web" => Self::Web,
             _ => Self::Headless,
         }
@@ -148,6 +143,7 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
         "tui" => Some(TUI_BUNDLE_YAML),
         "acp" => Some(ACP_BUNDLE_YAML),
         "sdk" => Some(SDK_BUNDLE_YAML),
+        "sdk-preset" => Some(SDK_PRESET_BUNDLE_YAML),
         "web" => Some(WEB_BUNDLE_YAML),
         // The web profile's preset declarations (W3-b; PRD 19.2 条 52):
         // a named layer the web boot composes directly after the web
@@ -160,14 +156,14 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The extra bundle layers one entry composes after its own bundle (the
-/// dsh `package.json dsh.bundle.patch` file list): web carries its presets
-/// layer, TUI carries its own preset/development layer.
+/// The extra bundle layers one entry/profile composes after its own bundle
+/// (the dsh `dsh.bundle.patch` file list): web/tui presets, sdk-preset layer.
 #[must_use]
 pub fn builtin_bundle_extras(name: &str) -> &'static [&'static str] {
     match name {
         "web" => &["web-presets"],
         "tui" => &["tui-presets"],
+        "sdk-preset" => &["sdk-preset"],
         _ => &[],
     }
 }
@@ -180,7 +176,7 @@ pub fn builtin_bundle_extras(name: &str) -> &'static [&'static str] {
 #[must_use]
 pub fn profile_template_bundles(name: &str) -> Option<&'static [&'static str]> {
     match name {
-        "headless" | "tui" | "acp" | "sdk" | "web" => Some(&[]),
+        "headless" | "tui" | "acp" | "sdk" | "sdk-preset" | "web" => Some(&[]),
         _ => None,
     }
 }
@@ -609,7 +605,7 @@ pub fn prepare_profile(
 /// Shipped (built-in) profile names — the entry kinds. Replacement targets
 /// colliding with these (case-insensitively) are rejected; kept in sync with
 /// [`profile_template_bundles`], which a unit test asserts below.
-const SHIPPED_PROFILE_NAMES: &[&str] = &["headless", "tui", "acp", "sdk"];
+const SHIPPED_PROFILE_NAMES: &[&str] = &["headless", "tui", "acp", "sdk", "sdk-preset"];
 
 /// Quotes a string the way dsh embeds it in diagnostics (`JSON.stringify`),
 /// so the user-visible text matches byte for byte. `serde_json` applies the
@@ -798,7 +794,7 @@ pub fn load_stack(
         EntryKind::Headless => HEADLESS_BUNDLE_YAML,
         EntryKind::Tui => TUI_BUNDLE_YAML,
         EntryKind::Acp => ACP_BUNDLE_YAML,
-        EntryKind::Sdk => SDK_BUNDLE_YAML,
+        EntryKind::Sdk | EntryKind::SdkPreset => SDK_BUNDLE_YAML,
         EntryKind::Web => WEB_BUNDLE_YAML,
     };
     let entry_name = entry.bundle_name().to_owned();
@@ -811,7 +807,7 @@ pub fn load_stack(
     )?];
     // The entry's extra bundle layers (the dsh `dsh.bundle.patch` file
     // list; the web profile carries the presets layer, W3-b 条 52).
-    for extra in builtin_bundle_extras(&entry_name) {
+    for extra in builtin_bundle_extras(profile.unwrap_or(&entry_name)) {
         let yaml = builtin_bundle_yaml(extra).ok_or_else(|| {
             Error::Profile(format!("built-in bundle {extra} is absent from this build"))
         })?;
@@ -1701,7 +1697,10 @@ mod tests {
         // The unknown-template diagnostic lists SHIPPED_PROFILE_NAMES and the
         // case-insensitive target check reserves the same names; both must
         // cover exactly the templates [`profile_template_bundles`] ships.
-        assert_eq!(SHIPPED_PROFILE_NAMES, &["headless", "tui", "acp", "sdk"]);
+        assert_eq!(
+            SHIPPED_PROFILE_NAMES,
+            &["headless", "tui", "acp", "sdk", "sdk-preset"]
+        );
         for name in SHIPPED_PROFILE_NAMES {
             assert!(
                 profile_template_bundles(name).is_some(),

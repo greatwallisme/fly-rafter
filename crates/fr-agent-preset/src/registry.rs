@@ -600,6 +600,21 @@ impl Registry {
             .ok_or_else(|| not_found(wanted, &self.definition_ids()))
     }
 
+    /// Resolves one preset for an explicit mount: unknown ids and broken
+    /// definitions refuse with the same structured failures as `select`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `agent-preset/not-found` / `agent-preset/invalid`
+    /// document.
+    pub fn resolve_mountable(&self, id: &str) -> Result<&PresetDefinition, Value> {
+        let definition = self.resolve(Some(id))?;
+        if let Some(broken) = &definition.broken {
+            return Err(invalid(id, broken));
+        }
+        Ok(definition)
+    }
+
     /// The declared ids (the `available` details field).
     #[must_use]
     pub fn definition_ids(&self) -> Vec<&str> {

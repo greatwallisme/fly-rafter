@@ -647,6 +647,7 @@ fn initialize_validates_approval_flags_and_waits_for_mcp_settlement() {
         Config {
             max_tokens_as_success: false,
             startup_wait_ms: 5_000,
+            agent_presets: false,
         },
     );
     for bad in [json!("yes"), json!(1), json!([]), json!(null)] {
@@ -687,6 +688,7 @@ fn initialize_validates_approval_flags_and_waits_for_mcp_settlement() {
         Config {
             max_tokens_as_success: false,
             startup_wait_ms: 20,
+            agent_presets: false,
         },
     );
     initialize(&server, &json!({})).expect("the handshake still answers");
@@ -981,6 +983,380 @@ fn assert_failed_preset_write_is_retryable(server: &Server, calls: &Calls) {
         })
         .count();
     assert_eq!(resumes, 2, "the retry opens the session again");
+}
+
+/// The agentPresets service name and its selectors used by the
+/// preset-profile tests.
+const AGENT_PRESETS: &str = fr_wire::services::agent_presets::SERVICE_NAME;
+const PRESET_RESOLVE: u32 = fr_wire::services::agent_presets::METHOD_RESOLVE;
+const PRESET_MOUNT: u32 = fr_wire::services::agent_presets::METHOD_MOUNT;
+const SESSION_READ: u32 = fr_wire::services::session_persistence::METHOD_SESSION_READ;
+
+/// One preset-profile server config.
+fn preset_config(agent_presets: bool) -> Config {
+    Config {
+        max_tokens_as_success: false,
+        startup_wait_ms: 0,
+        agent_presets,
+    }
+}
+
+/// The first recorded call position for one service method.
+fn call_index(calls: &[(String, u32, Value)], service: &str, method: u32) -> usize {
+    calls
+        .iter()
+        .position(|(seen, selector, _)| seen == service && *selector == method)
+        .unwrap_or_else(|| panic!("missing {service}#{method}: {calls:?}"))
+}
+
+#[test]
+fn preset_profile_create_resolves_and_mounts_the_default() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        sink.lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == AGENT_PRESETS && method == PRESET_RESOLVE {
+            return Ok(json!({ "agentPreset": "standard" }));
+        }
+        if service == AGENT_PRESETS && method == PRESET_MOUNT {
+            return Ok(json!({ "mounted": true, "agentPreset": payload["agentPreset"] }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_FOLLOWUP {
+            return Ok(json!({}));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with_config(link, preset_config(true));
+    initialize(&server, &json!({})).expect("initialized");
+    server
+        .handle_request(
+            "session/prompt",
+            &json!({
+                "sessionId": "preset-session",
+                "contentBlocks": [{ "type": "text", "text": "hi" }]
+            }),
+        )
+        .expect("prompt queued");
+    let recorded = calls.lock().expect("calls lock").clone();
+    let resolve = call_index(&recorded, AGENT_PRESETS, PRESET_RESOLVE);
+    let create = call_index(&recorded, AGENT, fr_wire::services::agent::METHOD_CREATE);
+    let mount = call_index(&recorded, AGENT_PRESETS, PRESET_MOUNT);
+    let followup = call_index(&recorded, AGENT, fr_wire::services::agent::METHOD_FOLLOWUP);
+    assert!(
+        resolve < create && create < mount && mount < followup,
+        "resolve, create, mount, followup: {recorded:?}"
+    );
+    assert_eq!(recorded[resolve].2, json!({}));
+    assert_eq!(
+        recorded[create].2["meta"],
+        json!({ "cwd": "/work", "agentPreset": "standard" })
+    );
+    assert_eq!(
+        recorded[mount].2,
+        json!({ "sessionId": "preset-session", "agentPreset": "standard" })
+    );
+    assert!(
+        !recorded.iter().any(|(service, method, _)| {
+            service == fr_wire::services::session_persistence::SERVICE_NAME
+                && *method == fr_wire::services::session_persistence::METHOD_SESSION_APPEND
+        }),
+        "the SDK never appends the selection record: {recorded:?}"
+    );
+}
+
+/// One resume-profile server over the scripted preset responses.
+fn resume_preset_server(
+    recorded_log: Value,
+    resolve: Result<Value, String>,
+) -> (Arc<Server>, Calls) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&calls);
+    let recorded_log = Arc::new(recorded_log);
+    let resolve = Arc::new(std::sync::Mutex::new(resolve));
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        sink.lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == fr_wire::services::session_persistence::SERVICE_NAME
+            && method == fr_wire::services::session_persistence::METHOD_PERSISTED_LIST
+        {
+            return Ok(json!({ "sessions": [
+                { "header": { "id": "saved", "origin": "user" } }
+            ] }));
+        }
+        if service == fr_wire::services::session_persistence::SERVICE_NAME && method == SESSION_READ
+        {
+            return Ok((*recorded_log).clone());
+        }
+        if service == AGENT_PRESETS && method == PRESET_RESOLVE {
+            let outcome = resolve.lock().expect("resolve lock").clone();
+            return outcome.map(|reply| {
+                if let Some(wanted) = payload.get("agentPreset").and_then(Value::as_str) {
+                    let mut reply = reply;
+                    reply["agentPreset"] = json!(wanted);
+                    reply
+                } else {
+                    reply
+                }
+            });
+        }
+        if service == AGENT_PRESETS && method == PRESET_MOUNT {
+            return Ok(json!({ "mounted": true, "agentPreset": payload["agentPreset"] }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_RESUME {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with_config(link, preset_config(true));
+    initialize(&server, &json!({})).expect("initialized");
+    (server, calls)
+}
+
+#[test]
+fn preset_profile_resume_mounts_the_recorded_preset() {
+    let (server, calls) = resume_preset_server(
+        json!({
+            "header": { "id": "saved", "origin": "user", "agentPreset": "ptc" },
+            "events": [],
+            "total": 0,
+            "inheritedEventCount": 0,
+        }),
+        Ok(json!({ "agentPreset": "ptc" })),
+    );
+    server
+        .handle_request("session/resume", &json!({ "sessionId": "saved" }))
+        .expect("resume succeeds");
+    let recorded = calls.lock().expect("calls lock").clone();
+    let resume = call_index(&recorded, AGENT, fr_wire::services::agent::METHOD_RESUME);
+    let read = call_index(
+        &recorded,
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        SESSION_READ,
+    );
+    let resolve = call_index(&recorded, AGENT_PRESETS, PRESET_RESOLVE);
+    let mount = call_index(&recorded, AGENT_PRESETS, PRESET_MOUNT);
+    assert!(
+        resume < read && read < resolve && resolve < mount,
+        "resume, read, resolve, mount: {recorded:?}"
+    );
+    assert_eq!(recorded[resolve].2, json!({ "agentPreset": "ptc" }));
+    assert_eq!(
+        recorded[mount].2,
+        json!({ "sessionId": "saved", "agentPreset": "ptc" })
+    );
+    assert_eq!(recorded[read].2["types"], json!(["agent-preset/selected"]));
+}
+
+#[test]
+fn preset_profile_resume_of_unrecorded_session_mounts_the_default() {
+    let (server, calls) = resume_preset_server(
+        json!({
+            "header": { "id": "saved", "origin": "user", "cwd": "/work" },
+            "events": [],
+            "total": 0,
+            "inheritedEventCount": 0,
+        }),
+        Ok(json!({ "agentPreset": "standard" })),
+    );
+    server
+        .handle_request("session/resume", &json!({ "sessionId": "saved" }))
+        .expect("resume succeeds");
+    let recorded = calls.lock().expect("calls lock").clone();
+    let resolve = call_index(&recorded, AGENT_PRESETS, PRESET_RESOLVE);
+    let mount = call_index(&recorded, AGENT_PRESETS, PRESET_MOUNT);
+    assert_eq!(recorded[resolve].2, json!({}));
+    assert_eq!(
+        recorded[mount].2,
+        json!({ "sessionId": "saved", "agentPreset": "standard" })
+    );
+    assert!(
+        !recorded.iter().any(|(service, method, _)| {
+            service == fr_wire::services::session_persistence::SERVICE_NAME
+                && *method == fr_wire::services::session_persistence::METHOD_SESSION_APPEND
+        }),
+        "SDK does not record the default; the running hook does: {recorded:?}"
+    );
+}
+
+#[test]
+fn preset_profile_rejects_an_unknown_recorded_preset_and_disposes() {
+    let (server, calls) = resume_preset_server(
+        json!({
+            "header": { "id": "saved", "origin": "user", "agentPreset": "retired" },
+            "events": [],
+            "total": 0,
+            "inheritedEventCount": 0,
+        }),
+        Err(json!({
+            "error": {
+                "code": "agent-preset/not-found",
+                "message": "Unknown agent preset: retired",
+                "details": {}
+            }
+        })
+        .to_string()),
+    );
+    let error = server
+        .handle_request("session/resume", &json!({ "sessionId": "saved" }))
+        .expect_err("unknown preset refuses resume");
+    assert_eq!(error, "Unknown agent preset: retired");
+    let recorded = calls.lock().expect("calls lock").clone();
+    let dispose = recorded
+        .iter()
+        .find(|(service, method, payload)| {
+            service == AGENT
+                && *method == fr_wire::services::agent::METHOD_DISPOSE
+                && payload["sessionId"] == json!("saved")
+        })
+        .expect("the failed restore disposes its Agent");
+    assert_eq!(dispose.2, json!({ "sessionId": "saved" }));
+}
+
+#[test]
+fn preset_profile_create_refuses_a_missing_default_before_create() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        sink.lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == AGENT_PRESETS && method == PRESET_RESOLVE {
+            return Err(json!({
+                "error": {
+                    "code": "agent-preset/not-found",
+                    "message": "Unknown agent preset: missing",
+                    "details": {}
+                }
+            })
+            .to_string());
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with_config(link, preset_config(true));
+    initialize(&server, &json!({})).expect("initialized");
+    let error = server
+        .handle_request(
+            "session/prompt",
+            &json!({
+                "sessionId": "fresh",
+                "contentBlocks": [{ "type": "text", "text": "hi" }]
+            }),
+        )
+        .expect_err("missing default refuses create");
+    assert_eq!(error, "Unknown agent preset: missing");
+    let recorded = calls.lock().expect("calls lock").clone();
+    assert!(
+        !recorded.iter().any(|(service, method, _)| service == AGENT
+            && *method == fr_wire::services::agent::METHOD_CREATE),
+        "no Agent is created before the default resolves: {recorded:?}"
+    );
+}
+
+#[test]
+fn sdk_profile_without_presets_keeps_the_host_plane_composition() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        sink.lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_FOLLOWUP {
+            return Ok(json!({}));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with_config(link, preset_config(false));
+    initialize(&server, &json!({})).expect("initialized");
+    server
+        .handle_request(
+            "session/prompt",
+            &json!({
+                "sessionId": "plain-session",
+                "contentBlocks": [{ "type": "text", "text": "hi" }]
+            }),
+        )
+        .expect("prompt queued");
+    let recorded = calls.lock().expect("calls lock").clone();
+    let create = call_index(&recorded, AGENT, fr_wire::services::agent::METHOD_CREATE);
+    assert!(
+        recorded[create].2.get("meta").is_none(),
+        "plain sdk keeps the host plane: {:?}",
+        recorded[create].2
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|(service, _, _)| service == AGENT_PRESETS),
+        "no preset service call without the profile: {recorded:?}"
+    );
+}
+
+/// The preset failure text unwraps both the host transport prefix and the
+/// `service_error` envelope to the registry's dsh message.
+#[test]
+fn preset_error_message_unwraps_transport_envelopes() {
+    let document = r#"{"error":{"code":"agent-preset/not-found","message":"Unknown agent preset: retired","details":{}}}"#;
+    assert_eq!(
+        crate::presets::preset_error_message(document),
+        "Unknown agent preset: retired"
+    );
+    let host_prefix = format!(
+        "require agentPresets.6 failed with host status -2: {}",
+        serde_json::json!({ "error": format!("dylib call(method=6) failed: {document}") })
+    );
+    assert_eq!(
+        crate::presets::preset_error_message(&host_prefix),
+        "Unknown agent preset: retired"
+    );
+    let service_error = format!(
+        "require agentPresets.6 failed with host status -2: {}",
+        serde_json::json!({
+            "code": "service_error",
+            "class": "logic",
+            "message": format!("dylib call(method=6) failed: {document}"),
+        })
+    );
+    assert_eq!(
+        crate::presets::preset_error_message(&service_error),
+        "Unknown agent preset: retired"
+    );
+    assert_eq!(
+        crate::presets::preset_error_message("plain refusal"),
+        "plain refusal"
+    );
 }
 
 /// Builds the query test server over its recording link.

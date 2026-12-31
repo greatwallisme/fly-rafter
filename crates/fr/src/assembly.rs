@@ -165,7 +165,7 @@ const fn entry_row_id(kind: EntryKind) -> &'static str {
         EntryKind::Headless => HEADLESS_ENTRY_ROW_ID,
         EntryKind::Tui => TUI_ENTRY_ROW_ID,
         EntryKind::Acp => ACP_ENTRY_ROW_ID,
-        EntryKind::Sdk => SDK_ENTRY_ROW_ID,
+        EntryKind::Sdk | EntryKind::SdkPreset => SDK_ENTRY_ROW_ID,
         EntryKind::Web => WEB_ENTRY_ROW_ID,
     }
 }
@@ -176,7 +176,7 @@ const fn entry_plugin_name(kind: EntryKind) -> &'static str {
         EntryKind::Headless => "fr-headless",
         EntryKind::Tui => "fr-tui",
         EntryKind::Acp => "fr-acp",
-        EntryKind::Sdk => "fr-sdk",
+        EntryKind::Sdk | EntryKind::SdkPreset => "fr-sdk",
         EntryKind::Web => "fr-web",
     }
 }
@@ -187,7 +187,7 @@ const fn entry_service_name(kind: EntryKind) -> &'static str {
         EntryKind::Headless => "headless-startup",
         EntryKind::Tui => "tui-startup",
         EntryKind::Acp => "acp-startup",
-        EntryKind::Sdk => "sdk-startup",
+        EntryKind::Sdk | EntryKind::SdkPreset => "sdk-startup",
         EntryKind::Web => "web-startup",
     }
 }

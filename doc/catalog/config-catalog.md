@@ -467,6 +467,7 @@ Plugins: 70.
 |---|---|---|---|---|---|
 | `max-tokens-as-success` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Report max-token turn/subagent termination as a successful SDK result. |
 | `startup-wait-ms` | integer 或 null 或 表达式（!!js） | 否 | 0 | — | Longest initialize wait, in milliseconds, for startup work (MCP first connections) that finishes after Loader settlement; 0 skips it. |
+| `agent-presets` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Compose SDK Sessions from the agent preset registry (the sdk-preset profile enables it). |
 
 ## `fr-session-environment`
 

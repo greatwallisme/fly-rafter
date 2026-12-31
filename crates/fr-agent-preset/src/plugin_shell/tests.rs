@@ -811,6 +811,46 @@ fn mount_applies_the_selected_presets_plan() {
     // round-trips pin the faces (fr-tools restrict/presentAs).
 }
 
+/// The explicit `agentPreset` mount form: mounts the named definition even
+/// without a recorded selection and refuses unknown ids with the structured
+/// registry failure.
+#[test]
+fn explicit_mount_applies_the_named_preset_and_refuses_unknown_ids() {
+    use crate::plugin_shell::METHOD_MOUNT;
+    let _serial = take_serial();
+    let (_host, exports) = ScriptedHost::leak();
+    let state = state_with(
+        vec![definition("minimal", 1.0), definition("standard", 2.0)],
+        "standard",
+    );
+    state.registry().definition_plugins_for_test(
+        0,
+        json!([
+            {"id": "tool-fs", "name": "fr-tools", "config": {
+                "read": false, "readImage": true, "write": false, "edit": false}},
+        ]),
+    );
+    let mut state = state;
+    state.host = Some(exports);
+    let reply = dispatch(
+        &state,
+        METHOD_MOUNT,
+        br#"{"sessionId":"session-x","agentPreset":"minimal"}"#,
+    )
+    .expect("explicit mount");
+    let parsed: Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(parsed["mounted"], true);
+    assert_eq!(parsed["agentPreset"], "minimal");
+    let error = dispatch(
+        &state,
+        METHOD_MOUNT,
+        br#"{"sessionId":"session-x","agentPreset":"ghost"}"#,
+    )
+    .expect_err("unknown preset");
+    assert!(error.contains("Unknown agent preset: ghost"), "{error}");
+    assert!(error.contains("agent-preset/not-found"), "{error}");
+}
+
 /// A freshly-created live session has no projection cell yet (its log
 /// is not materialized), so the mount's projection read misses; the
 /// header fallback recovers the create-carried preset. Without it the

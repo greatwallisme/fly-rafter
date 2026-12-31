@@ -561,14 +561,15 @@ pub mod agent_presets {
     /// The selection write chain (`{agentId, agentPreset}` →
     /// `{agentPreset}`; the dsh `select`).
     pub const METHOD_SELECT: u32 = 3;
-    /// The driver mount (`{sessionId}` → `{mounted, preset?}`; the dsh
-    /// `composeAgent` setup's `presets.mount`).
+    /// The driver mount (`{sessionId, agentPreset?}` → `{mounted,
+    /// agentPreset?, failures?}`; the dsh `composeAgent` setup's
+    /// `presets.mount`).
     ///
-    /// Resolves the session's selected preset from the `agentPreset`
-    /// projection and applies its per-session behavior plan idempotently
-    /// (the preset executor's restrict/presentAs/search-caps faces).
-    /// Absent projections and unknown ids mount nothing — every legacy
-    /// session boots unchanged.
+    /// With `agentPreset` resolves and mounts that explicit definition
+    /// (unknown/broken refuse with the registry error JSON); without it
+    /// resolves the session's selected preset from the `agentPreset`
+    /// projection. Absent projections mount nothing — every legacy session
+    /// boots unchanged.
     pub const METHOD_MOUNT: u32 = 4;
     /// The declared-composition inventory (`{}` →
     /// `{agentPresets: [{id, name?, isDefault, broken?, rows: [...]}]}`;

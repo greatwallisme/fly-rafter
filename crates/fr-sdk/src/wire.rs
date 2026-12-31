@@ -107,7 +107,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"sdk-startup\",\"sdk-answerer\"],\"inject\":[\"agent\",",
     "\"working-directory\",\"attachments\",\"llm\",\"subagents\",\"time-context\",",
     "\"commands\",\"permission-presets\",\"session-persistence\",\"mcpManager\",",
-    "\"goals\",\"approval\",\"user-questions\"],\"listen\":{",
+    "\"goals\",\"approval\",\"user-questions\",\"agentPresets\"],\"listen\":{",
     "\"session/event\":1,\"agent/error\":2,\"agent/status\":3,\"subagent/start\":4,",
     "\"subagent/end\":5,\"session/disposed\":6,\"goal/activation-changed\":7}}"
 )
@@ -147,7 +147,8 @@ mod tests {
                 "mcpManager",
                 "goals",
                 "approval",
-                "user-questions"
+                "user-questions",
+                "agentPresets"
             ])
         );
         assert_eq!(

@@ -1,0 +1,18 @@
+# The sdk-preset profile layer (dsh 0.4 `@deepseek-ai/dsh-sdk-preset` over
+# `dsh-sdk-app`): enables the agent preset composition on the SDK entry.
+# fr mounts `fr-agent-preset` on every entry and the registry reads the web
+# preset declarations from the built-in boot layers, so the profile switch
+# is the SDK entry's explicit `agent-presets` flag.
+- id: sdk-entry
+  config:
+    max-tokens-as-success: !!js "jsonParse(env.FR_MAX_TOKENS_AS_SUCCESS ?? 'true')"
+    agent-presets: true
+
+# The standard/ptc/cordis preset rows advertise the subagent model list
+# (`modelSelection: true`), so the host subagent row must register that
+# tool for the preset allow list to resolve.
+- id: subagent
+  config:
+    provider: spawn
+    interrupt: false
+    model-discovery: true
