@@ -186,3 +186,85 @@ fn catalog_propagates_the_provider_listing_failure() {
         failure.error.message
     );
 }
+
+#[test]
+fn model_catalog_projects_auxiliary_slots_and_the_automatic_preview() {
+    use fr_wire::services::auxiliary_model;
+    let services = Scripted::default()
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_PROVIDERS,
+            Ok(json!({ "providers": [
+                { "id": "alpha", "name": "Alpha" },
+                { "id": "broken", "name": "Broken" },
+            ] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_MODELS,
+            Ok(json!({ "models": [{ "id": "a-1", "name": "A One" }] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_RESOLVE_MODEL_INFO,
+            Ok(json!({})),
+        )
+        .with(
+            auxiliary_model::SERVICE_NAME,
+            auxiliary_model::METHOD_LIST,
+            Ok(json!({ "tasks": [{
+                "settingsNs": "auxiliary-model-session-title",
+                "notice": "sessionLog",
+                "id": "session-title",
+                "label": { "en": "Session titles", "zh": "会话标题" },
+                "defaultModel": "auxiliary",
+                "defaultEffort": "lowest"
+            }] })),
+        )
+        .with(
+            auxiliary_model::SERVICE_NAME,
+            auxiliary_model::METHOD_PREVIEW_AUTOMATIC,
+            Ok(json!({ "automatic": { "provider": "alpha", "model": "a-1" } })),
+        );
+    let catalog = value(run_models(&services, "catalog", &json!({})));
+    assert_eq!(
+        catalog["auxiliarySlots"],
+        json!([{
+            "settingsNs": "auxiliary-model-session-title",
+            "notice": "sessionLog",
+            "id": "session-title",
+            "label": { "en": "Session titles", "zh": "会话标题" },
+            "defaultModel": "auxiliary",
+            "defaultEffort": "lowest"
+        }])
+    );
+    assert_eq!(
+        catalog["auxiliaryAutomatic"],
+        json!({ "provider": "alpha", "model": "a-1" })
+    );
+    let preview_call = services
+        .calls()
+        .into_iter()
+        .find(|(service, method, _)| {
+            service == auxiliary_model::SERVICE_NAME
+                && *method == auxiliary_model::METHOD_PREVIEW_AUTOMATIC
+        })
+        .expect("previewAutomatic call");
+    assert_eq!(
+        preview_call.2["catalog"],
+        json!({ "alpha": ["a-1"], "broken": ["a-1"] }),
+        "every provider listing row enters the preview catalog"
+    );
+}
+
+#[test]
+fn model_catalog_omits_auxiliary_fields_when_the_service_is_unavailable() {
+    let services = Scripted::default().with(
+        llm::SERVICE_NAME,
+        llm::METHOD_LIST_PROVIDERS,
+        Ok(json!({ "providers": [] })),
+    );
+    let catalog = value(run_models(&services, "catalog", &json!({})));
+    assert!(catalog.get("auxiliarySlots").is_none());
+    assert!(catalog.get("auxiliaryAutomatic").is_none());
+}

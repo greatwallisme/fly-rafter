@@ -168,7 +168,8 @@ pub mod forwarded_events {
         }
     }
 
-    /// The dsh `API_REMOTE_FORWARDED_EVENTS` table (28 entries: 2 waterfall + 26
+    /// The dsh `API_REMOTE_FORWARDED_EVENTS` table plus the 0.4
+    /// `auxiliary-model/changed` notification (29 entries: 2 waterfall + 27
     /// emit; appendix v3 §11.8).
     pub const FORWARDED_EVENTS: &[ForwardedEvent] = &[
         entry(
@@ -212,6 +213,12 @@ pub mod forwarded_events {
             EventMode::Emit,
             Some(SessionArg::First),
             EventProvision::NewEmit,
+        ),
+        entry(
+            "auxiliary-model/changed",
+            EventMode::Emit,
+            None,
+            EventProvision::Live,
         ),
         entry(
             "commands/change",
@@ -1123,7 +1130,8 @@ pub mod auxiliary_model {
     pub const SERVICE_NAME: &str = "auxiliaryModel";
     /// Shell metadata echo.
     pub const METHOD_DESCRIBE: u32 = 0;
-    /// Declare one auxiliary task (`{id, defaultModel, defaultEffort}`).
+    /// Declare one auxiliary task (`{id, defaultModel, defaultEffort,
+    /// label?, notice?}` without a `{task}` select alias).
     pub const METHOD_REGISTER_TASK: u32 = 1;
     /// Register one task's live preference row (`{task, model?,
     /// reasoningEffort?}`).
@@ -1138,6 +1146,10 @@ pub mod auxiliary_model {
     /// Drop every declaration and preference owned by one activation
     /// (`{owner}`; the ABI v8 `watch` delivery target).
     pub const METHOD_RELEASE_BY_OWNER: u32 = 6;
+    /// Preview Automatic against loaded provider listings without contacting
+    /// a provider (`{catalog: {<provider>: ["<model>"] | null}}` →
+    /// `{automatic: {provider, model} | "primary" | null}`).
+    pub const METHOD_PREVIEW_AUTOMATIC: u32 = 7;
     /// The `AuxiliaryModelError` code for a missing primary route.
     pub const CODE_UNAVAILABLE: &str = "AUXILIARY_MODEL_UNAVAILABLE";
     /// The `AuxiliaryModelError` code for conflicting declarations or

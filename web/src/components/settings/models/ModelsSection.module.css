@@ -829,3 +829,124 @@ select.input {
   line-height: 20px;
   text-align: center;
 }
+
+.sectionHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.textAction {
+  padding: 0 2px;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.textAction:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.textAction:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+@media (hover: hover) {
+  .textAction:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.auxiliary {
+  container-type: inline-size;
+  gap: 10px;
+}
+
+.auxiliary .rowName {
+  margin: 0;
+}
+
+.auxiliaryRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr) minmax(0, 8.5rem);
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.menuHint {
+  display: block;
+  margin-top: 2px;
+  max-width: 32ch;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: normal;
+}
+
+.preferenceTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.preferenceTrigger > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preferenceTrigger > svg {
+  flex: none;
+}
+
+@media (hover: hover) {
+  .preferenceTrigger:hover:enabled {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.preferenceTrigger:disabled {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: default;
+}
+
+.preferenceTrigger[aria-busy='true'] {
+  cursor: progress;
+}
+
+.auxiliary[data-plugin-models] .rowName,
+.auxiliary[data-plugin-models] .auxiliaryRow {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+@container (width < 500px) {
+  .auxiliaryRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

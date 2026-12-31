@@ -303,7 +303,7 @@ fn connection_state_surfaces_drive_the_frame_chrome() {
 // ---------------------------------------------------------------------------
 
 /// The frontend registry projects the fr-wire `FORWARDED_EVENTS` table: all
-/// 28 names verbatim, the live emit rows subscribe, the two waterfall rows
+/// 29 names verbatim, the live emit rows subscribe, the two waterfall rows
 /// route to the card answerer, and the dead/excluded names never register.
 #[test]
 fn the_forwarded_event_registry_projects_the_fr_wire_whitelist() {
@@ -318,8 +318,8 @@ fn the_forwarded_event_registry_projects_the_fr_wire_whitelist() {
     }
     assert_eq!(
         FORWARDED_EVENTS.len(),
-        28,
-        "the wire table is the 28-row dsh whitelist"
+        29,
+        "the wire table is the 29-row dsh whitelist"
     );
     // The live/new-emit emit rows register through `subscribe`.
     let live_rows: Vec<&str> = FORWARDED_EVENTS
@@ -329,8 +329,8 @@ fn the_forwarded_event_registry_projects_the_fr_wire_whitelist() {
         .collect();
     assert_eq!(
         live_rows.len(),
-        13,
-        "this build forwards thirteen live emit rows (5 live + 5 api-session + settings/document-updated + agent-preset/selected + llm/adapters-updated + schedule/changed)"
+        14,
+        "this build forwards fourteen live emit rows (6 live + 5 api-session + settings/document-updated + agent-preset/selected + llm/adapters-updated + schedule/changed + auxiliary-model/changed)"
     );
     assert!(
         registry.contains("subscribe("),
@@ -688,8 +688,8 @@ fn read_web_restricted(path: &str) -> String {
 /// table's emit rows are the broadcast vocabulary (a compile-time fact this
 /// probe re-states so the test file fails if the wire table shrinks).
 #[test]
-fn the_wire_table_shape_is_the_28_row_dsh_whitelist() {
-    assert_eq!(FORWARDED_EVENTS.len(), 28);
+fn the_wire_table_shape_is_the_29_row_dsh_whitelist() {
+    assert_eq!(FORWARDED_EVENTS.len(), 29);
     let emits = FORWARDED_EVENTS
         .iter()
         .filter(|row| row.mode == EventMode::Emit)
@@ -698,7 +698,7 @@ fn the_wire_table_shape_is_the_28_row_dsh_whitelist() {
         .iter()
         .filter(|row| row.mode == EventMode::Waterfall)
         .count();
-    assert_eq!(emits + waterfalls, 28);
+    assert_eq!(emits + waterfalls, 29);
     assert_eq!(waterfalls, 2);
     // The five api-session rows are all live/new-emit emit rows with a
     // session resource declared.

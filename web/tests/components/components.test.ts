@@ -638,9 +638,9 @@ describe('component rendering (renderToStaticMarkup)', () => {
 })
 
 describe('forwarded-event registry', () => {
-  it('covers the 28 dsh names exactly once', () => {
+  it('covers the 29 dsh names exactly once', () => {
     expect(registryCoversDshWhitelist()).toBe(true)
-    expect(FORWARDED_EVENT_TABLE.length).toBe(28)
+    expect(FORWARDED_EVENT_TABLE.length).toBe(29)
   })
 
   it('routes the five list rows, two waterfalls, and ignores dead names', () => {
@@ -686,7 +686,7 @@ describe('forwarded-event registry', () => {
     expect(subscribed).not.toContain('user-questions/request')
     expect(subscribed).not.toContain('deepseek-account/session-expired')
     expect(subscribed).not.toContain('plugin-market/changed')
-    expect(subscribed.length).toBe(13)
+    expect(subscribed.length).toBe(14)
     registry.dispose()
   })
 })

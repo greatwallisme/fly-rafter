@@ -57,6 +57,6 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 - `session/list` 仍只回 `running`/投影事实；阅读状态独立走 `sessionStatus/follow`，不写入日志/存储。
 
 ## 0.4 对齐（Phase 10 切片 2a）
-- `models` 命名空间：`models/catalog` 回 `{default,routableProviders,groups,failures}`（`default` 来自 `agent-default-model#currentSelection`，模型带 listing `badge`）；`models/initializeDefaultModel` 无模型时 `models/provider-models-unavailable`；`session` 不再导出 `modelCatalog`/`initializeDefaultModel`。
+- `models` 命名空间：`models/catalog` 回 `{auxiliarySlots?,auxiliaryAutomatic?,default,routableProviders,groups,failures}`（`default` 来自 `agent-default-model#currentSelection`，模型带 listing `badge`；`auxiliarySlots` 来自 `auxiliaryModel#list`，`auxiliaryAutomatic` 来自 `auxiliaryModel#preview-automatic`，服务不可用时省略两字段）；`models/initializeDefaultModel` 无模型时 `models/provider-models-unavailable`；`session` 不再导出 `modelCatalog`/`initializeDefaultModel`。
 - `session/list` 每行带 `projections` 摘要（live `session-projections#checkpoint`+`view` → `sequenced`；cold `session-projection-cache#getProjectionsFromCache` → `cached`，标题回落保留）；`blank` 取自 `sessionListMetadata.blank`（缺省 false）；`updatedAt = max(createdAt, sessionListMetadata.lastPromptAt)`。
 - `session/create` 命名会话：不存在 → 按命名 id 创建；已存在 → 仅未归档、属于请求 Workspace（如给出）、空白（live `turnBoundary` 未开始或 cold 缓存 `sessionListMetadata.blank=true`）时复用，否则铸造新 id 且不改原会话。

@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 use crate::config::{Config, Route};
 use crate::core::{
-    AuxiliaryModelCore, DefaultEffort, DefaultModel, LlmSeam, ModelError, ModelPreference,
-    Preference, TaskDescriptor,
+    AutomaticPreview, AuxiliaryModelCore, DefaultEffort, DefaultModel, LlmSeam, LocalizedText,
+    ModelError, ModelPreference, Notice, Preference, TaskDescriptor,
 };
 
 /// The dylib artifact's plugin name.
@@ -103,6 +103,25 @@ fn parse_default_effort(value: Option<&Value>) -> Result<DefaultEffort, String> 
     }
 }
 
+/// Parses one optional task label (`LocalizedText`).
+fn parse_label(value: Option<&Value>) -> Result<Option<LocalizedText>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => LocalizedText::parse(value).map(Some),
+    }
+}
+
+/// Parses one optional `notice` word (dsh `notice` union).
+fn parse_notice(value: Option<&Value>) -> Result<Option<Notice>, String> {
+    match value.and_then(Value::as_str) {
+        None => Ok(None),
+        Some("history") => Ok(Some(Notice::History)),
+        Some("fullAccess") => Ok(Some(Notice::FullAccess)),
+        Some("sessionLog") => Ok(Some(Notice::SessionLog)),
+        Some(_) => Err("notice must be \"history\", \"fullAccess\", or \"sessionLog\"".to_owned()),
+    }
+}
+
 /// Parses one task descriptor request (the registration names it `id`,
 /// the select request names it `task`).
 fn parse_task(request: &Value) -> Result<TaskDescriptor, String> {
@@ -114,6 +133,8 @@ fn parse_task(request: &Value) -> Result<TaskDescriptor, String> {
         .ok_or_else(|| "id must be a non-empty string".to_owned())?;
     Ok(TaskDescriptor {
         id: id.to_owned(),
+        label: parse_label(request.get("label"))?,
+        notice: parse_notice(request.get("notice"))?,
         default_model: parse_default_model(request.get("defaultModel"))?,
         default_effort: parse_default_effort(request.get("defaultEffort"))?,
     })
@@ -185,11 +206,21 @@ fn lock_core(state: &ShellState) -> std::sync::MutexGuard<'_, AuxiliaryModelCore
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Publishes the `auxiliary-model/changed` notification (dsh `notify`).
+fn emit_changed(state: &ShellState) {
+    if let Err(error) = state.link.emit_checked(wire::EVENT_CHANGED, b"{}") {
+        eprintln!("fr-auxiliary-model: {error}");
+    }
+}
+
 /// The `register-task` arm.
 fn register_task(state: &ShellState, request: &Value) -> Result<Value, ModelError> {
     let descriptor = parse_task(request).map_err(ModelError::plain)?;
     let owner = state.link.caller_activation();
-    lock_core(state).register_task(owner, descriptor)?;
+    let changed = lock_core(state).register_task(owner, descriptor)?;
+    if changed {
+        emit_changed(state);
+    }
     Ok(json!({ "registered": true }))
 }
 
@@ -229,21 +260,71 @@ fn select(state: &ShellState, request: &Value) -> Result<Value, ModelError> {
     Ok(Value::Object(reply))
 }
 
-/// The `list` arm.
+/// The `list` arm (dsh `AuxiliarySlotDescriptor` rows).
 fn list(state: &ShellState) -> Value {
     let tasks: Vec<Value> = lock_core(state)
         .list()
         .into_iter()
         .map(|task| {
-            json!({
-                "id": task.id,
-                "defaultModel": task.default_model,
-                "defaultEffort": task.default_effort,
-                "settingsNs": format!("auxiliary-model-{}", task.id),
-            })
+            let mut entry = serde_json::Map::new();
+            entry.insert(
+                "settingsNs".to_owned(),
+                json!(format!("auxiliary-model-{}", task.id)),
+            );
+            if let Some(notice) = task.notice {
+                entry.insert("notice".to_owned(), json!(notice));
+            }
+            entry.insert("id".to_owned(), json!(task.id));
+            if let Some(label) = task.label {
+                entry.insert("label".to_owned(), json!(label));
+            }
+            entry.insert("defaultModel".to_owned(), json!(task.default_model));
+            entry.insert("defaultEffort".to_owned(), json!(task.default_effort));
+            Value::Object(entry)
         })
         .collect();
     json!({ "tasks": tasks })
+}
+
+/// Parses the `previewAutomatic` catalog map (`{provider: [models] | null}`).
+fn parse_catalog(
+    request: &Value,
+) -> Result<std::collections::BTreeMap<String, Option<Vec<String>>>, String> {
+    let Some(map) = request.get("catalog").and_then(Value::as_object) else {
+        return Err("catalog must be an object".to_owned());
+    };
+    let mut catalog = std::collections::BTreeMap::new();
+    for (provider, listing) in map {
+        let models = match listing {
+            Value::Null => None,
+            Value::Array(items) => Some(
+                items
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_owned)
+                            .ok_or_else(|| "catalog entries must be non-empty strings".to_owned())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            _ => return Err("catalog entries must be arrays or null".to_owned()),
+        };
+        catalog.insert(provider.clone(), models);
+    }
+    Ok(catalog)
+}
+
+/// The `preview-automatic` arm.
+fn preview_automatic(state: &ShellState, request: &Value) -> Result<Value, ModelError> {
+    let catalog = parse_catalog(request).map_err(ModelError::plain)?;
+    let preview = lock_core(state).preview_automatic(&catalog);
+    let automatic = match preview {
+        AutomaticPreview::Route(route) => json!(route),
+        AutomaticPreview::Primary => json!("primary"),
+        AutomaticPreview::Blocked => Value::Null,
+    };
+    Ok(json!({ "automatic": automatic }))
 }
 
 /// The `release-by-owner` arm.
@@ -252,7 +333,10 @@ fn release_owner(state: &ShellState, request: &Value) -> Result<Value, ModelErro
         .get("owner")
         .and_then(Value::as_u64)
         .ok_or_else(|| ModelError::plain("release payload requires an owner"))?;
-    lock_core(state).release_owner(owner);
+    let changed = lock_core(state).release_owner(owner);
+    if changed {
+        emit_changed(state);
+    }
     Ok(json!({}))
 }
 
@@ -276,6 +360,7 @@ fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, 
         wire::METHOD_SELECT => select(state, &request)?,
         wire::METHOD_LIST => list(state),
         wire::METHOD_RELEASE_BY_OWNER => release_owner(state, &request)?,
+        wire::METHOD_PREVIEW_AUTOMATIC => preview_automatic(state, &request)?,
         other => {
             return Err(ModelError::plain(format!(
                 "unknown {PLUGIN_NAME} method {other}"

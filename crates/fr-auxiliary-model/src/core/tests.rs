@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    AuxiliaryModelCore, DefaultEffort, DefaultModel, LlmSeam, ModelError, ModelPreference,
-    Preference, TaskDescriptor,
+    AutomaticPreview, AuxiliaryModelCore, DefaultEffort, DefaultModel, LlmSeam, LocalizedText,
+    ModelError, ModelPreference, Notice, Preference, TaskDescriptor,
 };
 use crate::config::{Config, Route, SharedModel};
 
@@ -32,6 +32,8 @@ impl LlmSeam for FakeLlm {
 fn task(default_model: DefaultModel, default_effort: DefaultEffort) -> TaskDescriptor {
     TaskDescriptor {
         id: "session-title".to_owned(),
+        label: None,
+        notice: None,
         default_model,
         default_effort,
     }
@@ -205,9 +207,12 @@ fn an_inherited_effort_warns_and_leaves_the_default() {
 fn declarations_conflict_and_owners_release_their_rows() {
     let mut core = AuxiliaryModelCore::new(Config::default());
     let first = task(DefaultModel::Auxiliary, DefaultEffort::Lowest);
-    core.register_task(Some(7), first.clone()).expect("first");
-    core.register_task(Some(8), first)
-        .expect("identical declaration");
+    assert!(core.register_task(Some(7), first.clone()).expect("first"));
+    assert!(
+        !core
+            .register_task(Some(8), first)
+            .expect("identical declaration")
+    );
     let error = core
         .register_task(Some(8), task(DefaultModel::Primary, DefaultEffort::Lowest))
         .expect_err("conflict");
@@ -219,16 +224,80 @@ fn declarations_conflict_and_owners_release_their_rows() {
     assert_eq!(core.list().len(), 1);
     core.register_preference(Some(7), "session-title", Preference::default())
         .expect("preference");
-    core.release_owner(7);
+    assert!(!core.release_owner(7));
     assert_eq!(core.list().len(), 1, "the second owner keeps the task");
     core.register_preference(Some(7), "session-title", Preference::default())
         .expect("released preference can be re-registered");
-    core.release_owner(8);
+    assert!(core.release_owner(8));
     assert_eq!(core.list().len(), 0);
     assert_eq!(
         core.register_preference(Some(9), "session-title", Preference::default())
             .expect_err("duplicate")
             .message,
         "Duplicate preferences for \"session-title\""
+    );
+}
+
+#[test]
+fn declaration_metadata_round_trips_and_participates_in_conflict_checks() {
+    let mut core = AuxiliaryModelCore::new(Config::default());
+    let first = TaskDescriptor {
+        id: "session-title".to_owned(),
+        label: Some(LocalizedText::Localized(BTreeMap::from([
+            ("en".to_owned(), "Session titles".to_owned()),
+            ("zh".to_owned(), "会话标题".to_owned()),
+        ]))),
+        notice: Some(Notice::SessionLog),
+        default_model: DefaultModel::Auxiliary,
+        default_effort: DefaultEffort::Lowest,
+    };
+    core.register_task(Some(1), first.clone()).expect("first");
+    let conflicted = TaskDescriptor {
+        notice: Some(Notice::History),
+        ..first.clone()
+    };
+    assert_eq!(
+        core.register_task(Some(2), conflicted)
+            .expect_err("metadata differs")
+            .message,
+        "Conflicting declarations for auxiliary task \"session-title\""
+    );
+    assert_eq!(core.list(), vec![first]);
+    let encoded = serde_json::to_value(core.list()).expect("encode");
+    assert_eq!(encoded[0]["notice"], serde_json::json!("sessionLog"));
+    assert_eq!(encoded[0]["label"]["zh"], serde_json::json!("会话标题"));
+    LocalizedText::parse(&serde_json::json!("")).expect_err("empty plain label");
+    LocalizedText::parse(&serde_json::json!({ "en": "" })).expect_err("empty translation");
+    LocalizedText::parse(&serde_json::json!({})).expect_err("empty map");
+    assert_eq!(
+        LocalizedText::parse(&serde_json::json!("Title")).expect("plain"),
+        LocalizedText::Plain("Title".to_owned())
+    );
+}
+
+#[test]
+fn automatic_preview_walks_candidates_and_reports_blocked_lookups() {
+    let config = Config {
+        model: SharedModel::Automatic,
+        reasoning_effort: None,
+        candidates: vec![route("a", "m1"), route("b", "m2")],
+    };
+    let core = AuxiliaryModelCore::new(config);
+    let mut catalog = BTreeMap::new();
+    catalog.insert("a".to_owned(), Some(Vec::new()));
+    catalog.insert("b".to_owned(), Some(vec!["m2".to_owned()]));
+    assert_eq!(
+        core.preview_automatic(&catalog),
+        AutomaticPreview::Route(route("b", "m2"))
+    );
+    catalog.insert("a".to_owned(), None);
+    assert_eq!(core.preview_automatic(&catalog), AutomaticPreview::Blocked);
+    catalog.remove("a");
+    catalog.insert("b".to_owned(), Some(vec!["other".to_owned()]));
+    assert_eq!(core.preview_automatic(&catalog), AutomaticPreview::Primary);
+    assert_eq!(
+        core.preview_automatic(&BTreeMap::new()),
+        AutomaticPreview::Primary,
+        "missing candidates advance to the primary fallback"
     );
 }

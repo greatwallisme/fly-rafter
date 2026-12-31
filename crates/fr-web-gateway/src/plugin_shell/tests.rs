@@ -1855,14 +1855,18 @@ fn a_socket_close_settles_a_pending_waterfall_as_a_null_outcome() {
 #[test]
 fn broadcast_listened_events_carries_the_schedule_edge() {
     // The W4-b edge: the schedule/changed row flipped Live (the
-    // fr-schedule producer), so the whitelist carries 13 entries and
-    // the schedule edge sits in the forwarded set (the same truth
-    // the fr-wire provision audit pins).
+    // fr-schedule producer), so the whitelist carries 14 entries and
+    // the schedule and auxiliary-model change edges sit in the forwarded
+    // set (the same truth the fr-wire provision audit pins).
     let events = broadcast_listened_events();
-    assert_eq!(events.len(), 13, "the whitelist has 13 entries");
+    assert_eq!(events.len(), 14, "the whitelist has 14 entries");
     assert!(
         events.contains(&"schedule/changed"),
         "the schedule change edge is forwarded: {events:?}"
+    );
+    assert!(
+        events.contains(&"auxiliary-model/changed"),
+        "the auxiliary model change edge is forwarded: {events:?}"
     );
 }
 
@@ -1878,8 +1882,8 @@ fn the_descriptor_listen_map_covers_every_broadcast_id() {
     let events = super::broadcast_listened_events();
     assert_eq!(
         events.len(),
-        13,
-        "the live emit whitelist has 13 entries (6 live + 5 api-session + 2 new-emit notifications)"
+        14,
+        "the live emit whitelist has 14 entries (7 live + 5 api-session + 2 new-emit notifications)"
     );
     for (index, event) in events.iter().enumerate() {
         let id = super::EVENT_BROADCAST_BASE + u32::try_from(index).expect("index fits u32");
@@ -1934,9 +1938,10 @@ fn a_self_listened_kernel_event_wraps_a_bare_payload_as_one_arg() {
     open_events(&state, "$o", Some(peer_doc("owner", "answer")));
     let _ = drain(&state, &["$o"]);
     // The commands/change listener id (the forwarded-emit order:
-    // agent-preset/selected at 0, the five api-session at 1-5, then
-    // commands/change at 6 — the two credentials edges follow at 7/8).
-    let id = super::EVENT_BROADCAST_BASE + 6;
+    // agent-preset/selected at 0, the five api-session at 1-5,
+    // auxiliary-model/changed at 6, then commands/change at 7 — the two
+    // credentials edges follow at 8/9).
+    let id = super::EVENT_BROADCAST_BASE + 7;
     let payload = serde_json::json!({ "commands": [] }).to_string();
     dispatch_on_event(&state, id, payload.as_bytes());
     let polled = drain(&state, &["$o"]);

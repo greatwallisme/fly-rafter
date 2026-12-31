@@ -14,11 +14,19 @@
  * panel lists only the rows it can actually configure.
  */
 
-import { useEffect, useMemo, useState, type JSX } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type JSX } from 'react'
 import { settingsDescribe } from '../../api/settings.ts'
+import { readModelCatalog, resolveLocalizedText } from '../../api/model-directory.ts'
+import type { AuxiliarySlotDescriptor } from '../../api/model-directory.ts'
 import { SettingsDescribeMirror } from '../../state/settings-mirror.ts'
 import type { RpcCaller } from '../../transport/rpc.ts'
 import { makeMutate, SchemaCard, useMirrorView } from '../settings/NamespaceFormCard.tsx'
+import { AuxiliaryModels, auxiliaryActions } from '../settings/models/AuxiliaryModels.tsx'
+import { ModelsSettingsStore } from '../settings/models/store.ts'
+import type { AuxiliarySettings, ModelsSettingsState } from '../settings/models/store.ts'
+import { createModelsOperations } from '../settings/models/operations.ts'
+import { schemaOperations } from '../settings/schema-operations.ts'
+import { zh as modelsZh, type ModelsKey } from '../settings/models/locales.ts'
 import { PluginInventoryCard } from '../PluginInventoryCard.tsx'
 
 /** One built-in plugin card: a fr assembly namespace plus its copy. */
@@ -95,6 +103,51 @@ export function PluginsMainPanel(props: PluginsMainPanelProps): JSX.Element {
   const describeView = useMirrorView(mirror)
   const mutate = useMemo(() => makeMutate(rpc), [rpc])
 
+  const [taskSlots, setTaskSlots] = useState<readonly AuxiliarySlotDescriptor[]>([])
+  const [taskId, setTaskId] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    if (rpc === undefined) return
+    let cancelled = false
+    void readModelCatalog(rpc).then(
+      (catalog) => {
+        if (cancelled) return
+        setTaskSlots((catalog.auxiliarySlots ?? []).filter(task => task.rowId === undefined))
+      },
+      () => { /* the task pages stay hidden when the catalog is unavailable */ },
+    )
+    return () => { cancelled = true }
+  }, [rpc])
+  useEffect(() => {
+    if (rpc === undefined || props.invalidations === undefined) return
+    return props.invalidations.subscribe('auxiliary-model/changed', () => {
+      void readModelCatalog(rpc).then(
+        (catalog) => { setTaskSlots((catalog.auxiliarySlots ?? []).filter(slot => slot.rowId === undefined)) },
+        () => { /* a failed catalog refresh keeps the last task cards */ },
+      )
+    })
+  }, [rpc, props.invalidations])
+
+  const task = taskId === undefined ? undefined : taskSlots.find(slot => slot.id === taskId)
+  if (task !== undefined && mirror !== undefined && rpc !== undefined) {
+    return (
+      <div className="pluginsPage" data-testid="plugins-drilldown">
+        <button type="button" className="pluginsBack" onClick={() => { setTaskId(undefined) }}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m10 4-4 4 4 4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          插件
+        </button>
+        <div className="pluginsCardHead">
+          <span className="pluginsGlyphBadge" aria-hidden="true"><PluginGlyph kind={task.id} /></span>
+          <div>
+            <h2 className="pluginsTitle">{resolveLocalizedText(task.label)}</h2>
+          </div>
+        </div>
+        <div className="pluginsForm">
+          <TaskModelsPage key={task.id} rpc={rpc} mirror={mirror} taskId={task.id} />
+        </div>
+      </div>
+    )
+  }
+
   const active = activeId === undefined ? undefined : BUILT_IN.find((row) => row.id === activeId)
   if (active !== undefined && mirror !== undefined) {
     return (
@@ -151,6 +204,26 @@ export function PluginsMainPanel(props: PluginsMainPanelProps): JSX.Element {
               </button>
             )
           })}
+          {taskSlots.map((slot) => {
+            const served = describeView?.namespaces.some((ns) => ns.ns === slot.settingsNs) ?? false
+            return (
+              <button
+                key={`auxiliary-model:${slot.id}`}
+                type="button"
+                className="pluginsCard"
+                data-plugin={`auxiliary-model:${slot.id}`}
+                data-served={served ? 'true' : 'false'}
+                onClick={() => { if (served) setTaskId(slot.id) }}
+                aria-disabled={served ? undefined : true}
+              >
+                <span className="pluginsGlyphBadge" aria-hidden="true"><PluginGlyph kind={slot.id} /></span>
+                <span className="pluginsCardText">
+                  <span className="pluginsCardName">{resolveLocalizedText(slot.label)}</span>
+                  <span className="pluginsCardDesc">{served ? '选择该任务的模型和推理等级。' : '本部署未提供该装配行'}</span>
+                </span>
+              </button>
+            )
+          })}
         </div>
       </section>
       <section aria-labelledby="inventory-heading" style={{ marginTop: '20px' }}>
@@ -168,4 +241,53 @@ const SETTINGS_REFRESH: readonly string[] = [
   'credentials/record-updated',
   'credentials/reference-updated',
   'llm/adapters-updated',
+  'auxiliary-model/changed',
 ]
+
+/** The built-in task page: the task's model and effort row from the shared
+ * models store (dsh `PluginModels` built-in page). */
+function TaskModelsPage(props: {
+  readonly rpc: RpcCaller
+  readonly mirror: SettingsDescribeMirror
+  readonly taskId: string
+}): JSX.Element {
+  const [controller] = useState(() => new ModelsSettingsStore(props.rpc, schemaOperations, props.mirror))
+  const [operations] = useState(() => createModelsOperations(props.rpc, props.mirror))
+  const actions = useMemo(() => auxiliaryActions(controller, operations), [controller, operations])
+  const useSnapshot = useCallback(<T,>(select: (state: ModelsSettingsState) => T): T => (
+    useSyncExternalStore(controller.store.subscribe, () => select(controller.store.getSnapshot()))
+  ), [controller])
+  useEffect(() => {
+    void controller.load()
+    return () => { controller.dispose() }
+  }, [controller])
+  const state = useSnapshot(value => value)
+  const catalog = state.auxiliary !== undefined && !('error' in state.auxiliary)
+    ? state.auxiliary.catalog
+    : undefined
+  const tasks = catalog?.auxiliarySlots
+    ?.filter(slot => slot.rowId === undefined && slot.id === props.taskId)
+    .flatMap(slot => {
+      const namespace = state.namespaces.get(slot.settingsNs)
+      return namespace === undefined ? [] : [{ ...slot, namespace }]
+    })
+  let data: AuxiliarySettings | undefined
+  if (state.auxiliary !== undefined) {
+    if ('error' in state.auxiliary) data = state.auxiliary
+    else {
+      const namespace = state.namespaces.get('auxiliary-model')
+      data = namespace === undefined ? undefined : { catalog: state.auxiliary.catalog, namespace }
+    }
+  }
+  return (
+    <AuxiliaryModels
+      key={props.taskId}
+      {...actions}
+      tasks={tasks}
+      data={data}
+      readOnly={!state.writable}
+      loading={state.status !== 'ready'}
+      t={key => modelsZh[key as ModelsKey]}
+    />
+  )
+}

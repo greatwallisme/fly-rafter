@@ -59,6 +59,7 @@ export const SETTINGS_INVALIDATION_EVENTS: readonly string[] = [
   'credentials/record-updated',
   'credentials/reference-updated',
   'llm/adapters-updated',
+  'auxiliary-model/changed',
 ]
 
 /** Each section's row id and heading (the fr assembly-row registry). */

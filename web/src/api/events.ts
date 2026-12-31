@@ -1,7 +1,8 @@
 /** The forwarded-event registry: the fr-wire `FORWARDED_EVENTS` table's
  * frontend projection (W1-e-3, REQ-FR-WEB-COMPONENTS-4).
  *
- * The 28 dsh `API_REMOTE_FORWARDED_EVENTS` names are pinned here verbatim
+ * The 29 forwarded names (the dsh `API_REMOTE_FORWARDED_EVENTS` table plus
+ * the 0.4 `auxiliary-model/changed` notification) are pinned here verbatim
  * against the Rust table (`crates/fr-wire/src/services.rs`, equality-pinned
  * itself against the dsh source). This build registers exactly the rows the
  * host forwards: the two waterfall entries (the answerer bridge delivers
@@ -49,6 +50,7 @@ const API_SESSION_EVENTS: readonly string[] = [
 const LIVE_EMIT_EVENTS: readonly string[] = [
   ...API_SESSION_EVENTS,
   'agent-preset/selected',
+  'auxiliary-model/changed',
   'commands/change',
   'credentials/record-updated',
   'credentials/reference-updated',
@@ -93,7 +95,7 @@ export function routeOf(event: string): EventRoute {
   return EventRoute.Dead
 }
 
-/** The full 28-row projection (the fr-wire table order, alphabetical within
+/** The full 29-row projection (the fr-wire table order, alphabetical within
  * the dsh source). Every dsh forwarded name appears exactly once. */
 export const FORWARDED_EVENT_TABLE: readonly ForwardedEventRow[] = [
   ...WATERFALL_EVENTS.map((event) => ({ event, route: routeOf(event) })),
@@ -153,8 +155,8 @@ export class ForwardedEventRegistry {
   }
 }
 
-/** Whether the name table exactly covers the 28 dsh forwarded names. */
+/** Whether the name table exactly covers the 29 dsh forwarded names. */
 export function registryCoversDshWhitelist(): boolean {
   const names = FORWARDED_EVENT_TABLE.map((row) => row.event)
-  return names.length === 28 && new Set(names).size === 28
+  return names.length === 29 && new Set(names).size === 29
 }

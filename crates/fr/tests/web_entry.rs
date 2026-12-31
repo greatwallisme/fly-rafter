@@ -1916,14 +1916,14 @@ fn assert_web_log_matches_golden(home: &Path) {
     );
     let golden_shapes = web_shapes(&golden);
     let live_shapes = web_shapes(&live);
-    // The 9g create arm appends the `agent-preset/selected` record (the
-    // dsh `agent.ts:537` selection append). The headless golden names no
-    // preset, so its one-shot create writes no such record — the event
-    // type is the web entry's own addition, not a wire divergence.
+    // Web-only records absent from the headless golden: `agent-preset/selected`
+    // (the 9g create append) and `environment/change` (session-environment).
     let live_types: std::collections::BTreeSet<&str> = live_shapes
         .keys()
         .map(String::as_str)
-        .filter(|event_type| *event_type != "agent-preset/selected")
+        .filter(|event_type| {
+            *event_type != "agent-preset/selected" && *event_type != "environment/change"
+        })
         .collect();
     assert_eq!(
         live_types,

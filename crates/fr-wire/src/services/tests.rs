@@ -93,11 +93,12 @@ fn lsp_capability_gate_reads_the_three_present_forms() {
 }
 #[test]
 fn the_forwarded_event_whitelist_matches_the_dsh_source() {
-    // Byte-for-byte the dsh `API_REMOTE_FORWARDED_EVENTS` (28 entries: 2
-    // waterfall + 26 emit; source packages/api/remotes/src/remote-events.ts).
-    // A hand audit of the dsh file pins the names, modes and the five
-    // session-scoped `api-session/*` notifications; any drift here is a
-    // defect the dsh file did not sanction.
+    // The dsh `API_REMOTE_FORWARDED_EVENTS` white list plus the 0.4
+    // `auxiliary-model/changed` notification (29 entries: 2 waterfall + 27
+    // emit; source packages/api/remotes/src/remote-events.ts). A hand audit of
+    // the dsh file pins the names, modes and the five session-scoped
+    // `api-session/*` notifications; any drift here is a defect the dsh file
+    // did not sanction.
     let expected: &[(&str, EventMode, Option<SessionArg>)] = &[
         ("agent-preset/selected", EventMode::Emit, None),
         ("approval/request", EventMode::Waterfall, None),
@@ -126,6 +127,7 @@ fn the_forwarded_event_whitelist_matches_the_dsh_source() {
             EventMode::Emit,
             Some(SessionArg::First),
         ),
+        ("auxiliary-model/changed", EventMode::Emit, None),
         ("commands/change", EventMode::Emit, None),
         ("deepseek-account/session-expired", EventMode::Emit, None),
         (
@@ -197,9 +199,9 @@ fn each_forwarded_event_provision_is_one_of_the_four_kinds() {
         .iter()
         .filter(|row| row.provision.is_forwarded_emit(row.mode))
         .count();
-    // The audited W4-b figure: six live emitters (commands/change, both
+    // The audited figure: seven live emitters (commands/change, both
     // credentials edges, goal/activation-changed, agent-preset/selected,
-    // schedule/changed) + seven new notifications (five `api-session` +
-    // settings + llm/adapters-updated).
-    assert_eq!(forwarded, 13, "forwarded emit entries (6 live + 7 new)");
+    // schedule/changed, auxiliary-model/changed) + seven new notifications
+    // (five `api-session` + settings + llm/adapters-updated).
+    assert_eq!(forwarded, 14, "forwarded emit entries (7 live + 7 new)");
 }

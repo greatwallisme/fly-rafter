@@ -5,7 +5,59 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::{Config, Route, SharedModel};
+
+/// One localized display label (the dsh `LocalizedText` union: a plain string
+/// or a map of language tags to translations).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LocalizedText {
+    /// One label shared by every locale.
+    Plain(String),
+    /// One translation per language tag.
+    Localized(BTreeMap<String, String>),
+}
+
+impl LocalizedText {
+    /// Parses and validates one wire label: a non-empty string or a non-empty
+    /// map of non-empty strings.
+    ///
+    /// # Errors
+    ///
+    /// The refusal text for a malformed label.
+    pub fn parse(value: &serde_json::Value) -> Result<Self, String> {
+        let label: Self = serde_json::from_value(value.clone()).map_err(|error| {
+            format!("label must be a string or a map of localized strings: {error}")
+        })?;
+        let valid = match &label {
+            Self::Plain(text) => !text.is_empty(),
+            Self::Localized(map) => !map.is_empty() && map.values().all(|text| !text.is_empty()),
+        };
+        if valid {
+            Ok(label)
+        } else {
+            Err(
+                "label must be a non-empty string or a non-empty map of non-empty strings"
+                    .to_owned(),
+            )
+        }
+    }
+}
+
+/// Which plugin surface exposes an auxiliary task's preference row
+/// (the dsh `AuxiliarySlotDescriptor.notice` union).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Notice {
+    /// The task may summarize conversation history.
+    History,
+    /// The task's model can approve full-access tool calls.
+    FullAccess,
+    /// The task's requests may leave the primary provider.
+    SessionLog,
+}
 
 /// One auxiliary task's policy (dsh `AuxiliarySlotDescriptor`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -13,6 +65,12 @@ use crate::config::{Config, Route, SharedModel};
 pub struct TaskDescriptor {
     /// Stable task name.
     pub id: String,
+    /// The user-facing task label, when the declarer supplied one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<LocalizedText>,
+    /// The plugin-surface notice, when the declarer supplied one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<Notice>,
     /// `primary` follows the conversation's provider and model;
     /// `auxiliary` follows the shared default.
     pub default_model: DefaultModel,
@@ -59,6 +117,17 @@ pub struct Preference {
     pub model: Option<ModelPreference>,
     /// The task-only effort override.
     pub reasoning_effort: Option<String>,
+}
+
+/// The Automatic selection preview (dsh `previewAutomatic`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutomaticPreview {
+    /// The first listed candidate route.
+    Route(Route),
+    /// Every listed candidate missed; the caller falls back to the primary.
+    Primary,
+    /// A provider lookup failed before a candidate was decided.
+    Blocked,
 }
 
 /// One resolved selection.
@@ -175,7 +244,8 @@ impl AuxiliaryModelCore {
     }
 
     /// Declares one task (dsh `register` + `checkDeclaration`): a second
-    /// declaration with different metadata conflicts.
+    /// declaration with different metadata conflicts. Answers whether the
+    /// active declaration list changed (dsh `owners.length === 1` notify).
     ///
     /// # Errors
     ///
@@ -184,7 +254,7 @@ impl AuxiliaryModelCore {
         &mut self,
         owner: Option<u64>,
         descriptor: TaskDescriptor,
-    ) -> Result<(), ModelError> {
+    ) -> Result<bool, ModelError> {
         if let Some(existing) = self
             .tasks
             .iter()
@@ -199,8 +269,12 @@ impl AuxiliaryModelCore {
                 ),
             ));
         }
+        let first = !self
+            .tasks
+            .iter()
+            .any(|entry| entry.descriptor.id == descriptor.id);
         self.tasks.push(TaskEntry { owner, descriptor });
-        Ok(())
+        Ok(first)
     }
 
     /// Registers one task's preference row (dsh `registerPreference`).
@@ -231,11 +305,14 @@ impl AuxiliaryModelCore {
     }
 
     /// Drops every declaration and preference owned by one activation
-    /// (the ABI v8 `watch` delivery).
-    pub fn release_owner(&mut self, owner: u64) {
+    /// (the ABI v8 `watch` delivery). Answers whether the active declaration
+    /// list changed (the dsh disposer notify rule).
+    pub fn release_owner(&mut self, owner: u64) -> bool {
+        let before = self.list();
         self.tasks.retain(|entry| entry.owner != Some(owner));
         self.preferences
             .retain(|_, entry| entry.owner != Some(owner));
+        before != self.list()
     }
 
     /// The active task declarations in declaration order (dsh `list()`).
@@ -331,6 +408,27 @@ impl AuxiliaryModelCore {
             reasoning_effort,
             warning,
         })
+    }
+
+    /// Previews Automatic against already loaded provider listings without
+    /// querying a provider (dsh `previewAutomatic`). A missing provider entry
+    /// advances the walk; a `None` listing marks a provider lookup failure and
+    /// blocks the preview.
+    #[must_use]
+    pub fn preview_automatic(
+        &self,
+        catalog: &BTreeMap<String, Option<Vec<String>>>,
+    ) -> AutomaticPreview {
+        for candidate in &self.config.candidates {
+            match catalog.get(&candidate.provider) {
+                Some(None) => return AutomaticPreview::Blocked,
+                Some(Some(models)) if models.iter().any(|model| model == &candidate.model) => {
+                    return AutomaticPreview::Route(candidate.clone());
+                }
+                Some(Some(_)) | None => {}
+            }
+        }
+        AutomaticPreview::Primary
     }
 
     /// Walks the configured candidates in order (dsh `automatic`).

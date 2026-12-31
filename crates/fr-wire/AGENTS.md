@@ -41,3 +41,7 @@
 
 - `cargo test -p fr-wire`（stream/event/message 等模块单测；`services`/`vtable` 无 crate 内测试）。
 - 主约束：PRD 4.4/4.5；被 acp / agent-loop / commands / credentials / llm / lsp / mcp / session / subagent / tools / tui 等合约共同引用。
+
+## 事件（Phase 10 auxiliary）
+
+- forwarded_events 白名单含 `auxiliary-model/changed`（0.4 新增，Live/global emit）；其余 0.4 新增转发事件（`llm/models-updated`/`plugin-manager/update-state`/`web/providers-changed`）尚未加入。

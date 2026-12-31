@@ -54,8 +54,7 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "fs",
     "attachments",
     "session-persistence",
-    // The exact changes summary/diff routes forward to fr-changes. The
-    // provider's grant is not sufficient: this static edge enables require.
+    // The exact changes summary/diff routes forward to fr-changes (static require edge).
     "workspaceChanges",
     // The settings namespace adapter forwards every call to the engine (W3-a);
     // the dougong undeclared-dependency gate refuses an un-injected require.
@@ -67,6 +66,7 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "credentials",
     "llm",
     "agentPresets",
+    "auxiliaryModel", // models/catalog reads auxiliary task rows and the Automatic preview
     // The session.create/resume chain drives the loop through `agent`
     // (METHOD_CREATE / METHOD_RESUME); the undeclared gate refuses an
     // un-injected require the same way.

@@ -11,7 +11,7 @@
 
 use serde_json::{Value, json};
 
-use fr_wire::services::llm;
+use fr_wire::services::{auxiliary_model, llm};
 use fr_wire::web_rpc::{RpcError, RpcResult};
 
 use crate::services::Services;
@@ -52,6 +52,7 @@ fn catalog(services: &dyn Services) -> RpcResult {
     };
     let mut groups: Vec<Value> = Vec::new();
     let mut failures: Vec<Value> = Vec::new();
+    let mut preview_catalog = serde_json::Map::new();
     let provider_rows = providers
         .get("providers")
         .and_then(Value::as_array)
@@ -72,13 +73,17 @@ fn catalog(services: &dyn Services) -> RpcResult {
             &json!({ "provider": id }),
         ) {
             Ok(reply) => {
+                preview_catalog.insert(id.to_owned(), json!(model_ids(reply.get("models"))));
                 let models = catalog_models(services, id, reply.get("models"));
                 if models.is_empty() {
                     continue;
                 }
                 groups.push(json!({ "id": id, "name": name, "models": models }));
             }
-            Err(error) => failures.push(json!({ "id": id, "name": name, "message": error })),
+            Err(error) => {
+                preview_catalog.insert(id.to_owned(), Value::Null);
+                failures.push(json!({ "id": id, "name": name, "message": error }));
+            }
         }
     }
     let routable: Vec<&str> = groups
@@ -86,12 +91,64 @@ fn catalog(services: &dyn Services) -> RpcResult {
         .filter_map(|group| group.get("id").and_then(Value::as_str))
         .collect();
     let default = crate::session::default_selection(services).unwrap_or(Value::Null);
-    RpcResult::value(json!({
-        "default": default,
-        "routableProviders": routable,
-        "groups": groups,
-        "failures": failures,
-    }))
+    let mut body = serde_json::Map::new();
+    if let Some((slots, automatic)) = auxiliary_catalog(services, &preview_catalog) {
+        body.insert("auxiliarySlots".to_owned(), slots);
+        if let Some(automatic) = automatic {
+            body.insert("auxiliaryAutomatic".to_owned(), automatic);
+        }
+    }
+    body.insert("default".to_owned(), default);
+    body.insert("routableProviders".to_owned(), json!(routable));
+    body.insert("groups".to_owned(), json!(groups));
+    body.insert("failures".to_owned(), json!(failures));
+    RpcResult::value(Value::Object(body))
+}
+
+/// The advertised model ids of one provider listing (the
+/// `previewAutomatic` catalog entry's shape).
+fn model_ids(models: Option<&Value>) -> Vec<String> {
+    models
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|model| model.get("id").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The active auxiliary task descriptors and Automatic preview (absent when
+/// the `auxiliaryModel` service cannot be read; the dsh `ctx.get` optional).
+fn auxiliary_catalog(
+    services: &dyn Services,
+    preview_catalog: &serde_json::Map<String, Value>,
+) -> Option<(Value, Option<Value>)> {
+    let listing = match services.call(
+        auxiliary_model::SERVICE_NAME,
+        auxiliary_model::METHOD_LIST,
+        &json!({}),
+    ) {
+        Ok(reply) => reply,
+        Err(error) => {
+            eprintln!("fr-web-api: auxiliary model catalog unavailable: {error}");
+            return None;
+        }
+    };
+    let slots = listing.get("tasks").cloned().unwrap_or_else(|| json!([]));
+    let automatic = match services.call(
+        auxiliary_model::SERVICE_NAME,
+        auxiliary_model::METHOD_PREVIEW_AUTOMATIC,
+        &json!({ "catalog": preview_catalog }),
+    ) {
+        Ok(reply) => Some(reply.get("automatic").cloned().unwrap_or(Value::Null)),
+        Err(error) => {
+            eprintln!("fr-web-api: auxiliary model automatic preview unavailable: {error}");
+            None
+        }
+    };
+    Some((slots, automatic))
 }
 
 /// Maps one provider's model rows into catalog entries (reasoning efforts

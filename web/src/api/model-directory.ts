@@ -30,6 +30,28 @@ export interface ModelBadge {
   readonly tone: ModelBadgeTone
 }
 
+/** One localized label (the dsh `LocalizedText` union). */
+export type LocalizedText = string | Readonly<Record<string, string>>
+
+/** Resolve one localized label: the active locale, then English, then the
+ * first translation (dsh `resolveText`). */
+export function resolveLocalizedText(label: LocalizedText, locale = 'zh'): string {
+  if (typeof label === 'string') return label
+  return label[locale] ?? label.en ?? Object.values(label)[0] ?? ''
+}
+
+/** One auxiliary task declaration in the catalog (dsh
+ * `AuxiliarySlotDescriptor`). */
+export interface AuxiliarySlotDescriptor {
+  readonly rowId?: string
+  readonly settingsNs: string
+  readonly notice?: 'history' | 'fullAccess' | 'sessionLog'
+  readonly id: string
+  readonly label: LocalizedText
+  readonly defaultModel: 'primary' | 'auxiliary'
+  readonly defaultEffort: 'lowest' | 'inherit'
+}
+
 /** One model inside its provider group (dsh `ModelCatalogModel`). */
 export interface ModelCatalogModel {
   readonly id: string
@@ -71,9 +93,19 @@ export interface ModelCatalogFailure {
 /** The `models/catalog` reply (dsh `ModelCatalog`). */
 export interface ModelCatalogValue {
   readonly default: ModelSelection | null
+  /** Active auxiliary tasks in declaration order (absent without the service). */
+  readonly auxiliarySlots?: readonly AuxiliarySlotDescriptor[]
+  /** Automatic selection for these listings, `'primary'` for fallback, or null
+   * when discovery failed. */
+  readonly auxiliaryAutomatic?: ModelSelection | 'primary' | null
   readonly routableProviders: readonly string[]
   readonly groups: readonly ModelProviderGroup[]
   readonly failures: readonly ModelCatalogFailure[]
+}
+
+/** Read the model catalog over `models/catalog` (dsh `ModelController.catalog`). */
+export function readModelCatalog(rpc: RpcCaller, signal?: AbortSignal): Promise<ModelCatalogValue> {
+  return callApi<ModelCatalogValue>(rpc, 'models/catalog', {}, signal)
 }
 
 /** The durable `modelSelection` projection's client view (dsh view schema). */

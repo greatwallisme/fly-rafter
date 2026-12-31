@@ -366,6 +366,27 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
     }
 }
 
+/// The auxiliary-model task declaration (the dsh `bindSessionTitleModel`
+/// descriptor: builtin page, title privacy notice, localized label).
+fn task_descriptor() -> Value {
+    json!({
+        "id": "session-title",
+        "defaultModel": "auxiliary",
+        "defaultEffort": "lowest",
+        "notice": "sessionLog",
+        "label": {
+            "en": "Session titles",
+            "zh": "会话标题",
+            "ja": "セッションのタイトル",
+            "de": "Sitzungstitel",
+            "es": "Títulos de sesión",
+            "fr": "Titres de session",
+            "pt": "Títulos de sessão",
+            "ru": "Названия сессий",
+        },
+    })
+}
+
 unsafe extern "C" fn setup(
     host: *const HostExports,
     config: *const u8,
@@ -426,12 +447,7 @@ unsafe extern "C" fn setup(
     {
         return std::ptr::null_mut();
     }
-    let task = json!({
-        "id": "session-title",
-        "defaultModel": "auxiliary",
-        "defaultEffort": "lowest",
-    });
-    let Ok(task_bytes) = serde_json::to_vec(&task) else {
+    let Ok(task_bytes) = serde_json::to_vec(&task_descriptor()) else {
         return std::ptr::null_mut();
     };
     if let Err((_status, body)) = link.require_status(

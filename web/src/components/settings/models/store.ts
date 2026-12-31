@@ -5,11 +5,24 @@ import type {
   CredentialInfo, LlmConfigurableProvider, LlmProviderInfo, SettingsNamespaceView,
 } from '../../../api/settings.ts'
 import { credentialsDescribe, llmListConfigurableProviders, llmListProviders } from '../../../api/settings.ts'
+import { readModelCatalog, resolveLocalizedText } from '../../../api/model-directory.ts'
+import type { LocalizedText, ModelCatalogValue } from '../../../api/model-directory.ts'
 import type { RpcCaller } from '../../../transport/rpc.ts'
 import type { SettingsDescribeMirror } from '../../../state/settings-mirror.ts'
 import type { SettingsSchemaOperations, LlmNativeAuth } from '../schema-operations.ts'
 
 const PROBE_ROUTE = '\u0000probe'
+
+/** Shared auxiliary preference namespace used on the Models and Plugins pages. */
+export const AUXILIARY_NS = 'auxiliary-model'
+
+type CatalogResult = { readonly catalog: ModelCatalogValue } | { readonly error: string }
+
+/** The latest confirmed auxiliary preferences and available models, or the
+ * catalog failure (dsh `AuxiliarySettings`). */
+export type AuxiliarySettings =
+  | { readonly catalog: ModelCatalogValue; readonly namespace: SettingsNamespaceView }
+  | { readonly error: string }
 
 export interface ProviderDirectoryEntry {
   readonly provider: string
@@ -61,6 +74,8 @@ export interface ModelsSettingsState {
   writable: boolean
   rows: readonly ProviderRow[]
   namespaces: ReadonlyMap<string, SettingsNamespaceView>
+  /** Auxiliary preferences and the model catalog, when the namespace exists. */
+  auxiliary?: AuxiliarySettings
 }
 
 export function deriveKeyRef(provider: string): string {
@@ -112,7 +127,7 @@ export class ModelsSettingsStore {
   private generation = 0
   private pending: Promise<void> | undefined
 
-  constructor(private readonly rpc: RpcCaller, private readonly schema: SettingsSchemaOperations, private readonly describeFace: SettingsDescribeMirror) {
+  constructor(private readonly rpc: RpcCaller, readonly schema: SettingsSchemaOperations, private readonly describeFace: SettingsDescribeMirror) {
     describeFace.subscribe(() => {
       if (this.store.getSnapshot().status !== 'idle') void this.load()
     })
@@ -127,6 +142,29 @@ export class ModelsSettingsStore {
     const pending = this.read(generation)
     this.pending = pending
     return pending
+  }
+
+  /** Localized label for one auxiliary task declaration (dsh `slotLabel`). */
+  slotLabel(label: LocalizedText): string {
+    return resolveLocalizedText(label)
+  }
+
+  /** Revalidate the settings mirror and model discovery together for the
+   * auxiliary retry action (dsh `reloadAuxiliary`). */
+  async reloadAuxiliary(): Promise<string | null> {
+    await this.describeFace.load()
+    await this.load()
+    const state = this.store.getSnapshot()
+    if (state.auxiliary !== undefined && 'error' in state.auxiliary) return state.auxiliary.error
+    return state.error
+  }
+
+  private async readCatalog(): Promise<CatalogResult> {
+    try {
+      return { catalog: await readModelCatalog(this.rpc) }
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) }
+    }
   }
 
   private async read(generation: number): Promise<void> {
@@ -155,12 +193,17 @@ export class ModelsSettingsStore {
         for (let index = 0; index < refs.length; index += 64) Object.assign(credentials, await credentialsDescribe(this.rpc, refs.slice(index, index + 64)))
       } catch (error) { credentialError = error instanceof Error ? error.message : String(error) }
       if (generation !== this.generation) return
+      const auxiliaryResult = namespaces.has(AUXILIARY_NS) ? await this.readCatalog() : undefined
+      if (generation !== this.generation) return
+      const auxiliary = auxiliaryOf(namespaces, auxiliaryResult)
       this.store.update(state => {
         state.status = 'ready'
         state.error = null
         state.credentialError = credentialError
         state.writable = mirrored.view?.writable === true
         state.namespaces = namespaces
+        if (auxiliary === undefined) delete state.auxiliary
+        else state.auxiliary = auxiliary
         state.rows = rows.map(row => ({
           ...row,
           credential: credentials[row.apiKeyEnv ?? deriveKeyRef(row.entry.provider)],
@@ -174,6 +217,17 @@ export class ModelsSettingsStore {
       this.pending = undefined
     }
   }
+}
+
+function auxiliaryOf(
+  namespaces: ReadonlyMap<string, SettingsNamespaceView>,
+  result: CatalogResult | undefined,
+): AuxiliarySettings | undefined {
+  const namespace = namespaces.get(AUXILIARY_NS)
+  if (namespace === undefined || result === undefined) return undefined
+  if ('error' in result) return result
+  if (result.catalog.auxiliarySlots === undefined) return undefined
+  return { catalog: result.catalog, namespace }
 }
 
 export function providerUsable(row: ProviderRow): boolean {

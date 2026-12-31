@@ -89,3 +89,38 @@ fn the_web_components_contract_pins_the_chat_preset_copy() {
         "the chat description is the dsh zh copy"
     );
 }
+
+/// The dsh 0.4 auxiliary-model settings face: the catalog carries task
+/// declarations and the Automatic preview, the Models page renders the shared
+/// auxiliary row, Plugins renders built-in task pages, and the forwarded
+/// change event refreshes both descriptors and settings.
+#[test]
+fn the_web_components_contract_pins_the_auxiliary_model_settings_face() {
+    let directory = read_web("src/api/model-directory.ts");
+    assert!(directory.contains("interface AuxiliarySlotDescriptor"));
+    assert!(directory.contains("auxiliarySlots?:"));
+    assert!(directory.contains("auxiliaryAutomatic?:"));
+    assert!(directory.contains("export function readModelCatalog"));
+    assert!(directory.contains("export function resolveLocalizedText"));
+    let store = read_web("src/components/settings/models/store.ts");
+    assert!(store.contains("export const AUXILIARY_NS = 'auxiliary-model'"));
+    assert!(store.contains("reloadAuxiliary"));
+    assert!(store.contains("slotLabel"));
+    assert!(store.contains("readModelCatalog"));
+    let auxiliary = read_web("src/components/settings/models/AuxiliaryModels.tsx");
+    assert!(auxiliary.contains("export function AuxiliaryModels"));
+    assert!(auxiliary.contains("export function auxiliaryActions"));
+    assert!(auxiliary.contains("auxiliaryAutomatic"));
+    assert!(auxiliary.contains("titlePrivacy"));
+    let models = read_web("src/components/settings/models/ModelsSection.tsx");
+    assert!(models.contains("AuxiliaryModels"));
+    assert!(models.contains("state.auxiliary"));
+    let settings = read_web("src/components/settings/SettingsPage.tsx");
+    assert!(settings.contains("'auxiliary-model/changed'"));
+    let plugins = read_web("src/components/plugins/PluginsMainPanel.tsx");
+    assert!(plugins.contains("TaskModelsPage"));
+    assert!(plugins.contains("auxiliary-model/changed"));
+    assert!(plugins.contains("readModelCatalog"));
+    let events = read_web("src/api/events.ts");
+    assert!(events.contains("'auxiliary-model/changed'"));
+}
