@@ -115,6 +115,29 @@ fn unknown_command_events_fold_into_command_rows() {
 }
 
 #[test]
+fn present_event_does_not_add_a_duplicate_timeline_block() {
+    let mut model = Model::new("s", "/w");
+    model.apply_event(&event(
+        1,
+        SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+            type_name: "deliverables/presented".to_owned(),
+            data: json!({
+                "turn": 1,
+                "callId": "present-1",
+                "files": [{"path": "/w/report.md"}]
+            })
+            .as_object()
+            .expect("object")
+            .clone(),
+        }),
+    ));
+    assert!(
+        model.blocks.is_empty(),
+        "the present tool card owns the display; the durable declaration stays in the log"
+    );
+}
+
+#[test]
 fn goal_change_events_drive_the_footer_phase() {
     fn goal_change(seq: u64, operation: &str, phase: Option<&str>) -> SessionEvent {
         let data = phase.map_or_else(

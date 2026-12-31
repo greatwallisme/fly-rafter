@@ -71,7 +71,9 @@ use timeline_cache::refresh_reasoning_cache;
 #[cfg(test)]
 use timeline_view::{reasoning_lines, user_lines};
 #[cfg(test)]
-use tool_view::{bash_lines, edit_diff_lines, first_line, read_lines, write_lines};
+use tool_view::{
+    bash_lines, edit_diff_lines, first_line, read_lines, tool_argument_summary, write_lines,
+};
 
 #[cfg(test)]
 mod notice_render_tests;
@@ -81,6 +83,9 @@ mod test_support;
 
 #[cfg(test)]
 mod read_image_tests;
+
+#[cfg(test)]
+mod present_tests;
 
 #[cfg(test)]
 mod render_input_tests;

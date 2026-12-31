@@ -23,6 +23,11 @@ pub(super) fn tool_argument_summary(card: &crate::model::ToolCard) -> Option<Str
         return None;
     }
     let parsed: serde_json::Value = serde_json::from_str(&card.arguments).ok()?;
+    if card.name == "present"
+        && let Some(summary) = present_argument_summary(&parsed)
+    {
+        return Some(summary);
+    }
     let keyed = match card.name.as_str() {
         "bash" | "bash_command" => parsed.get("command"),
         "read" | "write" | "edit" | "read_image" => {
@@ -44,6 +49,130 @@ pub(super) fn tool_argument_summary(card: &crate::model::ToolCard) -> Option<Str
         .unwrap_or_else(|| first_line(&card.arguments));
     let summary = text.lines().next().unwrap_or("").trim();
     (!summary.is_empty()).then(|| truncate_to_width(summary, 80))
+}
+
+/// The `present` summary keeps at most this many basenames before reporting
+/// the total count.
+const PRESENT_SUMMARY_NAMES: usize = 3;
+
+/// The tool-card summary column budget (matches `first_line`).
+const PRESENT_SUMMARY_WIDTH: usize = 80;
+
+/// The expanded `present` card lists at most this many files; the rest are
+/// summarized by a `… +N more files` row.
+const PRESENT_EXPANDED_FILES: usize = 100;
+
+/// One file declared by a `present` tool call.
+struct PresentedFile {
+    /// The declared path (as given in the arguments).
+    path: String,
+    /// The optional description (trimmed; empty descriptions are omitted).
+    description: Option<String>,
+}
+
+/// Extracts the declared files from a `present` argument object.
+fn present_files(parsed: &serde_json::Value) -> Vec<PresentedFile> {
+    parsed
+        .get("files")
+        .and_then(serde_json::Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|file| {
+                    let path = file.get("path").and_then(serde_json::Value::as_str)?;
+                    if path.trim().is_empty() {
+                        return None;
+                    }
+                    let description = file
+                        .get("description")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|description| !description.is_empty())
+                        .map(|description| description.replace(['\n', '\r'], " "));
+                    Some(PresentedFile {
+                        path: path.to_owned(),
+                        description,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The trailing path segment (both `/` and `\` separators), or the whole
+/// path when it has no separator.
+fn file_basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// The `present` card summary: basenames for short lists, a count for long
+/// lists, always capped to the 80-column summary budget.
+fn present_argument_summary(parsed: &serde_json::Value) -> Option<String> {
+    let files = present_files(parsed);
+    if files.is_empty() {
+        return None;
+    }
+    let text = if files.len() <= PRESENT_SUMMARY_NAMES {
+        files
+            .iter()
+            .map(|file| file_basename(&file.path))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        format!("{} files", files.len())
+    };
+    let summary = truncate_to_width(&text, PRESENT_SUMMARY_WIDTH);
+    (!summary.is_empty()).then_some(summary)
+}
+
+/// The `present` renderer: collapsed shows a single-file preview or the file
+/// count with an expand hint; expanded lists each path with its description.
+pub(super) fn present_lines(
+    card: &crate::model::ToolCard,
+    palette: &Palette,
+    mode: ColorMode,
+    expanded: bool,
+) -> Option<Vec<Line<'static>>> {
+    let parsed: serde_json::Value = serde_json::from_str(&card.arguments).ok()?;
+    let files = present_files(&parsed);
+    if files.is_empty() {
+        return None;
+    }
+    if !expanded {
+        let text = if files.len() == 1 {
+            let file = &files[0];
+            let hint = if file.description.is_some() {
+                " · ctrl+o expand"
+            } else {
+                ""
+            };
+            format!("  {}{hint}", file.path)
+        } else {
+            format!("  … {} files · ctrl+o expand", files.len())
+        };
+        return Some(vec![Line::from(Span::styled(text, fg(palette.dim, mode)))]);
+    }
+    let mut lines = Vec::new();
+    for file in files.iter().take(PRESENT_EXPANDED_FILES) {
+        lines.push(Line::from(Span::styled(
+            format!("  {}", file.path),
+            fg(palette.dim, mode),
+        )));
+        if let Some(description) = &file.description {
+            lines.push(Line::from(Span::styled(
+                format!("    {description}"),
+                fg(palette.dim, mode),
+            )));
+        }
+    }
+    let hidden = files.len().saturating_sub(PRESENT_EXPANDED_FILES);
+    if hidden > 0 {
+        lines.push(Line::from(Span::styled(
+            format!("  … +{hidden} more files"),
+            fg(palette.dim, mode),
+        )));
+    }
+    Some(lines)
 }
 
 /// One tool card (head plus the expanded/diff body).
@@ -450,6 +579,11 @@ pub(super) fn expanded_tool_body(
                     return Some(lines);
                 }
             }
+            "present" => {
+                if let Some(lines) = present_lines(card, palette, mode, true) {
+                    return Some(lines);
+                }
+            }
             _ => {}
         }
     }
@@ -508,6 +642,11 @@ pub(super) fn collapsed_tool_body(
             }
             "read_image" => {
                 if let Some(lines) = read_image_lines(card, palette, mode, false) {
+                    return Some(lines);
+                }
+            }
+            "present" => {
+                if let Some(lines) = present_lines(card, palette, mode, false) {
                     return Some(lines);
                 }
             }
