@@ -1,7 +1,7 @@
 // Rust guideline compliant 2026-11-26
 //! The W4-a roster adapters (appendix v3 §8.5 rows 1-2/§11.3 rows
 //! 429-444): the `workspace` ten-method unary set plus the `follow`
-//! stream, and the `workspaceFiles` four read methods plus the
+//! stream, and the `workspaceFiles` five read methods plus the
 //! `changes` stream.
 //!
 //! The dsh controllers validate the payload and map the registry
@@ -16,12 +16,15 @@ pub mod directory_picker;
 pub mod feedback;
 pub mod office;
 pub mod plugins;
+mod search;
 pub mod session_references;
 pub mod subagents;
 pub mod terminal_jobs;
 
 use fr_wire::services::fs as fs_wire;
-use fr_wire::services::{schedule as schedule_wire, workspace as workspace_wire};
+use fr_wire::services::{
+    schedule as schedule_wire, session_persistence, working_directory, workspace as workspace_wire,
+};
 use serde_json::{Value, json};
 
 use fr_wire::web_rpc::{RpcError, RpcResult};
@@ -157,6 +160,7 @@ pub fn workspace_files_dispatch(
         "readBytes" => Some(read_bytes(services, args)),
         "stat" => Some(stat(services, args)),
         "list" => Some(list(services, args)),
+        "search" => Some(search::search(services, args)),
         _ => None,
     }
 }
@@ -451,8 +455,9 @@ fn map_environment_update(result: RpcResult, resources: &Value) -> RpcResult {
 }
 
 /// Resolves one scope (`sessionId` → `{workspaceRoot}`), the dsh
-/// `workspaceFileScope` lookup twin: the stored header cwd, else the
-/// working-directory default (the sandbox-root fallback's wire twin).
+/// `workspaceFileScope` lookup twin: an unknown Session refuses
+/// `gateway/lookup-not-found`; a known Session uses its stored header cwd,
+/// else the working-directory default (the sandbox-root fallback's wire twin).
 #[expect(
     clippy::result_large_err,
     reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
@@ -471,7 +476,48 @@ fn resolve_scope(services: &dyn Services, args: &Value) -> Result<String, RpcRes
         .filter(|id| !id.is_empty())
         .ok_or_else(|| bad_request("workspaceFileScopeId must be a non-empty string"))?
         .to_owned();
-    super::aux_rpc::session_cwd(services, &session_id)
+    let rows = services
+        .call(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            &json!({}),
+        )
+        .map_err(transport)?;
+    let session = rows
+        .get("sessions")
+        .and_then(Value::as_array)
+        .and_then(|sessions| {
+            sessions.iter().find(|row| {
+                row.pointer("/header/id").and_then(Value::as_str) == Some(session_id.as_str())
+            })
+        });
+    let Some(session) = session else {
+        return Err(RpcResult::failure(RpcError::new(
+            "gateway/lookup-not-found",
+            "lookup provider \"workspaceFileScope\" did not resolve the requested identity",
+            json!({ "field": "workspaceFileScopeId" }),
+        )));
+    };
+    if let Some(cwd) = session
+        .pointer("/header/cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())
+    {
+        return Ok(cwd.to_owned());
+    }
+    let reply = services
+        .call(
+            working_directory::SERVICE_NAME,
+            working_directory::METHOD_GET,
+            &json!({}),
+        )
+        .map_err(transport)?;
+    Ok(reply
+        .get("cwd")
+        .or_else(|| reply.get("defaultDirectory"))
+        .and_then(Value::as_str)
+        .unwrap_or("/")
+        .to_owned())
 }
 
 /// One `gateway/bad-request` failure with empty details.
@@ -1229,6 +1275,8 @@ fn fs_body_error_too_large(error: &Value, path: &str, limit: u64) -> RpcResult {
     ))
 }
 
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod tests;
 

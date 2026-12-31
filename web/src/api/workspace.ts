@@ -224,6 +224,45 @@ export async function workspaceFileList(
   return value
 }
 
+/** One workspace search request (the dsh `WorkspaceFileSearchRequest`):
+ * a case-insensitive substring over entry names, or over `/`-joined paths
+ * relative to the searched directory when the query contains `/`. */
+export interface WorkspaceFileSearchRequest {
+  readonly query: string
+  readonly excludedPaths: readonly string[]
+  readonly includeHidden: boolean
+  readonly respectGitignore: boolean
+}
+
+/** One workspace search match (the dsh `WorkspaceFileSearchMatch`). */
+export interface WorkspaceFileSearchMatch {
+  readonly path: string
+  readonly type: 'file' | 'directory' | 'other'
+}
+
+/** One workspace search result (the dsh `WorkspaceFileSearchResult`). */
+export interface WorkspaceFileSearchResult {
+  readonly matches: readonly WorkspaceFileSearchMatch[]
+  readonly truncated: boolean
+  readonly incomplete: boolean
+}
+
+/** Searches names or relative paths inside one authorized directory (the
+ * dsh 0.4 sixth `workspaceFiles` RPC). */
+export async function workspaceFileSearch(
+  rpc: RpcCaller,
+  sessionId: string,
+  location: WorkspaceLocation,
+  request: WorkspaceFileSearchRequest,
+): Promise<WorkspaceFileSearchResult> {
+  const value = await call(rpc, 'workspaceFiles/search', {
+    workspaceFileScopeId: sessionId,
+    location,
+    request,
+  }) as WorkspaceFileSearchResult
+  return value
+}
+
 /** The follow consumption result: the baseline plus every increment until
  * the carrier cancelled the stream. */
 export interface WorkspaceFollowRun {

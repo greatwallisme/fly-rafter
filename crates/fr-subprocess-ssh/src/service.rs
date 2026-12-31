@@ -140,16 +140,22 @@ impl RemoteCollector {
     }
 
     fn read_state(state: &CollectorState, offset: u64) -> OutputRead {
+        Self::read_state_bounded(state, offset, usize::MAX)
+    }
+
+    fn read_state_bounded(state: &CollectorState, offset: u64, max_bytes: usize) -> OutputRead {
         if offset < state.base {
-            let read = state.collector.read_from(0);
+            let read = state.collector.read_from_bounded(0, max_bytes);
             OutputRead {
                 text: read.text,
-                next_offset: state.total,
+                next_offset: state.base.saturating_add(read.next_offset),
                 lossy: true,
                 spill_path: state.spill_path.clone(),
             }
         } else {
-            let read = state.collector.read_from(offset - state.base);
+            let read = state
+                .collector
+                .read_from_bounded(offset - state.base, max_bytes);
             OutputRead {
                 text: read.text,
                 next_offset: read.next_offset + state.base,
@@ -171,10 +177,16 @@ impl RemoteCollector {
         (read, (bytes, state.base))
     }
 
-    fn wait_for_growth(&self, from: u64, timeout: Duration) -> (OutputRead, bool) {
+    fn wait_for_growth_bounded(
+        &self,
+        from: u64,
+        wait_from: u64,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> (OutputRead, bool) {
         let deadline = Instant::now() + timeout;
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        while state.total <= from && !state.finalized {
+        while state.total <= wait_from && !state.finalized {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
@@ -186,8 +198,9 @@ impl RemoteCollector {
             state = next;
         }
         let sealed = state.finalized;
+        let read = Self::read_state_bounded(&state, from, max_bytes);
         drop(state);
-        (self.read_from(from), sealed)
+        (read, sealed)
     }
 }
 
@@ -908,6 +921,19 @@ impl SshProcessService {
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("waitOutput requires stream"))?;
         let from = request.get("from").and_then(Value::as_u64).unwrap_or(0);
+        let wait_from = request
+            .get("wait_from")
+            .and_then(Value::as_u64)
+            .unwrap_or(from);
+        let max_bytes = match request.get("max_bytes") {
+            None | Some(Value::Null) => usize::MAX,
+            Some(value) => {
+                let raw = value.as_u64().filter(|raw| *raw > 0).ok_or_else(|| {
+                    RpcError::new("waitOutput max_bytes must be a positive integer")
+                })?;
+                usize::try_from(raw).unwrap_or(usize::MAX)
+            }
+        };
         let timeout_ms = request
             .get("timeout_ms")
             .and_then(Value::as_f64)
@@ -917,7 +943,12 @@ impl SshProcessService {
             .collectors
             .get(stream)
             .ok_or_else(|| RpcError::new(format!("handle has no collected {stream} stream")))?;
-        let (read, sealed) = collector.wait_for_growth(from, Duration::from_millis(timeout_ms));
+        let (read, sealed) = collector.wait_for_growth_bounded(
+            from,
+            wait_from,
+            max_bytes,
+            Duration::from_millis(timeout_ms),
+        );
         let read = serde_json::to_value(read)
             .map_err(|error| RpcError::new(format!("read encode failed: {error}")))?;
         Ok(json!({ "read": read, "sealed": sealed }))

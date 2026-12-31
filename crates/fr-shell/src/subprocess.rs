@@ -400,32 +400,48 @@ impl OutputCollector {
         }
     }
 
-    /// Incremental read in whole-stream byte coordinates (the dsh
-    /// `readFrom`).
+    /// Incremental read in whole-stream byte coordinates (the dsh `readFrom`).
     #[must_use]
     pub fn read_from(&self, from_byte: u64) -> OutputRead {
+        self.read_from_bounded(from_byte, usize::MAX)
+    }
+
+    /// Bounded incremental read; `next_offset` resumes after the raw slice.
+    #[must_use]
+    pub fn read_from_bounded(&self, from_byte: u64, max_bytes: usize) -> OutputRead {
         let state = recover(&self.inner);
         let window_start = state.total.saturating_sub(state.bytes);
         let lossy = from_byte < window_start;
-        let concatenated = state.chunks.concat();
-        let slice: Vec<u8> = if lossy {
-            concatenated
-        } else {
-            let skip = usize::try_from(from_byte - window_start).unwrap_or(0);
-            let skip = skip.min(concatenated.len());
-            concatenated[skip..].to_vec()
-        };
+        let retained = usize::try_from(state.bytes).unwrap_or(usize::MAX);
+        let start_byte = from_byte.max(window_start).min(state.total);
+        let skip = usize::try_from(start_byte.saturating_sub(window_start))
+            .unwrap_or(0)
+            .min(retained);
+        let end = skip.saturating_add(max_bytes).min(retained);
+        let mut slice = Vec::with_capacity(end.saturating_sub(skip));
+        let mut position = 0_usize;
+        for chunk in &state.chunks {
+            let chunk_end = position + chunk.len();
+            if chunk_end > skip && position < end {
+                slice.extend_from_slice(
+                    &chunk[skip.saturating_sub(position)..(end - position).min(chunk.len())],
+                );
+            }
+            position = chunk_end;
+            if position >= end {
+                break;
+            }
+        }
+        let taken = u64::try_from(slice.len()).unwrap_or(u64::MAX);
         OutputRead {
             text: String::from_utf8_lossy(&slice).into_owned(),
-            next_offset: state.total,
+            next_offset: start_byte.saturating_add(taken),
             lossy,
             spill_path: state.spill_file.clone(),
         }
     }
 
-    /// The raw retained tail bytes and whole-stream total in absolute byte
-    /// coordinates (the SSH helper snapshot projection: base64 tail without
-    /// lossy text conversion).
+    /// Raw retained tail bytes and whole-stream total (SSH snapshot projection).
     #[must_use]
     pub fn snapshot_bytes(&self) -> (Vec<u8>, u64) {
         let state = recover(&self.inner);

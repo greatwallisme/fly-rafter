@@ -150,11 +150,17 @@ impl Services for Scripted {
             .lock()
             .unwrap()
             .push((service.to_owned(), method));
-        Ok(self
-            .replies
-            .get(&(service.to_owned(), method))
-            .cloned()
-            .unwrap_or(Value::Null))
+        if let Some(reply) = self.replies.get(&(service.to_owned(), method)) {
+            return Ok(reply.clone());
+        }
+        if service == session_persistence::SERVICE_NAME
+            && method == session_persistence::METHOD_PERSISTED_LIST
+        {
+            return Ok(json!({
+                "sessions": [{ "header": { "id": "s1", "cwd": "/" } }],
+            }));
+        }
+        Ok(Value::Null)
     }
 }
 

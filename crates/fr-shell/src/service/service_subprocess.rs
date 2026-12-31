@@ -153,15 +153,30 @@ impl ShellService {
     }
     /// One bounded slice wait over a collected stream (the M3 ACP
     /// client's line pump): parks until data arrives or the stream seals.
+    /// An optional positive `max_bytes` caps this reply's raw slice so a
+    /// large listing can page under the host reply ceiling.
     pub(super) fn wait_output(&self, request: &Value) -> Result<Value, String> {
         let handle = require_str(request, "handle", "subprocess waitOutput")?;
         let stream = require_str(request, "stream", "subprocess waitOutput")?;
         let from = request.get("from").and_then(Value::as_u64).unwrap_or(0);
+        let max_bytes = match request.get("max_bytes") {
+            None | Some(Value::Null) => usize::MAX,
+            Some(value) => {
+                let raw = value.as_u64().filter(|raw| *raw > 0).ok_or_else(|| {
+                    "subprocess waitOutput max_bytes must be a positive integer".to_owned()
+                })?;
+                usize::try_from(raw).unwrap_or(usize::MAX)
+            }
+        };
         let timeout_ms = request
             .get("timeout_ms")
             .and_then(Value::as_f64)
             .ok_or_else(|| "subprocess waitOutput payload requires timeout_ms".to_owned())?;
         let timeout_ms = ms_checked(timeout_ms, "invalid waitOutput timeout")?;
+        let wait_from = request
+            .get("wait_from")
+            .and_then(Value::as_u64)
+            .unwrap_or(from);
         let entry = self.subprocess_handle(&handle)?;
         let collector = match stream.as_str() {
             "stdout" => entry.stdout_collector().cloned(),
@@ -169,8 +184,8 @@ impl ShellService {
             other => return Err(format!("unknown subprocess stream {other}")),
         }
         .ok_or_else(|| format!("handle {handle} has no collected {stream} stream"))?;
-        let _data = collector.wait_for_growth(from, Duration::from_millis(timeout_ms));
-        let read = collector.read_from(from);
+        let _data = collector.wait_for_growth(wait_from, Duration::from_millis(timeout_ms));
+        let read = collector.read_from_bounded(from, max_bytes);
         Ok(json!({ "read": read, "sealed": collector.is_sealed() }))
     }
     /// Retires one subprocess row whose owner is done with it (the dsh

@@ -626,6 +626,82 @@ fn subprocess_wait_output_slices_until_data_or_eof() {
     assert_eq!(second["read"]["text"], "");
 }
 
+/// The bounded read cap: `max_bytes` slices one reply and advances the
+/// resume offset, so large listings page under the host reply ceiling.
+#[test]
+fn subprocess_wait_output_bounds_one_reply_by_max_bytes() {
+    let service = danger_service();
+    let spawned: Value = serde_json::from_slice(
+        &service
+            .serve(
+                1,
+                &serde_json::to_vec(&json!({
+                    "argv": ["/bin/sh", "-c", "printf 'abcdef'"],
+                    "cwd": std::env::temp_dir().to_string_lossy(),
+                    "stdio": {
+                        "stdin": "ignore",
+                        "stdout": { "max_bytes": 4096 },
+                        "stderr": { "max_bytes": 4096 },
+                    },
+                    "grace_ms": 1000.0,
+                }))
+                .expect("encode"),
+            )
+            .expect("spawn"),
+    )
+    .expect("decode");
+    let handle = spawned["handle"].as_str().expect("handle").to_owned();
+    let _ = service.serve(
+        3,
+        &serde_json::to_vec(&json!({ "handle": handle, "timeout_ms": 5000.0 })).expect("encode"),
+    );
+    let first: Value = serde_json::from_slice(
+        &service
+            .serve(
+                8,
+                &serde_json::to_vec(&json!({
+                    "handle": handle, "stream": "stdout", "from": 0,
+                    "timeout_ms": 5000.0, "max_bytes": 2
+                }))
+                .expect("encode"),
+            )
+            .expect("wait-output"),
+    )
+    .expect("decode");
+    assert_eq!(first["read"]["text"], "ab");
+    assert_eq!(first["read"]["next_offset"], 2);
+    let second: Value = serde_json::from_slice(
+        &service
+            .serve(
+                8,
+                &serde_json::to_vec(&json!({
+                    "handle": handle, "stream": "stdout", "from": 2,
+                    "timeout_ms": 5000.0, "max_bytes": 10
+                }))
+                .expect("encode"),
+            )
+            .expect("wait-output"),
+    )
+    .expect("decode");
+    assert_eq!(second["read"]["text"], "cdef");
+    assert_eq!(second["read"]["next_offset"], 6);
+    assert_eq!(second["sealed"], true);
+    let bad = service
+        .serve(
+            8,
+            &serde_json::to_vec(&json!({
+                "handle": handle, "stream": "stdout", "from": 0,
+                "timeout_ms": 5000.0, "max_bytes": 0
+            }))
+            .expect("encode"),
+        )
+        .expect_err("zero max_bytes refuses");
+    assert_eq!(
+        bad,
+        "subprocess waitOutput max_bytes must be a positive integer"
+    );
+}
+
 /// The single millisecond gate rejects every non-positive or non-finite
 /// wire timeout with the caller's verbatim text, and all four wait arms
 /// (two subprocess, terminals sendWait, jobs wait) route through it

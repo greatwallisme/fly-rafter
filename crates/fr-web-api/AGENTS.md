@@ -22,6 +22,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 - `src/session/search_stream.rs` — `session/searchStream` 流式搜索（dsh 0.4 取代 unary `session/search`；映射 `matches`/`done` 帧与 archived/seen/expanded/continuation 过滤）。
 - `src/session/events.rs` + `src/session/tests_events.rs` — `session/events`（dsh 0.4 取代 `session/page`：回复 `{records, cursor, hasMore}`，省略 `throughSeq` 选观察日志末尾）与 `session.follow` 的 `activate`（dsh `session-follow-activation`：仅 `true` 时在开帧快照后恢复冷普通 Agent，失败受控，subagent 永不普通激活）。
 - `session/fork`：普通 fork 的 meta 不带 `parentSession`（独立会话）。
+- `src/roster/search.rs` + `src/roster/search_tests.rs` — dsh 0.4 `workspaceFiles/search`（ripgrep 名称/路径检索；经 `subprocess` 服务面 spawn/collect/wait/terminate/dispose，超条目上限重跑 `--sort=path`，按深度/UTF-16 路径排序并截断）。
 - `src/wire_link.rs` — copied vtable 的 `require` 循环与 `grant`。
 
 ## 数据流与状态机
@@ -50,7 +51,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 
 ## 0.4 对齐（Phase 10 切片 1）
 - `workspace/updateEnvironment` 转发 `environments.setResources`（未知环境 → `workspace/environment-not-found`，消息 `environment "<id>" not found`；资源校验失败 → `workspace/environment-resources-invalid`，details 带请求 `resources`）；`workspace/checkResources` 转发 `environments.unavailable` 回 `{unavailable}`；`workspace/baseline` 与 follow 帧透传 `environments`/`environment`/`environmentRemoved`。
-- `workspaceFiles` 五 RPC 改带 `workspaceFileScopeId` + `WorkspaceLocation`（`{path, hostId?}`）：`path`/`baseFile` 必须为绝对路径（POSIX/盘符/UNC，无 NUL）否则 `gateway/bad-request`；`hostId` 非空无 NUL 且 fr 无远程 fs 提供者一律 `workspace-file/host-not-authorized`；`list`/`changes` 仍以 session scope 根 `contains` 限定；`readBytes` 支持绝对 `baseFile` 目标。`workspaceFiles/search` 第六 RPC 未实现（记录偏差）。
+- `workspaceFiles` 五 RPC 改带 `workspaceFileScopeId` + `WorkspaceLocation`（`{path, hostId?}`）：`path`/`baseFile` 必须为绝对路径（POSIX/盘符/UNC，无 NUL）否则 `gateway/bad-request`；`hostId` 非空无 NUL 且 fr 无远程 fs 提供者一律 `workspace-file/host-not-authorized`；`list`/`changes` 仍以 session scope 根 `contains` 限定；`readBytes` 支持绝对 `baseFile` 目标。`workspaceFiles/search` 第六 RPC 由 Phase 10 workspace-search 切片补齐（见下）。
 - `workspace/archiveSession` 透传可选 `stopActivity`；新增 `workspace/archiveAllSessions`（未知 workspace → `workspace/not-found`）；`registry_error` 解码结构化错误（对象或 JSON 字符串）为 `{code, message, details}`，使 `workspace/session-active`/`workspace/sessions-active` 原样上抛。
 
 ## 0.4 对齐（Phase 10 切片 2b）
@@ -62,3 +63,8 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 - `models` 命名空间：`models/catalog` 回 `{auxiliarySlots?,auxiliaryAutomatic?,default,routableProviders,groups,failures}`（`default` 来自 `agent-default-model#currentSelection`，模型带 listing `badge`；`auxiliarySlots` 来自 `auxiliaryModel#list`，`auxiliaryAutomatic` 来自 `auxiliaryModel#preview-automatic`，服务不可用时省略两字段）；`models/initializeDefaultModel` 无模型时 `models/provider-models-unavailable`；`session` 不再导出 `modelCatalog`/`initializeDefaultModel`。
 - `session/list` 每行带 `projections` 摘要（live `session-projections#checkpoint`+`view` → `sequenced`；cold `session-projection-cache#getProjectionsFromCache` → `cached`，标题回落保留）；`blank` 取自 `sessionListMetadata.blank`（缺省 false）；`updatedAt = max(createdAt, sessionListMetadata.lastPromptAt)`。
 - `session/create` 命名会话：不存在 → 按命名 id 创建；已存在 → 仅未归档、属于请求 Workspace（如给出）、空白（live `turnBoundary` 未开始或 cold 缓存 `sessionListMetadata.blank=true`）时复用，否则铸造新 id 且不改原会话。
+
+## 0.4 对齐（Phase 10 workspaceFiles/search）
+- `workspaceFiles/search`（第六 RPC；`src/roster/search.rs`）：session-scoped unary，参数 `workspaceFileScopeId`/`location`/`request`。`request` 校验 `query`/`excludedPaths`/`includeHidden`/`respectGitignore`，query 经 JS trim 后为空答 `gateway/bad-request` `query must not be blank`；`resolve_scope` 要求持久化会话存在（未知 scope 答 `gateway/lookup-not-found`，不再回落默认目录），scope 与 location 均经 `fs#resolve` 后 `fs.contains` 限定，目标 stat 目录校验（outside-workspace / host-not-authorized / not-found / not-directory）。
+- 经 `subprocess` 面（静态 inject `subprocess`）解析 `FR_RIPGREP` 否则 `rg`，argv 以 `--no-config` 开头，`--files` + 可选 `--sort=path` + `--null` + `--path-separator=/` + `--hidden`/`--no-ignore` + VCS 与 `excludedPaths` 的 `--glob=!`（含 `/` 前缀 + 元字符字面转义）；stdout 以 collect 流切片读取 NUL 记录（`waitOutput` 512 KiB `max_bytes` 分页 + `wait_from` 等待游标，单条回复保持在宿主 16 MiB 回复上限内；`sealed` 且切片满时继续分页），超 `search.maxEntries`（100000）终止并以 `--sort=path` 重跑；结果按深度再 UTF-16 路径排序、截断 `search.maxResults`（512），`incomplete` = 末次列举被终止或退出码 2。
+- 失败映射：spawn/读取/等待失败、退出码非 {0,1,2} 或带 signal、超时（`timeoutMs` 30000）均答 `workspace-file/search-failed` 并带 dsh 文案；所有失败/提前终止路径 terminate + wait（未确认 settle 时保留句柄行并 stderr 诊断，不对可能存活进程 dispose）+ dispose。偏差：collect 无 pipe 流（stdout 保留窗 64 MiB；512 KiB 分页防 16 MiB 回复上限）、无 per-call abort signal、静态 inject `subprocess`、Web 右栏文件树暂无搜索框 UI（客户端仅导出 `workspaceFileSearch`）。

@@ -365,12 +365,17 @@ pub mod subprocess {
     /// terminating the child (the dsh `child.stdin?.end()` dispose step).
     /// A handle without a streamed stdin is a no-op.
     pub const METHOD_CLOSE_STDIN: u32 = 7;
-    /// `{handle, stream, from, timeout_ms}` → `{read, sealed}` — one
-    /// bounded read slice.
+    /// `{handle, stream, from, timeout_ms, max_bytes?, wait_from?}` →
+    /// `{read, sealed}` — one bounded read slice.
     ///
-    /// Parks until the stream grows past `from` or the collector seals
-    /// (process exit), then answers the read and the sealed flag. This is
-    /// the M3 ACP client's line pump (no polling).
+    /// Parks until the stream grows past `wait_from` (default `from`) or the
+    /// collector seals (process exit), then answers up to `max_bytes` raw
+    /// bytes read from `from` and the sealed flag. `max_bytes` caps one
+    /// reply under the host ceiling; `read.next_offset` is the raw offset
+    /// resumed after the returned slice (the whole-stream total without the
+    /// cap). `wait_from > from` lets a caller re-read a trailing partial
+    /// record without busy-looping. This is the M3 ACP client's line pump
+    /// (no polling).
     pub const METHOD_WAIT_OUTPUT: u32 = 8;
     /// `{handle}` → `{}` — retires one settled handle row.
     ///

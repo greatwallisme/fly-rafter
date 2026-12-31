@@ -97,6 +97,7 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("workspaceFiles", "readBytes"),
     ("workspaceFiles", "stat"),
     ("workspaceFiles", "list"),
+    ("workspaceFiles", "search"),
     // The schedule rows (the dsh 0.4 Host-wide `@Remote` faces, all
     // `global` and unary).
     ("schedule", "create"),
@@ -656,6 +657,18 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
         ("workspaceFiles", "stat" | "list") => Some((
             "unary",
             vec![text("workspaceFileScopeId", true), any("location", true)],
+            true,
+        )),
+        // The dsh 0.4 sixth RPC: the ripgrep name/path search over one
+        // authorized directory; `request` carries the query, exclusions
+        // and hidden/ignore switches validated by the adapter.
+        ("workspaceFiles", "search") => Some((
+            "unary",
+            vec![
+                text("workspaceFileScopeId", true),
+                any("location", true),
+                any("request", true),
+            ],
             true,
         )),
         // The schedule rows read the dsh 0.4 Host-wide `@Remote` request

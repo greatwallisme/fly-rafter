@@ -54,6 +54,8 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "fs",
     "attachments",
     "session-persistence",
+    // workspaceFiles/search runs ripgrep through the subprocess face (undeclared gate).
+    "subprocess",
     // The exact changes summary/diff routes forward to fr-changes (static require edge).
     "workspaceChanges",
     // The settings namespace adapter forwards every call to the engine (W3-a);
@@ -75,13 +77,11 @@ pub const INJECTED_SERVICES: &[&str] = &[
     // (METHOD_CREATE / METHOD_RESUME); the undeclared gate refuses an
     // un-injected require the same way.
     "agent",
-    // The default model selection every Agent creation reads (the dsh
-    // `agentDefaultModel.currentSelection`); without it the created driver
-    // carries no route and fails its first turn.
+    // The default model selection every Agent creation reads (the dsh `agentDefaultModel.currentSelection`);
+    // without it the created driver carries no route and fails its first turn.
     "agent-default-model",
-    // The session.projections read walks the projection registry's
-    // checkpoint and view faces (the client-view delivery; W3-c) and the
-    // stored-arm cache view (the projection-cache stored snapshot).
+    // The session.projections read walks the projection registry's checkpoint/view faces (client-view
+    // delivery; W3-c) and the stored-arm cache view (the projection-cache stored snapshot).
     "session-projections",
     "session-projection-cache",
     // The session namespace's title read (the display title the list rows
