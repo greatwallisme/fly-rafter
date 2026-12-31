@@ -7,7 +7,7 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 - 形态：cdylib 插件（ABI v10）；支持 `plugin` feature（默认开）隔离 DSO 导出符号。
 - provide：`shell`, `subprocess`, `jobs`, `terminals`（一个导出表，四分带：subprocess 低带、jobs 1000+、shell 2000+、terminals 3000+）。`terminals` 的 3011/3012 是侧栏 Agent 终端后端注册/注销（`terminal-panel` 插件经此把配置落到同 crate 后端），4000+ 浏览器带含 4012 `handBack`。
 - inject：`session-persistence`, `sandbox`, `sandbox-policy`, `tools`。
-- listen：无。
+- listen：`session/disposed`（按 owner 清理 PTY/浏览器终端）、`workspace/session-activity`/`workspace/session-stop`（job family archive admission：owned running/stopping 作业报告与按 `session stopped` 停止）。
 
 ## 关键文件
 
@@ -17,6 +17,7 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 - `src/subprocess.rs` — 进程 plumbing：完整 spawn（含 Pipe 原始流）、per-stream stdio、tail-keep 与私有 spill 文件、ManagedProcess/OutputSource trait。
 - `src/remote.rs` — 行键 `execution-backend: ssh` 的远程桥：subprocess spawn、collect 输出镜像与 bounded wait 轮询；`execution-backend: ssh` 且 terminal-backend 挂载时以 `RemoteTerminalBackend` 经 `subprocess-ssh` terminal 100–109 驱动远端 PTY（PRD 19.2 条 141(g)/145）。
 - `src/jobs_local.rs` / `src/jobs_types.rs` — 内存 job 注册表与 client-safe 视图。
+- `src/jobs_archive.rs` — workspace archive admission 的 job family 读写（精确 owner 过滤、producer 拒绝继续、waterfall 前置）；测试在 `src/jobs_archive_tests.rs`。
 - `src/ring.rs` / `src/pump.rs` — 有界输出环与 registry 拉取泵。
 - `src/shell_types.rs` — 执行请求/结果与首因分类。
 - `src/terminal*.rs` — PTY 原语、持久 shell 后端、有界滚动缓冲、控制序列清洗、终端注册表与会话状态机；`LocalPtySession` 经 `TerminalSessionHandle` 统一本地 `TerminalHandle` 与 `RemoteTerminalHandle`（远端 monitor 轮询 done/read、reader 喂 pump、write/resize/inspect/signal/terminate 透传）。`terminal_browser` 直接持有 `LocalPtySession` 承载用户与 Agent 侧栏终端（`origin`/`control`/`agentReleased`/`sandboxMode`、typed 首键接管、handBack、closeOrRelease 语义），`terminal_browser/agent.rs` 是 `AgentTerminal` 句柄；`terminal_panel`（`config.rs`/`backend.rs`/`session.rs`）是 `terminal-panel` 注册的侧栏后端（配置校验、shell/沙箱/HISTFILE、startup/send 阈值、策略变化 `POLICY_CHANGED` 拒绝），后端状态由 `terminals` 3011/3012 注册；`TerminalBackendSession::control()` 透传到 3000 带快照。

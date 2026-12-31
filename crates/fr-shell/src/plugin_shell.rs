@@ -52,7 +52,7 @@ pub const PLUGIN_NAME: &str = "fr-shell";
 /// agent declaration cycle once skills became a declared inject.
 const DESCRIPTOR: &str = "{\"name\":\"fr-shell\",\"provide\":[\"shell\",\"subprocess\",\"jobs\
 \",\"terminals\"],\"inject\":[\"session-persistence\",\"sandbox\",\"sandbox-policy\",\"tools\"\
-],\"listen\":{\"session/disposed\":1}}";
+],\"listen\":{\"session/disposed\":1,\"workspace/session-activity\":2,\"workspace/session-stop\":3}}";
 
 /// The descriptor listen id for `session/disposed` (the per-owner PTY
 /// cleanup edge).
@@ -191,6 +191,9 @@ impl crate::remote::RemoteSubprocess for HostRemoteSubprocess {
 /// The shell state: the three-band service over one copied vtable.
 pub struct ShellState {
     service: ShellService,
+    /// The job family's activity computed for the in-flight
+    /// `workspace/session-activity` waterfall continuation.
+    pub(crate) archive_pending: std::sync::Mutex<Option<Vec<Value>>>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -571,7 +574,10 @@ impl ShellState {
             remote,
         )
         .ok()?;
-        Some(Self { service })
+        Some(Self {
+            service,
+            archive_pending: std::sync::Mutex::new(None),
+        })
     }
 
     /// The hosted service (tests drive the wire face).
@@ -696,7 +702,7 @@ unsafe extern "C" fn on_event(
     _mode: u32,
     in_data: *const u8,
     in_len: usize,
-    _next_available: u32,
+    next_available: u32,
     out: *mut u8,
     cap: usize,
     out_len: *mut usize,
@@ -713,6 +719,23 @@ unsafe extern "C" fn on_event(
         // for `in_len` readable bytes per the host contract.
         unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
+    if event == crate::jobs_archive::EV_ARCHIVE_ACTIVITY {
+        // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+        return unsafe {
+            crate::jobs_archive::on_activity_event(
+                state,
+                payload,
+                next_available,
+                out,
+                cap,
+                out_len,
+            )
+        };
+    }
+    if event == crate::jobs_archive::EV_ARCHIVE_STOP {
+        // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+        return unsafe { crate::jobs_archive::on_stop_event(state, payload, out, cap, out_len) };
+    }
     if event != EV_SESSION_DISPOSED {
         return STATUS_FAILED;
     }
@@ -745,17 +768,28 @@ unsafe extern "C" fn on_event(
     }
 }
 
-const unsafe extern "C" fn on_next(
-    _handle: *mut c_void,
-    _event: u32,
-    _chain_status: i32,
-    _data: *const u8,
-    _len: usize,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+unsafe extern "C" fn on_next(
+    handle: *mut c_void,
+    event: u32,
+    chain_status: i32,
+    data: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    STATUS_FAILED
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    if event != crate::jobs_archive::EV_ARCHIVE_ACTIVITY {
+        return STATUS_FAILED;
+    }
+    // SAFETY: live handle per the export-table contract.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+    unsafe {
+        crate::jobs_archive::on_activity_next(state, chain_status, data, len, out, cap, out_len)
+    }
 }
 
 unsafe extern "C" fn teardown(handle: *mut c_void) {

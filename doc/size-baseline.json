@@ -90,11 +90,6 @@
       "lines": 1675,
       "reason": "fr-shell CI flake fix: input-write fence on idle arm plus deterministic stdin-read test deadlines"
     },
-    "crates/fr-subagent/src/plugin_shell.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1607
-    },
     "crates/fr-system-prompt/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
@@ -795,7 +790,6 @@
     "crates/fr-subagent/src/descriptor.rs": 1,
     "crates/fr-subagent/src/domain.rs": 1,
     "crates/fr-subagent/src/outbound.rs": 1,
-    "crates/fr-subagent/src/plugin_shell.rs": 2,
     "crates/fr-subagent/src/projection.rs": 1,
     "crates/fr-subagent/src/schema.rs": 1,
     "crates/fr-subagent/src/structured.rs": 1,
@@ -986,7 +980,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 494,
+    "inline_test_modules": 492,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

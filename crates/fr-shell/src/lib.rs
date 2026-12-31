@@ -29,6 +29,7 @@ use std::sync::{Mutex, MutexGuard};
 pub mod executors;
 pub mod host_exit;
 pub mod inspect;
+pub mod jobs_archive;
 pub mod jobs_local;
 pub mod jobs_types;
 pub mod plugin_shell;
@@ -46,6 +47,9 @@ pub mod terminal_panel;
 pub mod terminal_registry;
 pub mod terminal_sanitize;
 pub mod terminal_session;
+
+#[cfg(test)]
+mod jobs_archive_tests;
 
 /// Locks one mutex, recovering from poisoning.
 ///

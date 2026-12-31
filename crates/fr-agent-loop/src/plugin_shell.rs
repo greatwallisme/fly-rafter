@@ -46,6 +46,10 @@ pub use mailbox::{
     InboundCommand, RetryWait, RouteFacts, RouteSelection, SessionMailbox, SessionMap,
     session_mailbox,
 };
+mod archive_admission;
+pub use archive_admission::{
+    EV_ARCHIVE_ACTIVITY, EV_ARCHIVE_STOP, EVENT_SESSION_ACTIVITY, EVENT_SESSION_STOP,
+};
 mod state;
 use state::{
     CancelRequest, CreateRequest, InboxMutateRequest, LiveSetRequest, MessageRequest,
@@ -77,3 +81,6 @@ mod export;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod archive_tests;

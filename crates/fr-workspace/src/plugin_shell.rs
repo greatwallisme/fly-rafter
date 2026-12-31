@@ -24,6 +24,7 @@ use fr_host_link::HostLink;
 use serde_json::{Value, json};
 use std::io::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 
 use crate::domain::{
@@ -587,6 +588,10 @@ pub struct ShellState {
     link: Option<HostLink>,
     /// The off-lane `session/created` auto-attach worker.
     lane: Option<SessionLane>,
+    /// Whether the best-effort archive-admission grant to the subagent
+    /// owner succeeded (retried on the first session event if boot order
+    /// left the target uncommitted).
+    subagent_granted: AtomicBool,
 }
 
 /// The bounded worker lane for `session/created` auto-attach. The listener
@@ -967,12 +972,31 @@ unsafe extern "C" fn setup(
         );
         return std::ptr::null_mut();
     };
+    // The optional archive-admission face for the subagent pre-step gate
+    // (dsh `ctx.get('workspaceRegistry')`): the subagent plugin mounts in
+    // every entry, so it cannot declare `workspace` as a static inject.
+    // The grant is best-effort: a composition without the subagent owner
+    // simply has no consumer for the archived set.
+    let granted = match link.grant(
+        fr_wire::services::subagents::SERVICE_NAME,
+        fr_wire::services::workspace::SERVICE_NAME,
+    ) {
+        Ok(()) => true,
+        Err(error) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "{PLUGIN_NAME}: archive admission grant to subagents deferred: {error}"
+            );
+            false
+        }
+    };
     let lane = SessionLane::spawn(Arc::clone(&registry));
     let state = Box::new(ShellState {
         host: copied,
         registry: Some(registry),
         link: Some(link),
         lane,
+        subagent_granted: AtomicBool::new(granted),
     });
     Box::into_raw(state).cast::<std::ffi::c_void>()
 }
@@ -1057,6 +1081,17 @@ unsafe extern "C" fn on_event(
             // SAFETY: the handle was produced by `setup` and is valid until
             // the matching `teardown`.
             let state = unsafe { &*(handle.cast::<ShellState>()) };
+            if !state.subagent_granted.load(Ordering::Acquire)
+                && let Some(link) = state.link.as_ref()
+                && link
+                    .grant(
+                        fr_wire::services::subagents::SERVICE_NAME,
+                        fr_wire::services::workspace::SERVICE_NAME,
+                    )
+                    .is_ok()
+            {
+                state.subagent_granted.store(true, Ordering::Release);
+            }
             match state.lane.as_ref().map(|lane| lane.submit(session)) {
                 Some(Ok(())) | None => STATUS_OK,
                 Some(Err(error)) => {
@@ -1124,6 +1159,8 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::{INJECTED_SERVICES, PLUGIN_NAME, PROVIDED_SERVICES, descriptor_json, dispatch};
 
     fn bare_state() -> super::ShellState {
@@ -1132,6 +1169,7 @@ mod tests {
             registry: None,
             link: None,
             lane: None,
+            subagent_granted: AtomicBool::new(false),
         }
     }
 
@@ -1285,6 +1323,7 @@ mod tests {
             registry: Some(std::sync::Arc::new(registry)),
             link: None,
             lane: None,
+            subagent_granted: AtomicBool::new(false),
         }
     }
 }

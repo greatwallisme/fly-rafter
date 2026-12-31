@@ -793,6 +793,69 @@ impl Schedules {
         }
     }
 
+    /// The schedule family's activity entries for one session (dsh
+    /// `activeSessionTasks`: active rows targeting the session, both
+    /// `session` and `new_once`; `new` rows target no existing session).
+    ///
+    /// # Errors
+    ///
+    /// The storage read refusal.
+    pub fn archive_activity(&self, session_id: &str) -> Result<Vec<Value>, ScheduleLogError> {
+        let tasks = self.tasks()?;
+        let items: Vec<Value> = tasks
+            .into_iter()
+            .map(|(_, task)| task)
+            .filter(|task| task.status == "active" && task.target.session_id() == Some(session_id))
+            .map(|task| json!({ "id": task.record.id(), "label": task.record.title() }))
+            .collect();
+        if items.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Ok(vec![json!({ "kind": "schedule", "items": items })])
+        }
+    }
+
+    /// Stops every active task targeting the stopped sessions (dsh
+    /// `stopSessionTasks`): enumeration and removal share the management
+    /// queue slot, a successful batch announces the change and requests
+    /// the runtime drive, and a failure still announces the change before
+    /// rejecting.
+    ///
+    /// # Errors
+    ///
+    /// The storage refusal, wrapped with the `schedule stop failed` label.
+    pub fn stop_session_archive_tasks(&self, session_ids: &[String]) -> Result<(), String> {
+        let _chain = self.lock_chain();
+        let tasks = self
+            .tasks()
+            .map_err(|error| format!("schedule stop failed: {}", error.0))?;
+        let mut ids: Vec<String> = Vec::new();
+        for session_id in session_ids {
+            for (key, task) in &tasks {
+                if task.status == "active"
+                    && task.target.session_id() == Some(session_id.as_str())
+                    && !ids.contains(key)
+                {
+                    ids.push(key.clone());
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        match self.seams.delete_tasks(&ids) {
+            Ok(_deleted) => {
+                self.seams.emit_changed();
+                self.request_drive();
+                Ok(())
+            }
+            Err(error) => {
+                self.seams.emit_changed();
+                Err(format!("schedule stop failed: {error}"))
+            }
+        }
+    }
+
     /// Resolves one requested destination without activating a Session
     /// (dsh `resolveTarget`).
     ///

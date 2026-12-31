@@ -63,6 +63,8 @@ pub struct FakeSeams {
     pub(crate) model_catalogs: Mutex<BTreeMap<String, Vec<Value>>>,
     /// A scripted `model/selection` append failure.
     pub(crate) fail_model_selection_append: Mutex<bool>,
+    /// The scripted workspace archive set (the optional registry face).
+    pub(crate) archived: Mutex<Vec<String>>,
 }
 
 impl FakeSeams {
@@ -88,6 +90,32 @@ impl FakeSeams {
             .lock()
             .expect("max tokens lock")
             .insert(id.to_owned(), max_tokens);
+    }
+
+    /// Scripts one live Agent's status (archive admission).
+    pub(crate) fn set_status(&self, id: &str, status: &'static str) {
+        self.statuses
+            .lock()
+            .expect("statuses lock")
+            .insert(id.to_owned(), status);
+    }
+
+    /// Scripts one projection state (archive admission labels).
+    pub(crate) fn set_projection(&self, id: &str, key: &str, state: Value) {
+        self.projections
+            .lock()
+            .expect("projections lock")
+            .insert((id.to_owned(), key.to_owned()), state);
+    }
+
+    /// The recorded agent cancel calls.
+    pub(crate) fn cancels(&self) -> Vec<(String, Value, bool)> {
+        self.cancels.lock().expect("cancels lock").clone()
+    }
+
+    /// The recorded agent dispose calls.
+    pub(crate) fn disposes(&self) -> Vec<String> {
+        self.disposes.lock().expect("disposes lock").clone()
     }
 
     /// Reads the events appended to one session through the seam.
@@ -455,6 +483,26 @@ impl Seams for FakeSeams {
             .lock()
             .expect("lifecycle lock")
             .push((event.to_owned(), payload.clone()));
+    }
+
+    fn agent_list(&self) -> Result<Vec<String>, String> {
+        Ok(self
+            .live
+            .lock()
+            .expect("live lock")
+            .iter()
+            .cloned()
+            .collect())
+    }
+
+    fn session_inherited_event_count(&self, id: &str) -> Result<u64, String> {
+        Ok(self
+            .observe_merged(id)
+            .map_or(0, |observation| observation.inherited_event_count))
+    }
+
+    fn archived_session_ids(&self) -> Vec<String> {
+        self.archived.lock().expect("archived lock").clone()
     }
 }
 

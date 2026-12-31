@@ -11,7 +11,7 @@
 //!
 //! This module is the crate's only `dougong-abi` consumer.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ use crate::projection_endpoint::{
 use crate::runtime::Runtime;
 use crate::wire;
 
+mod archive_events;
 mod config;
 mod events;
 mod external;
@@ -42,7 +43,8 @@ const DESCRIPTOR: &[u8] = concat!(
     "\"session-persistence\",\"agent\",\"working-directory\",",
     "\"system-prompt\",\"tools\",\"session-projections\",\"session-folds\",\"llm\"],\"listen\":{",
     "\"agent/status\":1,\"agent/error\":2,\"tools/result\":3,",
-    "\"subagents/external-settled\":4}}"
+    "\"subagents/external-settled\":4,\"agent/pre-step\":5,",
+    "\"workspace/session-activity\":6,\"workspace/session-stop\":7}}"
 )
 .as_bytes();
 
@@ -106,6 +108,9 @@ pub struct ShellState {
     model_selection: bool,
     /// The configured child `agentOptions` defaults (`agent-options`).
     agent_options: crate::manager::ChildRoute,
+    /// The subagent family's activity computed for the in-flight
+    /// `workspace/session-activity` waterfall continuation.
+    archive_pending: Mutex<Option<Vec<Value>>>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -550,6 +555,7 @@ pub(crate) unsafe extern "C" fn setup(
         allowed_agent_presets: row.allowed_agent_presets,
         model_selection: row.model_selection,
         agent_options: row.agent_options,
+        archive_pending: Mutex::new(None),
     }))
     .cast::<std::ffi::c_void>()
 }
@@ -600,7 +606,7 @@ pub(crate) unsafe extern "C" fn on_event(
     _mode: u32,
     in_data: *const u8,
     in_len: usize,
-    _next_available: u32,
+    next_available: u32,
     out: *mut u8,
     cap: usize,
     out_len: *mut usize,
@@ -616,6 +622,22 @@ pub(crate) unsafe extern "C" fn on_event(
     };
     // SAFETY: same handle contract as `call`.
     let state = unsafe { &*(handle.cast::<ShellState>()) };
+    if event == archive_events::EVENT_ARCHIVE_ACTIVITY_ID {
+        // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+        return unsafe {
+            archive_events::on_activity_event(state, payload, next_available, out, cap, out_len)
+        };
+    }
+    if event == archive_events::EVENT_ARCHIVE_STOP_ID {
+        // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+        return unsafe { archive_events::on_stop_event(state, payload, out, cap, out_len) };
+    }
+    if event == archive_events::EVENT_PRE_STEP_ID {
+        // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+        return unsafe {
+            archive_events::on_pre_step_event(state, payload, next_available, out, cap, out_len)
+        };
+    }
     match event {
         EVENT_STATUS_ID => state.on_status(payload),
         EVENT_ERROR_ID => state.on_error(payload),
@@ -632,18 +654,33 @@ pub(crate) unsafe extern "C" fn on_event(
     }
 }
 
-pub(crate) const unsafe extern "C" fn on_next(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
-    _chain_status: i32,
-    _data: *const u8,
-    _len: usize,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+pub(crate) unsafe extern "C" fn on_next(
+    handle: *mut std::os::raw::c_void,
+    event: u32,
+    chain_status: i32,
+    data: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    // No waterfall listeners are declared, so the host never defers
-    // into this continuation.
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    // SAFETY: live handle per the export-table contract.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    if event == archive_events::EVENT_PRE_STEP_ID {
+        // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+        return unsafe {
+            archive_events::on_pre_step_next(chain_status, data, len, out, cap, out_len)
+        };
+    }
+    if event == archive_events::EVENT_ARCHIVE_ACTIVITY_ID {
+        // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+        return unsafe {
+            archive_events::on_activity_next(state, chain_status, data, len, out, cap, out_len)
+        };
+    }
     STATUS_FAILED
 }
 
@@ -657,951 +694,9 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{RowConfig, provider_for, wire};
-
-    #[test]
-    fn row_config_requires_a_provider_name() {
-        for (bytes, expected) in [
-            (br#"{"provider":"spawn"}"#.as_slice(), "spawn"),
-            (br#"{"provider":"fork"}"#.as_slice(), "fork"),
-            (br#"{"provider":"acp"}"#.as_slice(), "acp"),
-        ] {
-            assert_eq!(
-                RowConfig::parse(bytes).expect("the provider name").provider,
-                expected
-            );
-        }
-        for bytes in [
-            b"".as_slice(),
-            b"null".as_slice(),
-            b"{}".as_slice(),
-            br#"{"provider":""}"#.as_slice(),
-            br#"{"provider":7}"#.as_slice(),
-        ] {
-            assert!(RowConfig::parse(bytes).is_err(), "{bytes:?}");
-        }
-        // The depth policy: absent reads the host default, an integer is
-        // the explicit cap, and `provider-managed` leaves it to the
-        // provider (Q1A).
-        assert_eq!(
-            RowConfig::parse(br#"{"provider":"spawn"}"#)
-                .expect("the default depth")
-                .tool_depth,
-            crate::manager::ConfiguredDepth::HostDefault
-        );
-        assert_eq!(
-            RowConfig::parse(br#"{"provider":"acp","max-depth":3}"#)
-                .expect("the numeric depth")
-                .tool_depth,
-            crate::manager::ConfiguredDepth::Numeric(3)
-        );
-        assert_eq!(
-            RowConfig::parse(br#"{"provider":"acp","max-depth":"provider-managed"}"#)
-                .expect("the provider-managed depth")
-                .tool_depth,
-            crate::manager::ConfiguredDepth::ProviderManaged
-        );
-        for bytes in [
-            br#"{"provider":"spawn","max-depth":"managed"}"#.as_slice(),
-            br#"{"provider":"spawn","max-depth":-1}"#.as_slice(),
-            br#"{"provider":"spawn","max-depth":1.5}"#.as_slice(),
-        ] {
-            assert!(RowConfig::parse(bytes).is_err(), "{bytes:?}");
-        }
-        // The advisory model-selection switch defaults off.
-        assert!(
-            !RowConfig::parse(br#"{"provider":"spawn"}"#)
-                .expect("the default switch")
-                .model_selection
-        );
-        assert!(
-            RowConfig::parse(br#"{"provider":"spawn","model-selection":true}"#)
-                .expect("the enabled switch")
-                .model_selection
-        );
-        assert!(
-            RowConfig::parse(br#"{"provider":"spawn","model-selection":"yes"}"#).is_err(),
-            "a non-boolean switch refuses"
-        );
-        // An explicit null is the rail's "key omitted" spelling, so it
-        // shares the absent-key arm instead of refusing.
-        assert_eq!(
-            RowConfig::parse(br#"{"provider":"spawn","max-depth":null}"#)
-                .expect("an explicit null depth")
-                .tool_depth,
-            crate::manager::ConfiguredDepth::HostDefault
-        );
-    }
-
-    /// The two keys the row reader used to ignore: the model-facing tool
-    /// name and the live-child cap. The regression this pins: both were
-    /// hard-coded, so a patch naming either had no effect.
-    #[test]
-    fn the_row_config_carries_the_tool_name_and_live_cap() {
-        let row = RowConfig::parse(
-            br#"{"provider":"spawn","tool-name":"other_delegate","max-active-subagents":2}"#,
-        )
-        .expect("row config");
-        assert_eq!(row.tool_name, "other_delegate");
-        assert_eq!(row.max_active, 2);
-        // The registration specs follow the configured name (the tool the
-        // model sees and the depth context that names it).
-        let spec = crate::tools::DelegationSpec {
-            name: &row.tool_name,
-            fork: false,
-            inherits_parent_context: false,
-            continuable: true,
-            model_selection: false,
-            model_discovery: false,
-            preset_choices: None,
-            preset_default: None,
-        };
-        let specs = crate::tools::tool_registration_specs(&spec, "subagent_fork", true, false);
-        let names: Vec<&str> = specs
-            .iter()
-            .filter_map(|spec| spec.get("name").and_then(serde_json::Value::as_str))
-            .collect();
-        assert_eq!(names[0], "other_delegate");
-        // Absent keys keep the defaults; a malformed value refuses.
-        let default = RowConfig::parse(br#"{"provider":"spawn"}"#).expect("defaults");
-        assert_eq!(default.tool_name, "subagent");
-        assert_eq!(default.max_active, 8);
-        for bytes in [
-            br#"{"provider":"spawn","tool-name":""}"#.as_slice(),
-            br#"{"provider":"spawn","tool-name":7}"#.as_slice(),
-            br#"{"provider":"spawn","max-active-subagents":0}"#.as_slice(),
-            br#"{"provider":"spawn","max-active-subagents":"many"}"#.as_slice(),
-        ] {
-            assert!(RowConfig::parse(bytes).is_err(), "{bytes:?}");
-        }
-    }
-
-    #[test]
-    fn default_provider_selects_the_subagent_tool() {
-        assert_eq!(
-            provider_for(wire::METHOD_SUBAGENT_TOOL_EXECUTE, "fork"),
-            "fork"
-        );
-        assert_eq!(
-            provider_for(wire::METHOD_SUBAGENT_TOOL_EXECUTE, "spawn"),
-            "spawn"
-        );
-        assert_eq!(
-            provider_for(wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE, "spawn"),
-            "fork",
-            "the fork twin keeps its fixed provider"
-        );
-    }
-
-    #[test]
-    fn the_delegation_start_body_carries_the_resolved_depth_cap() {
-        // dsh reads `resolveMaxDepth(config.maxDepth)` into the start
-        // request; a numeric policy must appear as `request.maxDepth`,
-        // and `provider-managed` (None) must omit the key so the provider
-        // owns enforcement. The cap previously reached only the
-        // depth-context text, so a `max-depth: 0` row still delegated.
-        let args = serde_json::json!({ "prompt": "p", "description": "d" });
-        let body = super::tools_face::delegation_start_body(&super::tools_face::DelegationStart {
-            provider: "spawn",
-            caller: "parent-1",
-            args: &args,
-            prompt: "p",
-            description: "d",
-            max_depth: Some(2),
-            agent_preset: None,
-            route: &crate::manager::ChildRoute::default(),
-            clear_inherited_effort: false,
-        });
-        assert_eq!(body["provider"], "spawn");
-        assert_eq!(body["label"], "d");
-        assert_eq!(body["request"]["parentId"], "parent-1");
-        assert_eq!(body["request"]["maxDepth"], 2);
-
-        let managed =
-            super::tools_face::delegation_start_body(&super::tools_face::DelegationStart {
-                provider: "acp",
-                caller: "parent-1",
-                args: &args,
-                prompt: "p",
-                description: "d",
-                max_depth: None,
-                agent_preset: None,
-                route: &crate::manager::ChildRoute::default(),
-                clear_inherited_effort: false,
-            });
-        assert!(
-            managed["request"].get("maxDepth").is_none(),
-            "provider-managed omits the cap: {managed}"
-        );
-        // The 0.4 tool takes no cwd argument: the manager resolves the
-        // parent's directory; the requested name rides the body top level.
-        let with_name = serde_json::json!({
-            "prompt": "p", "description": "d", "name": "reviewer", "cwd": "/work",
-        });
-        let body = super::tools_face::delegation_start_body(&super::tools_face::DelegationStart {
-            provider: "spawn",
-            caller: "p-1",
-            args: &with_name,
-            prompt: "p",
-            description: "d",
-            max_depth: Some(1),
-            agent_preset: Some("reviewer"),
-            route: &crate::manager::ChildRoute::default(),
-            clear_inherited_effort: false,
-        });
-        assert_eq!(body["name"], "reviewer");
-        assert!(body["request"].get("cwd").is_none(), "{body}");
-    }
-
-    #[test]
-    fn a_malformed_max_depth_refuses_at_the_start_decode() {
-        // The start decode runs before any provider lookup, so the
-        // shell's fake host is never reached. `Value::as_u64` answered
-        // `None` for each of these, which the old decode read as "no
-        // cap" — the delegation then ran unlimited (dsh throws the
-        // `assertSubagentMaxDepth` TypeError instead).
-        let state = test_shell();
-        for value in [
-            serde_json::json!(1.5),
-            serde_json::json!(-1),
-            serde_json::json!(9_007_199_254_740_992_u64),
-        ] {
-            let payload = serde_json::json!({
-                "provider": "spawn",
-                "label": "task",
-                "request": {
-                    "parentId": "parent-1",
-                    "prompt": [{ "type": "text", "text": "the task" }],
-                    "maxDepth": value,
-                },
-            });
-            let error = state
-                .runtime
-                .start(&payload)
-                .expect_err("a malformed cap refuses");
-            assert_eq!(error.code, "BAD_REQUEST", "for {value}");
-            assert_eq!(
-                error.message, "subagent maxDepth must be a non-negative safe integer",
-                "for {value}"
-            );
-        }
-    }
-
-    #[test]
-    fn list_agents_tool_execute_unwraps_the_pipeline_frame() {
-        // The tools pipeline's execute frame is `{call:{agent,arguments}}`;
-        // the listing arm unwraps the same frame and answers the 0.4
-        // capacity + agents object under the value arm.
-        let (seams, manager) = crate::manager_tests::harness(crate::manager::Config {
-            max_depth: 1,
-            max_active: 8,
-        });
-        crate::manager_tests::parent_fixture(&seams);
-        let child = manager
-            .start_local(&crate::manager_tests::spawn_request("research"))
-            .expect("the child starts");
-        let state = shell_over_manager(manager);
-        let reply = state
-            .serve(
-                wire::METHOD_LIST_AGENTS_TOOL_EXECUTE,
-                br#"{"call":{"agent":"parent-1","arguments":{}}}"#,
-            )
-            .expect("the listing answers over the real pipeline frame");
-        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
-        assert_eq!(parsed["value"]["running"], 1);
-        assert_eq!(parsed["value"]["limit"], 8);
-        assert_eq!(
-            parsed["value"]["agents"],
-            serde_json::json!([
-                { "name": "lead", "status": "inactive", "description": "root agent" },
-                { "name": child.name, "status": "inactive", "description": "research" },
-            ])
-        );
-        assert!(
-            parsed.get("text").is_none(),
-            "the body value is the capacity object, not a rendered text object"
-        );
-
-        // A frame without the call wrapper refuses with the same shape
-        // the other tool arms use.
-        let error = state
-            .serve(wire::METHOD_LIST_AGENTS_TOOL_EXECUTE, br#"{"agent":"x"}"#)
-            .expect_err("a frame without call refuses");
-        assert!(
-            error.contains("requires call"),
-            "the refusal names the missing frame: {error}"
-        );
-    }
-
-    /// One shell over a real manager fixture (the fake seams back the
-    /// runtime faces the listing arm reads).
-    fn shell_over_manager(manager: crate::manager::Manager) -> super::ShellState {
-        let outbound = super::Outbound::new(fake_host_answering(b"{}", dougong_abi::STATUS_OK));
-        let runtime = super::Runtime::new(
-            manager,
-            crate::manager::ConfiguredDepth::HostDefault,
-            false,
-            false,
-            crate::model_selection::ModelSelectionSettings::default(),
-        );
-        super::ShellState {
-            runtime,
-            default_provider: "spawn".to_owned(),
-            tool_depth: crate::manager::ConfiguredDepth::HostDefault,
-            outbound,
-            default_tool_name: "subagent".to_owned(),
-            max_active: 8,
-            model_discovery: false,
-            delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
-            agent_preset: None,
-            allowed_agent_presets: None,
-            model_selection: false,
-            agent_options: crate::manager::ChildRoute::default(),
-        }
-    }
-
-    /// A refused session read must not be read as "depth zero": with a
-    /// zero cap that reading prints "current 0, maximum 0", telling a model
-    /// that cannot delegate that it is exactly at its limit for no reason.
-    /// An answered read at the same cap still speaks, so the silence is
-    /// tied to the refusal rather than to the cap.
-    #[test]
-    fn the_depth_context_distinguishes_a_refused_read_from_depth_zero() {
-        let at = |shell: &super::ShellState, context: serde_json::Value| {
-            let request = serde_json::to_vec(&context).expect("the request encodes");
-            let reply = shell
-                .serve(wire::METHOD_CONTEXT_DEPTH_TEXT, &request)
-                .expect("the context provider answers");
-            serde_json::from_slice::<serde_json::Value>(&reply).expect("the reply is JSON")
-        };
-        let observation = br#"{"source":"live","inheritedEventCount":0,"events":[]}"#;
-        // Each fixture installs its answer in the shared vtable slot, so
-        // build and query one before the next is constructed.
-        let refused = shell_over_observation_with_statuses(
-            observation,
-            dougong_abi::STATUS_FAILED,
-            crate::manager::ConfiguredDepth::Numeric(0),
-        );
-        assert_eq!(
-            at(&refused, serde_json::json!({ "sessionId": "child-1" })),
-            serde_json::json!(""),
-            "a refused read must not announce 'maximum 0'"
-        );
-        drop(refused);
-        let answered = shell_over_observation_with_statuses(
-            observation,
-            dougong_abi::STATUS_OK,
-            crate::manager::ConfiguredDepth::Numeric(0),
-        );
-        assert_eq!(
-            at(&answered, serde_json::json!({ "sessionId": "child-1" })),
-            serde_json::json!(
-                "Delegation depth for `subagent`: current 0, maximum 0, remaining levels 0. \
-                 Do not call `subagent` at this depth; carry out the work directly."
-            ),
-            "an answered read at the zero cap still speaks"
-        );
-        // An absent session id is the quiet dsh arm (no diagnostic, no text).
-        assert_eq!(
-            at(&answered, serde_json::json!({})),
-            serde_json::json!(""),
-            "no session id is quiet"
-        );
-    }
-
-    #[test]
-    fn list_agents_render_projects_the_entries_into_dsh_lines() {
-        // The render endpoint consumes the execute arm's capacity +
-        // agents object and answers one text block (dsh `render`).
-        let state = test_shell();
-        let reply = state
-            .serve(
-                wire::METHOD_LIST_AGENTS_TOOL_RENDER,
-                br#"{"args":{},"value":{"running":0,"limit":8,"agents":[]}}"#,
-            )
-            .expect("the empty listing renders");
-        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
-        assert_eq!(
-            parsed,
-            serde_json::json!([{ "type": "text", "text": "Subagent capacity: running=0, limit=8" }])
-        );
-
-        let frame = serde_json::json!({
-            "args": {},
-            "value": {
-                "running": 1,
-                "limit": 8,
-                "agents": [
-                    { "name": "lead", "status": "inactive", "description": "root agent" },
-                    { "name": "reviewer", "status": "running", "description": "research" },
-                    { "name": "reviewer/checker", "status": "corrupt" },
-                ],
-            },
-        });
-        let reply = state
-            .serve(
-                wire::METHOD_LIST_AGENTS_TOOL_RENDER,
-                &serde_json::to_vec(&frame).expect("the frame encodes"),
-            )
-            .expect("the listing renders");
-        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
-        assert_eq!(
-            parsed[0]["text"],
-            serde_json::json!(
-                "Subagent capacity: running=1, limit=8\n\
-                 lead [inactive] — root agent\n\
-                 reviewer [running] — research\n\
-                 reviewer/checker [corrupt]"
-            )
-        );
-    }
-
-    /// One shell over a fake host vtable: every service require answers
-    /// an empty session observation (the listing's only seam call).
-    fn test_shell() -> super::ShellState {
-        shell_over_observation_with_status(
-            br#"{"source":"live","inheritedEventCount":0,"events":[]}"#,
-            dougong_abi::STATUS_OK,
-        )
-    }
-
-    /// One shell whose session-observation require answers `observation`
-    /// with the given host status (a non-OK status scripts a refused read).
-    fn shell_over_observation_with_status(
-        observation: &'static [u8],
-        status: i32,
-    ) -> super::ShellState {
-        shell_over_observation_with_statuses(
-            observation,
-            status,
-            crate::manager::ConfiguredDepth::HostDefault,
-        )
-    }
-
-    /// As [`shell_over_observation_with_status`], with an explicit depth
-    /// policy so a cap can be scripted.
-    fn shell_over_observation_with_statuses(
-        observation: &'static [u8],
-        status: i32,
-        tool_depth: crate::manager::ConfiguredDepth,
-    ) -> super::ShellState {
-        let outbound = super::Outbound::new(fake_host_answering(observation, status));
-        let seams: std::sync::Arc<dyn crate::manager::Seams> =
-            std::sync::Arc::new(super::WireSeams::new(outbound));
-        let manager = crate::manager::Manager::new(
-            seams,
-            crate::manager::Config {
-                max_depth: 1,
-                max_active: 8,
-            },
-        );
-        let runtime = crate::runtime::Runtime::new(
-            manager,
-            tool_depth,
-            false,
-            false,
-            crate::model_selection::ModelSelectionSettings::default(),
-        );
-        super::ShellState {
-            runtime,
-            default_provider: "spawn".to_owned(),
-            tool_depth,
-            outbound,
-            default_tool_name: "subagent".to_owned(),
-            max_active: 8,
-            model_discovery: false,
-            delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
-            agent_preset: None,
-            allowed_agent_presets: None,
-            model_selection: false,
-            agent_options: crate::manager::ChildRoute::default(),
-        }
-    }
-
-    // The answer a `fake_host_answering` fixture serves from its
-    // `extern "C"` entry (which cannot capture): the observation bytes and
-    // the host status, installed per fixture construction.
-    thread_local! {
-        static ANSWER: std::cell::RefCell<Option<(&'static [u8], i32)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    /// A fake host whose session require answers `observation` with
-    /// `status` and whose other entries are inert no-ops.
-    pub(super) fn fake_host_answering(
-        observation: &'static [u8],
-        status: i32,
-    ) -> dougong_abi::HostExports {
-        // The extern "C" entry cannot capture; the answer rides a thread-local
-        // slot the shell installs for the lifetime of this fixture.
-        ANSWER.with(|slot| *slot.borrow_mut() = Some((observation, status)));
-        #[allow(
-            clippy::items_after_statements,
-            reason = "the fixture entry reads the thread-local installed above"
-        )]
-        unsafe extern "C" fn fake_require(
-            _host: *mut std::os::raw::c_void,
-            _service: *const u8,
-            _service_len: usize,
-            _method: u32,
-            _in_data: *const u8,
-            _in_len: usize,
-            out_buf: *mut u8,
-            cap: usize,
-            out_len: *mut usize,
-        ) -> i32 {
-            let (observation, status) = ANSWER.with(|slot| {
-                slot.borrow()
-                    .map(|answer| (answer.0, answer.1))
-                    .unwrap_or((&[], dougong_abi::STATUS_FAILED))
-            });
-            let written = observation.len().min(cap);
-            // SAFETY: the caller-owned buffer contract guarantees `cap`
-            // writable bytes at `out_buf` and a valid `out_len` slot, and
-            // `written <= cap` bounds both writes.
-            unsafe {
-                std::ptr::copy_nonoverlapping(observation.as_ptr(), out_buf, written);
-                *out_len = written;
-            }
-            status
-        }
-
-        dougong_abi::HostExports {
-            host_handle: std::ptr::null_mut(),
-            require: fake_require,
-            emit: fake_noop_emit,
-            grant: fake_noop_grant,
-            dispatch: fake_noop_dispatch,
-            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
-            realm_retire: fr_wire::vtable::realm_stubs::retire,
-            realm_require: fr_wire::vtable::realm_stubs::require,
-            realm_audit: fr_wire::vtable::realm_stubs::audit,
-            ..fr_wire::vtable::inert_host_exports()
-        }
-    }
-
-    unsafe extern "C" fn fake_noop_emit(
-        _host: *mut std::os::raw::c_void,
-        _event: *const u8,
-        _event_len: usize,
-        _payload: *const u8,
-        _payload_len: usize,
-    ) -> i32 {
-        dougong_abi::STATUS_OK
-    }
-
-    unsafe extern "C" fn fake_noop_grant(
-        _host: *mut std::os::raw::c_void,
-        _target_service: *const u8,
-        _target_service_len: usize,
-        _granted_service: *const u8,
-        _granted_service_len: usize,
-    ) -> i32 {
-        dougong_abi::STATUS_OK
-    }
-
-    unsafe extern "C" fn fake_noop_dispatch(
-        _host: *mut std::os::raw::c_void,
-        _event: *const u8,
-        _event_len: usize,
-        _mode: u32,
-        _payload: *const u8,
-        _payload_len: usize,
-        _out_buf: *mut u8,
-        _cap: usize,
-        _out_len: *mut usize,
-    ) -> i32 {
-        dougong_abi::STATUS_OK
-    }
-}
+mod tests;
 
 /// The catalogue view materializes the chunked-list state into direct-child
 /// rows (dsh `view: subagentCatalogEntries`).
 #[cfg(test)]
-mod view_tests {
-    use super::{
-        DESCRIPTOR, fold_agent_preset_projection, tests::fake_host_answering, view_catalog,
-        view_identity, view_timing, wire,
-    };
-    use serde_json::{Value, json};
-
-    #[test]
-    fn descriptor_does_not_depend_on_tools_builtin_session_query() {
-        let parsed: Value = serde_json::from_slice(DESCRIPTOR).expect("descriptor json");
-        let inject = parsed["inject"].as_array().expect("inject list");
-        assert!(
-            inject.iter().all(|name| name != "session-query"),
-            "subagent observes persistence directly to keep the projection cycle open: {inject:?}"
-        );
-        assert!(
-            inject.iter().any(|name| name == "session-persistence"),
-            "the direct observation face stays declared"
-        );
-    }
-
-    #[test]
-    fn the_catalog_view_materializes_the_chunked_rows() {
-        // Two chunks: the older one full, the newer one holding the last row.
-        let older = json!({ "values": [
-            { "version": 0, "childId": "a", "childCreatedAt": 1, "mode": "continuable", "label": "worker" },
-        ] });
-        let state = json!({
-            "inheritedEventCount": 0,
-            "head": {
-                "values": [
-                    { "version": 0, "childId": "b", "childCreatedAt": 2, "mode": "one-shot" },
-                ],
-                "previous": older,
-            },
-        });
-        let reply = view_catalog(&json!({ "state": state }));
-        assert_eq!(
-            reply["value"],
-            json!([
-                { "id": "a", "createdAt": 1, "mode": "continuable", "label": "worker" },
-                { "id": "b", "createdAt": 2, "mode": "one-shot" },
-            ]),
-            "the wire value is the rows in insertion order: {reply}"
-        );
-        assert!(
-            reply["value"]
-                .get(0)
-                .and_then(|row| row.get("head"))
-                .is_none(),
-            "the internal chunk list never leaks"
-        );
-    }
-
-    /// A corrupt catalogue row declines the whole row (dsh rejects it while
-    /// folding) instead of publishing a shorter child list.
-    #[test]
-    fn a_corrupt_catalog_row_declines_the_view() {
-        let state = json!({
-            "inheritedEventCount": 0,
-            "head": { "values": [
-                { "version": 0, "childId": "good", "childCreatedAt": 1,
-                  "mode": "continuable", "label": "w" },
-                { "version": 0, "childId": "bad", "mode": "continuable" },
-            ] },
-        });
-        assert_eq!(
-            view_catalog(&json!({ "state": state })),
-            json!({}),
-            "one unparsable row makes the catalogue unreadable, not shorter"
-        );
-    }
-
-    /// The timing view declines a state without `settledMs`: the dsh schema
-    /// requires it, so answering `{settledMs: 0}` would fabricate a duration.
-    #[test]
-    fn a_timing_state_without_settled_ms_declines_the_view() {
-        assert_eq!(
-            view_timing(&json!({ "state": { "active": { "since": 1, "through": 2 } } })),
-            json!({}),
-            "no settledMs means no valid wire value"
-        );
-    }
-
-    /// A request without a state declines the row: an empty catalogue answer
-    /// would claim "no children", which the view cannot know.
-    #[test]
-    fn a_stateless_view_request_declines_the_row() {
-        assert_eq!(view_catalog(&json!({})), json!({}));
-        assert_eq!(view_timing(&json!({})), json!({}));
-        // The identity's null sentinel is a real wire value, so it still
-        // answers (a missing descriptor is `null`, not an absent row).
-        assert_eq!(view_identity(&json!({})), json!({ "value": null }));
-    }
-
-    /// The `agentPreset` fold seeds from the session header (the dsh
-    /// `init: header => header.agentPreset ?? null`): a create-carried
-    /// preset has no `agent-preset/selected` record, so the fold must
-    /// answer it from the header alone or the driver mount skips the
-    /// session. A later selection record still advances it, and an
-    /// existing seed/cell still wins over the header.
-    #[test]
-    fn the_agent_preset_fold_inits_from_the_header_and_lets_records_advance_it() {
-        // No record, header carries the preset: the fold answers it.
-        let header_only = fold_agent_preset_projection(&json!({
-            "header": { "agentPreset": "minimal" },
-            "events": [],
-        }));
-        assert_eq!(header_only["state"], json!("minimal"));
-        // No header, no record: the null sentinel.
-        let none = fold_agent_preset_projection(&json!({ "header": {}, "events": [] }));
-        assert_eq!(none["state"], json!(null));
-        // A later selection record advances the header seed (last wins).
-        let advanced = fold_agent_preset_projection(&json!({
-            "header": { "agentPreset": "standard" },
-            "events": [
-                { "type": "agent-preset/selected", "seq": 4, "data": { "agentPreset": "ptc" } },
-            ],
-        }));
-        assert_eq!(advanced["state"], json!("ptc"));
-        // An existing seed (a pushed cell) wins over the header, so an
-        // incremental pass never rewinds to the creation value.
-        let seeded = fold_agent_preset_projection(&json!({
-            "header": { "agentPreset": "standard" },
-            "seed": "cordis",
-            "events": [],
-        }));
-        assert_eq!(seeded["state"], json!("cordis"));
-        // `fromSeq` skips records already folded (the incremental arm).
-        let from_seq = fold_agent_preset_projection(&json!({
-            "header": { "agentPreset": "standard" },
-            "fromSeq": 4,
-            "events": [
-                { "type": "agent-preset/selected", "seq": 4, "data": { "agentPreset": "ptc" } },
-            ],
-        }));
-        assert_eq!(from_seq["state"], json!("standard"));
-    }
-
-    #[test]
-    fn the_identity_and_timing_views_publish_only_their_fields() {
-        // Drive the view with the shape the registered FOLD actually answers
-        // (a bare identity), not the dsh wrapper: a wrapper-shaped fixture
-        // would pass while the real pipeline published `null` forever.
-        let continuable = crate::descriptor::ContinuableDescriptor {
-            provider: "spawn".to_owned(),
-            label: "worker".to_owned(),
-            agent_provider: None,
-            agent_model: None,
-            agent_reasoning_effort: None,
-            persona: None,
-            tool_filter: None,
-        };
-        let folded = crate::projection::fold_identity(
-            None,
-            &json!({
-                "type": crate::wire::DESCRIPTOR_EVENT,
-                "seq": 3,
-                "data": crate::descriptor::snapshot(&continuable),
-            }),
-        );
-        let identity = view_identity(&json!({ "state": folded }));
-        assert_eq!(
-            identity["value"],
-            json!({ "mode": "continuable", "label": "worker", "seq": 3 }),
-            "the bare fold output reaches the browser unchanged"
-        );
-        // A one-shot descriptor likewise.
-        let one_shot = crate::projection::fold_identity(
-            None,
-            &json!({
-                "type": crate::wire::DESCRIPTOR_EVENT,
-                "seq": 5,
-                "data": { "version": crate::descriptor::DESCRIPTOR_VERSION, "mode": "one-shot", "provider": "spawn" },
-            }),
-        );
-        let identity = view_identity(&json!({ "state": one_shot }));
-        assert_eq!(identity["value"]["mode"], json!("one-shot"));
-        // The null sentinel the fold emits before any descriptor.
-        let empty = crate::projection::fold_identity(None, &json!({ "type": "turn/start" }));
-        assert_eq!(
-            view_identity(&json!({ "state": empty }))["value"],
-            json!(null),
-            "no descriptor folds to the null sentinel"
-        );
-        // A wrapper-shaped state (the dsh `IdentityState`) still answers its
-        // `identity` field, so an older checkpoint row keeps working.
-        assert_eq!(
-            view_identity(&json!({
-                "state": { "identity": { "mode": "continuable", "label": "w", "seq": 1 } },
-            }))["value"],
-            json!({ "mode": "continuable", "label": "w", "seq": 1 })
-        );
-
-        let timing = view_timing(&json!({
-            "state": {
-                "settledMs": 1500,
-                "active": { "since": 10, "through": 20 },
-                "pendingTurnStart": 5,
-                "descriptorSeen": true,
-                "lastTurnCompleted": false,
-            },
-        }));
-        assert_eq!(
-            timing["value"],
-            json!({
-                "settledMs": 1500,
-                "active": { "since": 10, "through": 20 },
-                "lastTurnCompleted": false,
-            }),
-            "the host-only bookkeeping stays behind: {timing}"
-        );
-    }
-
-    /// One shell over a manager holding a live structured-output child and
-    /// a fake host whose require replies `{}` (the defer-contexts call).
-    fn structured_shell(schema: Value) -> (super::ShellState, String) {
-        let (manager, child) = crate::manager_tests::structured_manager_fixture(schema);
-        let outbound = super::Outbound::new(fake_host_answering(b"{}", dougong_abi::STATUS_OK));
-        let runtime = super::Runtime::new(
-            manager,
-            crate::manager::ConfiguredDepth::HostDefault,
-            false,
-            false,
-            crate::model_selection::ModelSelectionSettings::default(),
-        );
-        (
-            super::ShellState {
-                runtime,
-                default_provider: "spawn".to_owned(),
-                tool_depth: crate::manager::ConfiguredDepth::HostDefault,
-                outbound,
-                default_tool_name: "subagent".to_owned(),
-                max_active: 8,
-                model_discovery: false,
-                delegation_tool_names: vec!["subagent".to_owned(), "subagent_fork".to_owned()],
-                agent_preset: None,
-                allowed_agent_presets: None,
-                model_selection: false,
-                agent_options: crate::manager::ChildRoute::default(),
-            },
-            child,
-        )
-    }
-
-    #[test]
-    fn the_structured_section_reads_the_top_level_session_context() {
-        let (shell, child) = structured_shell(json!({
-            "type": "object",
-            "properties": { "answer": { "type": "integer" } },
-            "required": ["answer"],
-        }));
-        // The real assemble context is the bare `WireAssembleContext` with
-        // top-level `sessionId`; the old wrapped `{context}` read degraded
-        // to an empty section.
-        let request = serde_json::to_vec(&json!({ "sessionId": child })).expect("encode");
-        let reply = shell
-            .serve(wire::METHOD_SECTION_STRUCTURED_TEXT, &request)
-            .expect("the section provider answers");
-        let text: Value = serde_json::from_slice(&reply).expect("the reply is JSON");
-        assert_eq!(
-            text,
-            json!(crate::structured::STRUCTURED_OUTPUT_INSTRUCTION)
-        );
-    }
-
-    #[test]
-    fn the_structured_tool_stages_valid_arguments_and_rejects_invalid_ones() {
-        let (shell, child) = structured_shell(json!({
-            "type": "object",
-            "properties": { "answer": { "type": "integer" } },
-            "required": ["answer"],
-            "additionalProperties": false,
-        }));
-        let call = |args: Value, token: u64| {
-            json!({
-                "call": {
-                    "token": token,
-                    "callId": format!("call-{token}"),
-                    "name": crate::structured::STRUCTURED_OUTPUT_TOOL,
-                    "arguments": args,
-                    "agent": child.clone(),
-                },
-            })
-        };
-        let invalid = shell
-            .serve(
-                wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE,
-                &serde_json::to_vec(&call(json!({ "answer": "bad" }), 1)).expect("encode"),
-            )
-            .expect("a validation refusal is a tool result, not a transport error");
-        let invalid: Value = serde_json::from_slice(&invalid).expect("JSON");
-        assert_eq!(invalid["error"]["code"], json!("INVALID_ARGS"));
-
-        let valid = shell
-            .serve(
-                wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE,
-                &serde_json::to_vec(&call(json!({ "answer": 42 }), 2)).expect("encode"),
-            )
-            .expect("the valid capture mounts");
-        let valid: Value = serde_json::from_slice(&valid).expect("JSON");
-        assert_eq!(valid, json!({ "value": { "recorded": true } }));
-        let runtime = shell
-            .runtime
-            .manager
-            .structured_runtime(&child)
-            .expect("the scoped runtime is live");
-        assert!(
-            runtime
-                .lock()
-                .expect("structured lock")
-                .captured()
-                .is_none(),
-            "the capture stays staged until the authoritative result"
-        );
-        shell.runtime.manager.observe_tool_result(
-            &child,
-            crate::structured::STRUCTURED_OUTPUT_TOOL,
-            "2",
-            None,
-            false,
-        );
-        assert_eq!(
-            runtime.lock().expect("structured lock").captured(),
-            Some(&json!({ "answer": 42 }))
-        );
-        let later = shell
-            .serve(
-                wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE,
-                &serde_json::to_vec(&call(json!({ "answer": 43 }), 3)).expect("encode"),
-            )
-            .expect("a guarded call answers a tool error");
-        let later: Value = serde_json::from_slice(&later).expect("JSON");
-        assert!(
-            later["error"]["message"]
-                .as_str()
-                .is_some_and(|text| text.contains("already recorded")),
-            "the monotonic guard denies later captures: {later}"
-        );
-    }
-
-    #[test]
-    fn a_failed_tool_result_discards_the_staged_structured_capture() {
-        let (shell, child) = structured_shell(json!({
-            "type": "object",
-            "properties": { "answer": { "type": "integer" } },
-            "required": ["answer"],
-        }));
-        let request = json!({
-            "call": {
-                "token": 9,
-                "callId": "call-9",
-                "name": crate::structured::STRUCTURED_OUTPUT_TOOL,
-                "arguments": { "answer": 7 },
-                "agent": child,
-            },
-        });
-        shell
-            .serve(
-                wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE,
-                &serde_json::to_vec(&request).expect("encode"),
-            )
-            .expect("the capture stages");
-        let event = json!({
-            "call": {
-                "agent": child,
-                "name": crate::structured::STRUCTURED_OUTPUT_TOOL,
-                "token": 9,
-            },
-            "result": { "kind": "failure" },
-        });
-        shell.on_tools_result(&serde_json::to_vec(&event).expect("encode"));
-        let runtime = shell
-            .runtime
-            .manager
-            .structured_runtime(&child)
-            .expect("the scoped runtime is live");
-        let guarded = runtime.lock().expect("structured lock");
-        assert!(
-            guarded.captured().is_none(),
-            "a failed result never commits"
-        );
-        assert!(guarded.guard().is_none(), "the failed stage is discarded");
-        drop(guarded);
-    }
-}
+mod view_tests;

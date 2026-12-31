@@ -10,7 +10,7 @@
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
 use fr_wire::services::working_directory;
 use fr_wire::services::{
-    agent, approval, session_persistence, session_projections, system_prompt, tools,
+    agent, approval, session_persistence, session_projections, system_prompt, tools, workspace,
 };
 use serde_json::{Value, json};
 
@@ -587,6 +587,95 @@ impl Seams for WireSeams {
 
     fn observe_from(&self, id: &str, start: u64) -> Result<Observation, String> {
         self.observe_at(id, start)
+    }
+
+    fn agent_list(&self) -> Result<Vec<String>, String> {
+        let parsed = self.require_json(agent::SERVICE_NAME, agent::METHOD_LIST, &json!({}))?;
+        Ok(parsed
+            .get("sessionIds")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    fn session_inherited_event_count(&self, id: &str) -> Result<u64, String> {
+        let require = |method: u32, payload: &[u8]| {
+            self.outbound
+                .require(session_persistence::SERVICE_NAME, method, payload)
+                .map_err(|(_, detail)| {
+                    format!(
+                        "require {}.{method} failed: {}",
+                        session_persistence::SERVICE_NAME,
+                        Outbound::message_of(&detail)
+                    )
+                })
+        };
+        let live = serde_json::to_vec(&json!({
+            "id": id,
+            "includeEvents": false,
+            "includeSurface": false,
+        }))
+        .map_err(|error| format!("session read encode failed: {error}"))?;
+        let reply = match require(session_persistence::METHOD_SESSION_READ, &live) {
+            Ok(reply) => {
+                let parsed: Value = serde_json::from_slice(&reply)
+                    .map_err(|error| format!("session read decode failed: {error}"))?;
+                return Ok(parsed
+                    .get("inheritedEventCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0));
+            }
+            Err(error) if error.contains("is not live in this store") => {
+                let cold = serde_json::to_vec(&json!({
+                    "id": id,
+                    "includeEvents": false,
+                }))
+                .map_err(|error| format!("session read encode failed: {error}"))?;
+                require(session_persistence::METHOD_PERSISTED_COLD_READ, &cold)?
+            }
+            Err(error) => return Err(error),
+        };
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("session read decode failed: {error}"))?;
+        Ok(parsed
+            .pointer("/log/inheritedEventCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0))
+    }
+
+    fn archived_session_ids(&self) -> Vec<String> {
+        let Ok(payload) = serde_json::to_vec(&json!({})) else {
+            return Vec::new();
+        };
+        match self.outbound.require(
+            workspace::SERVICE_NAME,
+            workspace::METHOD_BASELINE,
+            &payload,
+        ) {
+            Ok(reply) => serde_json::from_slice::<Value>(&reply)
+                .ok()
+                .and_then(|value| value.get("archivedSessionIds").cloned())
+                .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+                .unwrap_or_default(),
+            Err((_, detail))
+                if detail.contains("undeclared_dependency")
+                    || detail.contains("inactive_dependency") =>
+            {
+                Vec::new()
+            }
+            Err((_, detail)) => {
+                eprintln!(
+                    "fr-subagent: workspace baseline read failed: {}",
+                    Outbound::message_of(&detail)
+                );
+                Vec::new()
+            }
+        }
     }
 
     fn projection_state(&self, id: &str, key: &str) -> Result<Option<Value>, String> {

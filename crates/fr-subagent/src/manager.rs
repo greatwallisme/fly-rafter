@@ -16,6 +16,7 @@ pub use types::{
     ProviderKind, Seams, SeedFn, StartFn, StartReceipt, StartRequest, child_meta,
     epoch_stop_reason, resolve_child_route,
 };
+mod archive;
 mod manager_impl;
 #[cfg(test)]
 pub(crate) use manager_impl::CATALOG_CACHE_CAP;

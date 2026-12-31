@@ -37,7 +37,7 @@ pub(super) const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-agent-loop\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"agent\"],\"inject\":[\"llm\",\"tools\",\"system-prompt\",",
-    "\"session-persistence\",\"session-projections\",\"session-folds\",\"skills\",\"agentPresets\"],\"listen\":{\"llm/chunk-ready\":1,\"tools/settled\":2}}"
+    "\"session-persistence\",\"session-projections\",\"session-folds\",\"skills\",\"agentPresets\"],\"listen\":{\"llm/chunk-ready\":1,\"tools/settled\":2,\"workspace/session-activity\":3,\"workspace/session-stop\":4}}"
 )
 .as_bytes();
 
@@ -314,7 +314,7 @@ pub(super) unsafe extern "C" fn on_event(
     _mode: u32,
     in_data: *const u8,
     in_len: usize,
-    _next_available: u32,
+    next_available: u32,
     out: *mut u8,
     cap: usize,
     out_len: *mut usize,
@@ -332,6 +332,25 @@ pub(super) unsafe extern "C" fn on_event(
         // for `in_len` readable bytes per the host contract.
         unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
+    if event == super::EV_ARCHIVE_ACTIVITY {
+        // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+        return unsafe {
+            super::archive_admission::on_activity_event(
+                state,
+                payload,
+                next_available,
+                out,
+                cap,
+                out_len,
+            )
+        };
+    }
+    if event == super::EV_ARCHIVE_STOP {
+        // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+        return unsafe {
+            super::archive_admission::on_stop_event(state, payload, out, cap, out_len)
+        };
+    }
     let handled = match event {
         EV_CHUNK_READY => handle_chunk_ready(payload, &state.sessions),
         EV_TOOLS_SETTLED => handle_tools_settled(payload, &state.sessions),
@@ -355,18 +374,35 @@ pub(super) unsafe extern "C" fn on_event(
     }
 }
 
-// No waterfall listeners are declared, so the host never defers into
-// `on_next`.
-pub(super) const unsafe extern "C" fn on_next(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
-    _chain_status: i32,
-    _data: *const u8,
-    _len: usize,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+pub(super) unsafe extern "C" fn on_next(
+    handle: *mut std::os::raw::c_void,
+    event: u32,
+    chain_status: i32,
+    data: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    // SAFETY: live handle per the export-table contract.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    if event == super::EV_ARCHIVE_ACTIVITY {
+        // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+        return unsafe {
+            super::archive_admission::on_activity_next(
+                state,
+                chain_status,
+                data,
+                len,
+                out,
+                cap,
+                out_len,
+            )
+        };
+    }
     STATUS_FAILED
 }
 

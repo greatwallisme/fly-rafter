@@ -1,6 +1,7 @@
 use super::{ShellService, job_request, opt_str, parse_job_cancel, require_str};
 use crate::jobs_local::JobHooks;
 use crate::jobs_local::JobSpec;
+use crate::jobs_local::LocalJobRegistry;
 use crate::jobs_types::JobOutcome;
 use crate::jobs_types::JobToolCall;
 use serde_json::Value;
@@ -9,6 +10,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 impl ShellService {
+    /// The job registry the archive admission listeners read and stop.
+    pub(crate) fn job_registry(&self) -> &LocalJobRegistry {
+        &self.registry
+    }
+
     /// Registers an externally driven job (the fr carrier for the dsh
     /// `jobs.start` closure face). The producer lives in another plugin
     /// and drives append/progress/settle over the jobs wire; the job's

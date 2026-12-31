@@ -380,7 +380,12 @@ fn descriptor_declares_the_loop_surface() {
     );
     assert_eq!(
         parsed["listen"],
-        serde_json::json!({ "llm/chunk-ready": 1, "tools/settled": 2 })
+        serde_json::json!({
+            "llm/chunk-ready": 1,
+            "tools/settled": 2,
+            "workspace/session-activity": 3,
+            "workspace/session-stop": 4
+        })
     );
 }
 

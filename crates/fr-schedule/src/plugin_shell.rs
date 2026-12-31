@@ -9,12 +9,14 @@ use dougong_abi::{
 use fr_host_link::HostLink;
 use serde_json::{Value, json};
 use std::io::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use fr_wire::services::{
     agent, agent_default_model, agent_presets, schedule as schedule_wire, session_persistence,
     session_projections, session_title, workspace,
 };
+
+mod archive_events;
 
 use crate::domain::ScheduleLogError;
 use crate::runtime::RuntimeSignal;
@@ -47,6 +49,10 @@ pub const INJECTED_SERVICES: &[&str] = &[
 
 /// Local listen id for `agent/status`.
 const EVENT_AGENT_STATUS: u32 = 1;
+/// Local listen id for `workspace/session-activity`.
+const EVENT_ARCHIVE_ACTIVITY: u32 = 2;
+/// Local listen id for `workspace/session-stop`.
+const EVENT_ARCHIVE_STOP: u32 = 3;
 
 /// The schedule domain's wire seams.
 struct WireScheduleSeams {
@@ -632,6 +638,9 @@ pub struct ShellState {
     worker: Option<std::thread::JoinHandle<()>>,
     /// The copied vtable the domain close drives at teardown.
     link: Option<HostLink>,
+    /// The schedule family's activity computed for the in-flight
+    /// `workspace/session-activity` waterfall continuation.
+    archive_pending: Mutex<Option<Vec<Value>>>,
 }
 
 /// The static descriptor the loader consumes.
@@ -641,7 +650,11 @@ fn descriptor_json() -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "provide": PROVIDED_SERVICES,
         "inject": INJECTED_SERVICES,
-        "listen": { "agent/status": EVENT_AGENT_STATUS },
+        "listen": {
+            "agent/status": EVENT_AGENT_STATUS,
+            "workspace/session-activity": EVENT_ARCHIVE_ACTIVITY,
+            "workspace/session-stop": EVENT_ARCHIVE_STOP,
+        },
     })
     .to_string()
 }
@@ -874,6 +887,7 @@ unsafe extern "C" fn setup(
         signal: Some(signal),
         worker: Some(worker),
         link: Some(link),
+        archive_pending: Mutex::new(None),
     });
     Box::into_raw(state).cast::<std::ffi::c_void>()
 }
@@ -924,7 +938,7 @@ unsafe extern "C" fn on_event(
     _mode: u32,
     in_data: *const u8,
     in_len: usize,
-    _next_available: u32,
+    next_available: u32,
     out: *mut u8,
     cap: usize,
     out_len: *mut usize,
@@ -941,37 +955,56 @@ unsafe extern "C" fn on_event(
         // SAFETY: the host delivers `in_data` valid for `in_len` bytes.
         unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
-    if event != EVENT_AGENT_STATUS {
-        return STATUS_FAILED;
-    }
-    if let Some(schedules) = state.schedules.as_ref()
-        && let Ok(payload) = serde_json::from_slice::<Value>(bytes)
-    {
-        let session = payload
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let status = payload.get("status").and_then(Value::as_str).unwrap_or("");
-        if status == "idle" && !session.is_empty() {
-            schedules.release_idle_session(session);
+    match event {
+        EVENT_AGENT_STATUS => {
+            if let Some(schedules) = state.schedules.as_ref()
+                && let Ok(payload) = serde_json::from_slice::<Value>(bytes)
+            {
+                let session = payload
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let status = payload.get("status").and_then(Value::as_str).unwrap_or("");
+                if status == "idle" && !session.is_empty() {
+                    schedules.release_idle_session(session);
+                }
+            }
+            // SAFETY: host buffer contract.
+            let _ = unsafe { write_out(br#"{"observed":true}"#, out, cap, out_len) };
+            STATUS_OK
         }
+        EVENT_ARCHIVE_ACTIVITY => {
+            // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+            unsafe {
+                archive_events::on_activity_event(state, bytes, next_available, out, cap, out_len)
+            }
+        }
+        EVENT_ARCHIVE_STOP => {
+            // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+            unsafe { archive_events::on_stop_event(state, bytes, out, cap, out_len) }
+        }
+        _ => STATUS_FAILED,
     }
-    // SAFETY: host buffer contract.
-    let _ = unsafe { write_out(br#"{"observed":true}"#, out, cap, out_len) };
-    STATUS_OK
 }
 
-const unsafe extern "C" fn on_next(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
-    _chain_status: i32,
-    _data: *const u8,
-    _len: usize,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+unsafe extern "C" fn on_next(
+    handle: *mut std::os::raw::c_void,
+    event: u32,
+    chain_status: i32,
+    data: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    STATUS_FAILED
+    if handle.is_null() || event != EVENT_ARCHIVE_ACTIVITY {
+        return STATUS_FAILED;
+    }
+    // SAFETY: the handle was produced by `setup` and stays valid until
+    // the matching `teardown`; the host serializes calls.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    // SAFETY: host buffer contract for `out`/`cap`/`out_len`.
+    unsafe { archive_events::on_activity_next(state, chain_status, data, len, out, cap, out_len) }
 }
 
 unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
@@ -1028,7 +1061,14 @@ mod tests {
         assert_eq!(value["name"], serde_json::json!(PLUGIN_NAME));
         assert_eq!(value["provide"], serde_json::json!(PROVIDED_SERVICES));
         assert_eq!(value["inject"], serde_json::json!(INJECTED_SERVICES));
-        assert_eq!(value["listen"], serde_json::json!({ "agent/status": 1 }));
+        assert_eq!(
+            value["listen"],
+            serde_json::json!({
+                "agent/status": 1,
+                "workspace/session-activity": 2,
+                "workspace/session-stop": 3
+            })
+        );
         assert_eq!(PROVIDED_SERVICES, &["schedule"]);
         assert_eq!(
             INJECTED_SERVICES,

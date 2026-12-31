@@ -7,11 +7,11 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与 0.4 
 - 形态：cdylib 插件（ABI v10）。
 - provide：`subagents`。
 - inject：`session-persistence`, `agent`, `working-directory`, `system-prompt`, `tools`, `session-projections`, `session-folds`, `llm`（observe 直接读 persistence 的分页面，不经 `session-query`，切断 tools-builtin → projections → subagent → tools-builtin 锁环）。四个投影 fold/view 端点注册到零出站激活 `fr-session-folds`（`src/projection_endpoint.rs` 保留纯实现；relay 不回调本有状态激活的锁；inject 声明保证该激活在场）。
-- listen：`agent/status`, `agent/error`, `subagents/external-settled`, `tools/result`。
+- listen：`agent/status`, `agent/error`, `subagents/external-settled`, `tools/result`, `agent/pre-step`（归档祖先拒绝）, `workspace/session-activity`/`workspace/session-stop`（subagent family archive admission）。
 
 ## 关键文件
 
-- `src/manager.rs` — 入口/公共 re-export：激活驻留、输入准入、冷恢复与结算投递；跨插件依赖集中为可测 trait。子模块：`manager/types.rs`（seam/配置/Provider/Delivery/请求与配额类型）、`manager/manager_impl.rs`（Manager 状态机、名字路径/capacity 与 catalog 缓存）、`manager/provider.rs`（外部 provider 运行/终态与激活回收）、`manager/start.rs`（start_local/start_external 的 admission、名字预留与回滚）。
+- `src/manager.rs` — 入口/公共 re-export：激活驻留、输入准入、冷恢复与结算投递；跨插件依赖集中为可测 trait。子模块：`manager/types.rs`（seam/配置/Provider/Delivery/请求与配额类型）、`manager/manager_impl.rs`（Manager 状态机、名字路径/capacity 与 catalog 缓存）、`manager/provider.rs`（外部 provider 运行/终态与激活回收）、`manager/start.rs`（start_local/start_external 的 admission、名字预留与回滚）、`manager/archive.rs`（archive activity/stop 与归档祖先 pre-step 判定；`workspace#baseline` 经 `fr-workspace` 对 `subagents` 的 grant 懒读取）。
 - `src/runtime.rs` — `subagents` 服务面（start/interrupt/send/join probe/两个 listing 面/`rootOf`；workflow 载体扩展：caller delivery、provider-exists、activation-result、activation-dispose，见 PRD 19.2 条 140）；`Manager::root_of` 解析活树根（resident 子代→激活根、delegated 无 owner→`UNAUTHORIZED`、根不活→no active runtime owner）；子代理 route 继承父 `modelSelection`（pending 优先否则 lastUsed）与 `maxTokens`。
 - `src/tools.rs` — 工具定义/渲染/身份文本与 0.4 描述构造；`src/tool_texts_v4.rs` — dsh 0.4.0-rc.1 逐字文案与参数表（`catalog_gen.rs` 仍钉 0.2.1 抽取面，Phase 12 再生成）；`src/names.rs` — 名字路径 helper；`src/model_selection.rs` — 主子代理不同模型：Host 设置行（`subagent-model-selection-settings`，`enabled`/`allowed-models`/`default-model`）读取与校验、`requested_agent_options` 路由合并/授权、`require_initial_model`、`agent-options` 解析。`src/manager/selection.rs` — `select_model`/`record_selection`/`validate_model_selection`（`model/selection` durable 确认，`PERSISTENCE_UNCONFIRMED`）。
 - `src/structured.rs` — 每子代理作用域的 structured-output 运行时（D1-B）。
@@ -20,7 +20,7 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与 0.4 
 - `src/depth.rs` — 委托深度记账（持久 header 是单调下限）。
 - `src/assistant_output.rs` — 子代理最终输出的规范选择。
 - `src/schema.rs` — 强制 JSON Schema 子集（与 tools 同源语义）。
-- `src/wire.rs` / `src/outbound.rs` / `export.rs` / `plugin_shell.rs` — wire 词汇、outbound seam、导出表与 dylib 壳；`plugin_shell/config.rs`（行配置解析）、`plugin_shell/tools_face.rs`（工具 execute/render 与 identity/section 上下文）。`wait_agent` 的阻塞等待由 `fr-tools-builtin` 的 `builtin-tools#931` 承载（其实例锁不在 inbox 唤醒路径上）；`plugin_shell/providers.rs`（fork point + 内置 provider）、`plugin_shell/events.rs`（结算/错误/结构化结果监听）、`plugin_shell/config.rs`（行配置 + mount 检查）。
+- `src/wire.rs` / `src/outbound.rs` / `export.rs` / `plugin_shell.rs` — wire 词汇、outbound seam、导出表与 dylib 壳；`plugin_shell/config.rs`（行配置解析）、`plugin_shell/tools_face.rs`（工具 execute/render 与 identity/section 上下文）。`wait_agent` 的阻塞等待由 `fr-tools-builtin` 的 `builtin-tools#931` 承载（其实例锁不在 inbox 唤醒路径上）；`plugin_shell/providers.rs`（fork point + 内置 provider）、`plugin_shell/events.rs`（结算/错误/结构化结果监听）、`plugin_shell/archive_events.rs`（archive waterfall/parallel 与 pre-step 入口）、`plugin_shell/config.rs`（行配置 + mount 检查）；原内联测试移至 `plugin_shell/{tests,view_tests}.rs`。
 
 ## 数据流与状态机
 

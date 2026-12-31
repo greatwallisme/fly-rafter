@@ -327,6 +327,33 @@ pub trait Seams: Send + Sync {
     /// Publishes one lifecycle edge (the dsh `subagent/start`/`end`
     /// scoped emit).
     fn emit_lifecycle(&self, event: &str, payload: &Value);
+
+    /// The live Agent session ids (the dsh `ctx.agents.list()` read used
+    /// by archive admission).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's listing refusal.
+    fn agent_list(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    /// One session's fork-inherited event prefix length (the dsh
+    /// `session.inheritedEventCount`, the own-log boundary for labels).
+    ///
+    /// # Errors
+    ///
+    /// The persistence read refusal.
+    fn session_inherited_event_count(&self, _id: &str) -> Result<u64, String> {
+        Ok(0)
+    }
+
+    /// The registry-global archived session ids (the optional dsh
+    /// `workspaceRegistry.archivedSessionIds`; absent/refused reads as
+    /// empty).
+    fn archived_session_ids(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -49,6 +49,8 @@ pub mod catalog_gen;
 // manager scenarios) live beside the manager's own file: same-crate
 // access to the private helpers keeps the script small.
 #[cfg(test)]
+mod archive_tests;
+#[cfg(test)]
 pub(crate) mod manager_tests;
 #[cfg(test)]
 mod model_selection_tests;

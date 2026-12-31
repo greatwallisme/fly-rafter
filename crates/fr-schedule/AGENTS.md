@@ -7,7 +7,7 @@ Host 级 schedule 服务（dsh 0.4 `@deepseek-ai/dsh-schedule`）：任务属于
 - 形态：cdylib 插件（ABI v10）。
 - provide：`schedule`。
 - inject：`storage-domain`, `agent`, `session-persistence`, `builtin-tools`（`builtin-tools` 仅作 D31 grant target，避免 headless/acp/sdk 因无 schedule 行启动 Pending）。
-- listen：`agent/status`（idle 释放执行槽并触发 changed/drive）。
+- listen：`agent/status`（idle 释放执行槽并触发 changed/drive）、`workspace/session-activity`/`workspace/session-stop`（schedule family archive admission：active 任务报告与按管理队列删除）。
 - 配置：`delivery-history-days`（默认 30，1..3650）、`delivery-history-records`（默认 200，1..10000）、`new-session-interval-seconds`（默认 60，60..604800）；schema 行在 `fr-schema` 的 `fr-schedule`。
 
 ## 关键文件
@@ -32,7 +32,8 @@ Host 级 schedule 服务（dsh 0.4 `@deepseek-ai/dsh-schedule`）：任务属于
 - 投递 floor：每任务最小 60 秒；`new` 目标按 `newSessionIntervalSeconds`（≥60）。
 - 重启后 outstanding-delivery 恢复对齐 dsh `recoverOutstandingExecution`：激活目标 Session、在 inbox（next-turn/next-step）按 `messageId` 定位、持有同消息任务槽；目标 idle 时移除 inbox 项、以同一消息身份重新 followup 并 flush；失败释放槽并写诊断。
 - `schedule_create` target 描述在激活授权后经 `builtin-tools#METHOD_SCHEDULE_LIMITS` 推送 `deliveryLimits().newSessionIntervalSeconds` 刷新。
-- 已登记偏差（见 task_plan）：archive admission/stop 挂接延后 Phase 10（fr-workspace 尚无 `workspace/session-activity`/`workspace/session-stop`）；Source `submit` 无 fr 生产者未实现。
+- archive admission/stop 已挂接：`Schedules::archive_activity`/`stop_session_archive_tasks` 在同一管理队列内读取/删除 active 任务（`session` 与 `new_once`），失败也发 `schedule/changed` 并带 `schedule stop failed`；事件入口在 `src/plugin_shell/archive_events.rs`。
+- 已登记偏差（见 task_plan）：Source `submit` 无 fr 生产者未实现。
 
 ## 测试与合约
 

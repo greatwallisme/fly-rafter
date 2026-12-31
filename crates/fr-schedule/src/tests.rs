@@ -31,6 +31,7 @@ struct ScriptSeams {
     removed: Mutex<Vec<(String, String)>>,
     fail_followup: bool,
     can_create: bool,
+    fail_delete: Mutex<Option<String>>,
 }
 
 impl ScriptSeams {
@@ -99,6 +100,15 @@ impl ScheduleSeams for SharedSeams {
     }
 
     fn delete_task(&self, id: &str) -> Result<(), String> {
+        let failure = self
+            .0
+            .fail_delete
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(error) = failure {
+            return Err(error);
+        }
         self.0
             .rows
             .lock()
@@ -815,5 +825,162 @@ fn a_consumed_last_delivery_is_not_recovered() {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty(),
         "no duplicate delivery is enqueued"
+    );
+}
+
+fn archive_row(id: &str, title: &str, target: &Value, status: &str) -> Value {
+    json!({
+        "record": {
+            "id": id,
+            "kind": "every",
+            "title": title,
+            "prompt": "check later",
+            "everySeconds": 600,
+            "scheduledAt": "2099-01-01T00:00:00.000Z",
+        },
+        "target": target,
+        "involvedSessionIds": ["s1"],
+        "status": status,
+    })
+}
+
+fn archive_fixture_rows() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "session-active",
+            archive_row(
+                "session-active",
+                "Check the build",
+                &json!({ "kind": "session", "sessionId": "s1" }),
+                "active",
+            ),
+        ),
+        (
+            "new-once-active",
+            archive_row(
+                "new-once-active",
+                "Once",
+                &json!({ "kind": "new_once", "sessionId": "s1", "create": {} }),
+                "active",
+            ),
+        ),
+        (
+            "session-paused",
+            archive_row(
+                "session-paused",
+                "Paused",
+                &json!({ "kind": "session", "sessionId": "s1" }),
+                "paused",
+            ),
+        ),
+        (
+            "session-ended",
+            archive_row(
+                "session-ended",
+                "Ended",
+                &json!({ "kind": "session", "sessionId": "s1" }),
+                "ended",
+            ),
+        ),
+        (
+            "session-other",
+            archive_row(
+                "session-other",
+                "Other",
+                &json!({ "kind": "session", "sessionId": "s2" }),
+                "active",
+            ),
+        ),
+        (
+            "new-active",
+            archive_row(
+                "new-active",
+                "Fresh",
+                &json!({ "kind": "new", "create": {} }),
+                "active",
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn archive_activity_lists_active_session_tasks_and_stop_deletes_them() {
+    let seams = ScriptSeams::with_rows(archive_fixture_rows());
+    let schedules = Schedules::new(Box::new(SharedSeams(Arc::clone(&seams))));
+    assert_eq!(
+        schedules.archive_activity("s1").expect("activity"),
+        vec![json!({
+            "kind": "schedule",
+            "items": [
+                { "id": "new-once-active", "label": "Once" },
+                { "id": "session-active", "label": "Check the build" },
+            ],
+        })]
+    );
+    assert_eq!(
+        schedules.archive_activity("nobody").expect("activity"),
+        Vec::<Value>::new()
+    );
+
+    let changed_before = seams.changed.load(Ordering::Relaxed);
+    schedules
+        .stop_session_archive_tasks(&["s1".to_owned()])
+        .expect("stop");
+    assert_eq!(seams.changed.load(Ordering::Relaxed), changed_before + 1);
+    assert_eq!(
+        schedules.archive_activity("s1").expect("activity"),
+        Vec::<Value>::new()
+    );
+    let rows = schedules.tasks().expect("tasks");
+    let remaining: Vec<String> = rows.into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        remaining,
+        vec![
+            "new-active",
+            "session-ended",
+            "session-other",
+            "session-paused"
+        ],
+        "paused, ended, foreign and new-target rows stay"
+    );
+
+    let changed_after = seams.changed.load(Ordering::Relaxed);
+    schedules
+        .stop_session_archive_tasks(&["nobody".to_owned()])
+        .expect("no-op stop");
+    assert_eq!(seams.changed.load(Ordering::Relaxed), changed_after);
+}
+
+#[test]
+fn archive_stop_failure_announces_change_and_reports_error() {
+    let seams = ScriptSeams::with_rows(vec![(
+        "session-active",
+        archive_row(
+            "session-active",
+            "Check the build",
+            &json!({ "kind": "session", "sessionId": "s1" }),
+            "active",
+        ),
+    )]);
+    seams
+        .fail_delete
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .replace("injected delete failure".to_owned());
+    let schedules = Schedules::new(Box::new(SharedSeams(Arc::clone(&seams))));
+    let error = schedules
+        .stop_session_archive_tasks(&["s1".to_owned()])
+        .expect_err("delete failure propagates");
+    assert!(error.contains("schedule stop failed"), "{error}");
+    assert_eq!(seams.changed.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        schedules
+            .tasks()
+            .expect("tasks")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        vec!["session-active"],
+        "the failed stop keeps the task row"
     );
 }

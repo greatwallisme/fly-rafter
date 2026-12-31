@@ -183,6 +183,9 @@ pub struct ShellState {
     /// activation lock is held; `teardown` joins every worker before the
     /// vtable is released.
     pub(super) retire_handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// The turn family's activity computed for the in-flight
+    /// `workspace/session-activity` waterfall continuation.
+    pub(super) archive_pending: Mutex<Option<Vec<serde_json::Value>>>,
 }
 
 /// The registry pair behind [`ShellState::shared`].
@@ -211,6 +214,7 @@ impl ShellState {
             mount_handles: Mutex::new(Vec::new()),
             mount_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             retire_handles: Mutex::new(Vec::new()),
+            archive_pending: Mutex::new(None),
         }
     }
 }

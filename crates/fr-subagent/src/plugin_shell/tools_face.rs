@@ -570,6 +570,7 @@ fn the_fork_tool_never_selects_a_route_or_settings_default() {
             model: Some("m2".to_owned()),
             ..crate::manager::ChildRoute::default()
         },
+        archive_pending: std::sync::Mutex::new(None),
     };
     // A forged route field on the fork tool is refused.
     let reply = state
