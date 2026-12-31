@@ -1,5 +1,5 @@
 //! The `fr-sdk` row configuration (the dsh `JsonRpcConfig` deployment
-//! face): the one deployment key `max-tokens-as-success`.
+//! face): `max-tokens-as-success` and `startup-wait-ms`.
 //!
 //! The shipped sdk bundle bakes the env mapping (`FR_MAX_TOKENS_AS_SUCCESS`
 //! unset → true, given → `JSON.parse`, an illegal value refuses the
@@ -11,11 +11,17 @@
 
 use serde_json::Value;
 
+/// The `startup-wait-ms` ceiling (the dsh `MAX_TIMER_DELAY_MS`).
+pub const MAX_STARTUP_WAIT_MS: u64 = 2_147_483_647;
+
 /// The SDK row configuration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Config {
     /// Report max-token turn/subagent termination as an accepted result.
     pub max_tokens_as_success: bool,
+    /// Longest `initialize` wait for MCP first connections to settle
+    /// (milliseconds; `0` skips the wait).
+    pub startup_wait_ms: u64,
 }
 
 /// The row-config section of one setup document.
@@ -44,7 +50,7 @@ impl Config {
     /// # Errors
     ///
     /// Returns the field refusal for a non-boolean
-    /// `max-tokens-as-success`.
+    /// `max-tokens-as-success` or an out-of-range `startup-wait-ms`.
     pub fn parse(document: &Value) -> Result<Self, String> {
         let section = row_section(document);
         let max_tokens_as_success = match section.get("max-tokens-as-success") {
@@ -53,8 +59,20 @@ impl Config {
                 .as_bool()
                 .ok_or_else(|| "fr-sdk max-tokens-as-success must be a boolean".to_owned())?,
         };
+        let startup_wait_ms = match section.get("startup-wait-ms") {
+            None | Some(Value::Null) => 0,
+            Some(value) => value
+                .as_u64()
+                .filter(|ms| *ms <= MAX_STARTUP_WAIT_MS)
+                .ok_or_else(|| {
+                    format!(
+                        "fr-sdk startup-wait-ms must be an integer between 0 and {MAX_STARTUP_WAIT_MS}"
+                    )
+                })?,
+        };
         Ok(Self {
             max_tokens_as_success,
+            startup_wait_ms,
         })
     }
 }
@@ -88,6 +106,23 @@ mod tests {
             let error =
                 Config::parse(&json!({ "max-tokens-as-success": bad })).expect_err("refused type");
             assert!(error.contains("must be a boolean"), "{error}");
+        }
+    }
+
+    #[test]
+    fn startup_wait_parses_the_natural_range_and_refuses_other_shapes() {
+        let config = Config::parse(&json!({ "startup-wait-ms": 250 })).expect("wait");
+        assert_eq!(config.startup_wait_ms, 250);
+        assert_eq!(
+            Config::parse(&json!({ "startup-wait-ms": 0 }))
+                .expect("zero")
+                .startup_wait_ms,
+            0
+        );
+        for bad in [json!(-1), json!(1.5), json!("10"), json!(2_147_483_648_u64)] {
+            let error =
+                Config::parse(&json!({ "startup-wait-ms": bad })).expect_err("out of range");
+            assert!(error.contains("startup-wait-ms"), "{bad}: {error}");
         }
     }
 

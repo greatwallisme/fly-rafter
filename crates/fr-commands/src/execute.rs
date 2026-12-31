@@ -448,6 +448,7 @@ impl DynamicRegistry {
                     name: command.name.clone(),
                     description: command.description.clone(),
                     hint: command.hint.clone(),
+                    definition_id: None,
                 },
             );
         }
@@ -462,6 +463,7 @@ impl DynamicRegistry {
                     name: command.name.clone(),
                     description: command.description.clone(),
                     hint: command.hint.clone(),
+                    definition_id: None,
                 },
             );
         }

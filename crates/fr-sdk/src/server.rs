@@ -1,16 +1,21 @@
-//! The SDK session server: the seven request methods, the session
+//! The SDK session server: the eight request methods, the session
 //! table, the route state, and the single-flight shutdown (the dsh
 //! `HarnessSdkJsonRpcServer` port).
 //!
 //! Semantics ride the dsh wire authority: `initialize` validates the
 //! route against the live provider catalog (the composition-equivalent
 //! of the dsh fallback mount: the bundle's `llm-primary` row always
-//! provides `deepseek-official`, so an unlisted provider refuses);
-//! `session/prompt` queues a followup (an enqueue receipt, never turn
-//! output); `session/wait` never creates and rethrows a live uncured
-//! failure; the working-directory family lazily creates without a model
-//! turn; `shutdown` converges once (pending creations settle first,
-//! descendants drain, handles dispose, failures aggregate).
+//! provides `deepseek-official`, so an unlisted provider refuses), the
+//! client capability flags, and waits up to `startup-wait-ms` for MCP
+//! first connections; `session/prompt` validates/canonicalizes the prompt
+//! time zone and queues a followup (an enqueue receipt, never turn
+//! output); `session/query` routes native builtins through `commands`
+//! and everything else to the prompt path; `session/resume` accepts only
+//! `sessionId` plus optional `permissionMode`; `session/wait` never
+//! creates and rethrows a live uncured failure; the working-directory
+//! family lazily creates without a model turn; `shutdown` converges once
+//! (pending creations settle first, descendants drain, handles dispose,
+//! failures aggregate).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
@@ -20,13 +25,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use fr_wire::services::working_directory;
-use fr_wire::services::{agent, llm, subagents};
+use fr_wire::services::{
+    agent, commands, goals, llm, mcp_manager, permission_presets, session_persistence, subagents,
+    time_context, working_directory,
+};
 
 use crate::config::Config;
 use crate::engine::Connection;
 use crate::link::Link;
 use crate::notify::Job;
+use crate::query::{self, ActivityRegistry};
 use crate::session::{CreationSlot, SessionRecord, SessionSlot};
 use crate::sync;
 use crate::wire;
@@ -86,9 +94,17 @@ struct State {
     reasoning_effort: Option<String>,
     max_tokens: Option<u64>,
     shutting_down: bool,
+    capabilities: ClientCapabilities,
     sessions: HashMap<String, SessionSlot>,
     creations: HashMap<String, Arc<CreationSlot>>,
     seen_children: HashSet<String>,
+}
+
+/// The client capabilities advertised at `initialize`.
+#[derive(Debug, Default)]
+struct ClientCapabilities {
+    approval_requests: bool,
+    user_questions: bool,
 }
 
 /// Whether this shutdown caller leads the one flight.
@@ -105,6 +121,7 @@ pub struct Server {
     state: Mutex<State>,
     shutdown_flight: Mutex<Option<Arc<ShutdownFlight>>>,
     jobs: Mutex<Option<Sender<Job>>>,
+    activities: Arc<ActivityRegistry>,
 }
 
 impl std::fmt::Debug for Server {
@@ -128,6 +145,66 @@ impl Server {
             }),
             shutdown_flight: Mutex::new(None),
             jobs: Mutex::new(None),
+            activities: Arc::new(ActivityRegistry::default()),
+        }
+    }
+
+    /// The client capabilities advertised at `initialize`
+    /// (`approvalRequests`, `capabilities.userQuestions`).
+    #[must_use]
+    pub fn client_capabilities(&self) -> (bool, bool) {
+        let state = sync::lock(&self.state);
+        (
+            state.capabilities.approval_requests,
+            state.capabilities.user_questions,
+        )
+    }
+
+    /// Routes one committed session event to the active query observers.
+    pub fn observe_session_event(&self, session_id: &str, event: &Value) {
+        self.activities.observe_event(session_id, event);
+    }
+
+    /// Routes one loop-status flip to the active query observers.
+    pub fn observe_status(&self, session_id: &str, status: &str) {
+        self.activities.observe_status(session_id, status);
+    }
+
+    /// Routes one live driver failure to the active query observers.
+    pub fn observe_agent_error(&self, session_id: &str) {
+        self.activities.observe_agent_error(session_id);
+    }
+
+    /// Ends the active query observers of one disposed session.
+    pub fn observe_session_disposed(&self, session_id: &str) {
+        self.activities.observe_disposed(session_id);
+    }
+
+    /// Applies one process-local `goal/activation-changed` edge: a
+    /// disarmed goal that is still active settles its query observers as
+    /// stopped (the dsh `QueryActivity` listener).
+    pub fn observe_goal_activation(&self, payload: &Value) {
+        if payload.pointer("/goal/activation").and_then(Value::as_str) != Some("disarmed") {
+            return;
+        }
+        let (Some(session_id), Some(goal_id)) = (
+            payload.get("sessionId").and_then(Value::as_str),
+            payload.pointer("/goal/id").and_then(Value::as_str),
+        ) else {
+            return;
+        };
+        let active = self
+            .link
+            .require(
+                goals::SERVICE_NAME,
+                goals::METHOD_GET,
+                &json!({ "agent": session_id }),
+            )
+            .is_ok_and(|reply| {
+                reply.pointer("/goal/phase").and_then(Value::as_str) == Some("active")
+            });
+        if active {
+            self.activities.observe_goal_stopped(session_id, goal_id);
         }
     }
 
@@ -167,6 +244,21 @@ impl Server {
         let sender = sync::lock(&self.jobs).clone();
         if let Some(sender) = sender {
             let _ = sender.send(job);
+        }
+    }
+
+    /// Waits until every job queued before this call has been processed
+    /// by the notify worker (a no-op when no worker is installed). The
+    /// query handler uses this to observe its command's synchronous
+    /// events before deciding the command-admitted input state.
+    pub fn flush_notify(&self) {
+        let sender = sync::lock(&self.jobs).clone();
+        let Some(sender) = sender else {
+            return;
+        };
+        let (ack, receiver) = std::sync::mpsc::channel();
+        if sender.send(Job::Barrier(ack)).is_ok() {
+            let _ = receiver.recv();
         }
     }
 
@@ -213,14 +305,44 @@ impl Server {
     pub fn handle_request(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             wire::methods::INITIALIZE => self.initialize(params),
-            wire::methods::SESSION_PROMPT => self.prompt(params),
+            wire::methods::SESSION_PROMPT => {
+                if let Some(zone) = params.get("timeZone")
+                    && !zone.is_string()
+                {
+                    return Err("session/prompt timeZone must be a string".to_owned());
+                }
+                self.prompt(params)
+            }
+            wire::methods::SESSION_QUERY => self.query_request(params),
             wire::methods::SESSION_RESUME => {
                 let session_id = wire_session_id(
                     params,
                     true,
                     "session/resume requires a non-empty sessionId string",
                 )?;
-                self.resume(&session_id)
+                if let Some(params) = params.as_object()
+                    && let Some(key) = params
+                        .keys()
+                        .find(|key| *key != "sessionId" && *key != "permissionMode")
+                {
+                    return Err(format!(
+                        "unknown session/resume parameter {key:?}; expected sessionId and optional permissionMode"
+                    ));
+                }
+                let permission_mode = match params.get("permissionMode") {
+                    None => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .filter(|mode| !mode.is_empty())
+                            .ok_or_else(|| {
+                                "session/resume permissionMode must be a non-empty string"
+                                    .to_owned()
+                            })?
+                            .to_owned(),
+                    ),
+                };
+                self.resume(&session_id, permission_mode.as_deref())
             }
             wire::methods::SESSION_WAIT => {
                 let session_id =
@@ -257,6 +379,19 @@ impl Server {
         // The readiness boundary is structural: the engine starts only
         // after the boot facts land (the host relays them post-join), so
         // every request here already observes a settled tree.
+        if let Some(approval) = params.get("approvalRequests")
+            && !approval.is_boolean()
+        {
+            return Err("initialize approvalRequests must be a boolean".to_owned());
+        }
+        let approval_requests = params
+            .get("approvalRequests")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let user_questions = params
+            .pointer("/capabilities/userQuestions")
+            .and_then(Value::as_bool)
+            == Some(true);
         let reasoning_effort = match params.get("reasoningEffort") {
             None | Some(Value::Null) => None,
             Some(value) => {
@@ -326,6 +461,10 @@ impl Server {
             }
         }
         let resolved_cwd = resolve_path(cwd)?;
+        // The dsh `awaitStartup`: give MCP first connections the
+        // configured budget before the handshake answers; exhausted
+        // budget logs what is still pending and leaves that work running.
+        self.await_startup();
         {
             let mut state = sync::lock(&self.state);
             state.cwd = Some(resolved_cwd);
@@ -333,6 +472,10 @@ impl Server {
             state.model = Some(model.to_owned());
             state.reasoning_effort = reasoning_effort;
             state.max_tokens = max_tokens;
+            state.capabilities = ClientCapabilities {
+                approval_requests,
+                user_questions,
+            };
             state.initialized = true;
         }
         Ok(json!({
@@ -348,6 +491,7 @@ impl Server {
     /// rides a followup (an enqueue receipt).
     fn prompt(&self, params: &Value) -> Result<Value, String> {
         self.require_initialized()?;
+        let time_zone = self.prompt_time_zone(params.get("timeZone"))?;
         let session_id = params
             .get("sessionId")
             .and_then(Value::as_str)
@@ -356,17 +500,31 @@ impl Server {
             .get("contentBlocks")
             .and_then(Value::as_array)
             .ok_or_else(|| "session/prompt requires a contentBlocks array".to_owned())?;
+        self.prompt_with_zone(session_id, blocks, time_zone)
+    }
+
+    /// The prompt body after the time zone resolved.
+    fn prompt_with_zone(
+        &self,
+        session_id: &str,
+        blocks: &[Value],
+        time_zone: Option<String>,
+    ) -> Result<Value, String> {
         self.get_or_create_session(session_id)?;
         self.assert_live_agent(session_id)?;
         let content = crate::content::admit_prompt_content(self.link.as_ref(), blocks)?;
         // The admission crosses a store boundary where shutdown or an
         // agent-loop reload may detach the retained handle.
         self.assert_live_agent(session_id)?;
+        let source = time_zone.map_or_else(
+            || json!({ "kind": "user" }),
+            |zone| json!({ "kind": "user", "clientTimeZone": zone }),
+        );
         let message = json!({
             "role": "user",
             "id": Uuid::new_v4().to_string(),
             "content": content,
-            "source": { "kind": "user" },
+            "source": source,
         });
         let message_id = message
             .get("id")
@@ -381,16 +539,293 @@ impl Server {
         Ok(json!({ "messageId": message_id }))
     }
 
-    /// Restores one persisted session without sending input (the dsh
-    /// `resume`); a missing or occupied session refuses, never a
-    /// replacement.
-    fn resume(&self, session_id: &str) -> Result<Value, String> {
+    /// Validates `session/query` dispatch parameters and content blocks
+    /// before routing (the dsh `handleRequest` case arm).
+    fn query_request(&self, params: &Value) -> Result<Value, String> {
+        let valid_keys = params.as_object().is_some_and(|object| {
+            object
+                .keys()
+                .all(|key| matches!(key.as_str(), "sessionId" | "contentBlocks" | "timeZone"))
+        });
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|session| !session.is_empty() && valid_keys)
+            .ok_or_else(|| {
+                "session/query requires a non-empty sessionId and contentBlocks, with an optional timeZone"
+                    .to_owned()
+            })?;
+        if let Some(zone) = params.get("timeZone")
+            && !zone.is_string()
+        {
+            return Err("session/query timeZone must be a string".to_owned());
+        }
+        let blocks = query::query_content(params.get("contentBlocks"))?;
+        self.query(session_id, &blocks, params.get("timeZone"))
+    }
+
+    /// Dispatches one validated query: a recognized native command runs
+    /// through the `commands` service and returns its execution receipt;
+    /// every other input keeps its block order and rides the prompt path
+    /// (the dsh `query`).
+    fn query(
+        &self,
+        session_id: &str,
+        blocks: &[Value],
+        time_zone: Option<&Value>,
+    ) -> Result<Value, String> {
         self.require_initialized()?;
         if sync::lock(&self.state).shutting_down {
             return Err("SDK server is shutting down".to_owned());
         }
-        self.open_session(session_id, true)?;
+        let resolved_zone = self.prompt_time_zone(time_zone)?;
+        let first_text = blocks.iter().enumerate().find_map(|(index, block)| {
+            (block.get("type").and_then(Value::as_str) == Some("text"))
+                .then(|| block.get("text").and_then(Value::as_str))
+                .flatten()
+                .map(|text| (index, text))
+        });
+        if let Some((text_index, text)) = first_text
+            && query::trim_js(text).starts_with('/')
+        {
+            self.get_or_create_session(session_id)?;
+            self.assert_live_agent(session_id)?;
+            let listed = self.link.require(
+                commands::SERVICE_NAME,
+                commands::METHOD_LIST,
+                &json!({ "agent": session_id }),
+            );
+            if let Ok(listed) = listed {
+                let descriptors: &[Value] = listed
+                    .get("commands")
+                    .and_then(Value::as_array)
+                    .map_or(&[], Vec::as_slice);
+                if let Some(line) = query::query_command(text, descriptors) {
+                    let images = query::query_command_images(blocks, text_index)?;
+                    // The dsh command executor admits encoded images into
+                    // the durable store before the handler sees its
+                    // attachments; the wire has no in-process store, so
+                    // admit them here through the same store face.
+                    let prompt_blocks: Vec<Value> = images
+                        .iter()
+                        .map(|image| {
+                            let mut block = json!({
+                                "type": "image",
+                                "data": image.get("data").cloned().unwrap_or(Value::Null),
+                                "mimeType": image.get("mediaType").cloned().unwrap_or(Value::Null),
+                            });
+                            if let Some(name) = image.get("name") {
+                                block["name"] = name.clone();
+                            }
+                            block
+                        })
+                        .collect();
+                    let attachments =
+                        crate::content::admit_prompt_content(self.link.as_ref(), &prompt_blocks)?;
+                    let activity = self
+                        .activities
+                        .begin(session_id, Arc::clone(&self.connection));
+                    let execution = self.execute_query_command(session_id, &line, &attachments);
+                    self.flush_notify();
+                    activity.release_invocation();
+                    match execution {
+                        Ok(execution) => {
+                            activity.accept(&execution);
+                            return Ok(json!({ "kind": "command", "execution": execution }));
+                        }
+                        Err(error) => {
+                            activity.close();
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+        }
+        let receipt = self.prompt_with_zone(session_id, blocks, resolved_zone)?;
+        let mut reply = json!({ "kind": "prompt" });
+        if let Some(object) = reply.as_object_mut()
+            && let Some(message_id) = receipt.get("messageId")
+        {
+            object.insert("messageId".to_owned(), message_id.clone());
+        }
+        Ok(reply)
+    }
+
+    /// Executes one recognized native command line and projects its
+    /// `CommandExecution` receipt (the dsh `commands.execute` arm).
+    fn execute_query_command(
+        &self,
+        session_id: &str,
+        line: &str,
+        images: &[Value],
+    ) -> Result<Value, String> {
+        let reply = self.link.require(
+            commands::SERVICE_NAME,
+            commands::METHOD_EXECUTE,
+            &json!({
+                "agent": session_id,
+                "rawInput": line,
+                "attachments": images,
+            }),
+        )?;
+        if reply.get("matched").and_then(Value::as_bool) != Some(true) {
+            return Err("The selected command is unavailable in this SDK profile".to_owned());
+        }
+        Ok(json!({
+            "commandId": reply.get("commandId").cloned().unwrap_or(Value::Null),
+            "result": reply.get("result").cloned().unwrap_or(Value::Null),
+        }))
+    }
+
+    /// Resolves the canonical prompt zone (the dsh `promptTimeZone`): an
+    /// explicit value must canonicalize; an omitted value samples the
+    /// process zone and canonicalizes it, or records none when unusable.
+    fn prompt_time_zone(&self, requested: Option<&Value>) -> Result<Option<String>, String> {
+        match requested {
+            None => Ok(self.sampled_process_zone()),
+            Some(Value::String(requested)) => {
+                let reply = self.link.require(
+                    time_context::SERVICE_NAME,
+                    time_context::METHOD_CANONICALIZE_ZONE,
+                    &json!({ "value": requested }),
+                )?;
+                reply.get("zone").and_then(Value::as_str).map_or_else(
+                    || {
+                        Err(format!(
+                            "timeZone must be UTC or a valid IANA Area/Location name: {}",
+                            serde_json::to_string(requested)
+                                .unwrap_or_else(|_| format!("\"{requested}\""))
+                        ))
+                    },
+                    |zone| Ok(Some(zone.to_owned())),
+                )
+            }
+            Some(_) => Err("timeZone must be a string".to_owned()),
+        }
+    }
+
+    /// Samples the process zone through the time-context owner.
+    fn sampled_process_zone(&self) -> Option<String> {
+        self.link
+            .require(
+                time_context::SERVICE_NAME,
+                time_context::METHOD_PROCESS_ZONE,
+                &json!({}),
+            )
+            .ok()
+            .and_then(|reply| reply.get("zone").and_then(Value::as_str).map(str::to_owned))
+    }
+
+    /// Restores one persisted session without sending input (the dsh
+    /// `resume`); a missing or occupied session refuses, never a
+    /// replacement. An explicit permission preset resolves before the
+    /// history opens and persists after the restore.
+    fn resume(&self, session_id: &str, permission_mode: Option<&str>) -> Result<Value, String> {
+        self.require_initialized()?;
+        {
+            let state = sync::lock(&self.state);
+            if state.shutting_down {
+                return Err("SDK server is shutting down".to_owned());
+            }
+            if state.sessions.contains_key(session_id) || state.creations.contains_key(session_id) {
+                return Err(format!(
+                    "SDK session is already open or opening: {session_id}"
+                ));
+            }
+        }
+        if let Some(mode) = permission_mode {
+            self.link.require(
+                permission_presets::SERVICE_NAME,
+                permission_presets::METHOD_RESOLVE,
+                &json!({ "name": mode }),
+            )?;
+        }
+        self.refuse_subagent_resume(session_id)?;
+        self.open_session(session_id, true, permission_mode)?;
         Ok(json!({}))
+    }
+
+    /// Refuses resuming a stored subagent session directly (the dsh
+    /// `createSession` origin guard; the stored listing is the fr read
+    /// face).
+    fn refuse_subagent_resume(&self, session_id: &str) -> Result<(), String> {
+        let listed = self.link.require(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            &json!({}),
+        );
+        if let Ok(listed) = listed {
+            let subagent = listed
+                .get("sessions")
+                .and_then(Value::as_array)
+                .is_some_and(|sessions| {
+                    sessions.iter().any(|row| {
+                        let header = row.get("header").unwrap_or(row);
+                        header.get("id").and_then(Value::as_str) == Some(session_id)
+                            && header.get("origin").and_then(Value::as_str) == Some("subagent")
+                    })
+                });
+            if subagent {
+                return Err(format!(
+                    "subagent session \"{session_id}\" cannot be resumed directly; resume its root session instead"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits up to the configured `startup-wait-ms` for MCP first
+    /// connections to settle (the dsh `awaitStartup`); an exhausted budget
+    /// logs what is still pending and continues.
+    fn await_startup(&self) {
+        let timeout_ms = self.config.startup_wait_ms;
+        if timeout_ms == 0 {
+            return;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        loop {
+            let reply = self.link.require(
+                mcp_manager::SERVICE_NAME,
+                mcp_manager::METHOD_WHEN_SETTLED,
+                &json!({}),
+            );
+            let Ok(reply) = reply else {
+                return;
+            };
+            let pending: Vec<String> = reply
+                .get("pending")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if pending.is_empty() {
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                let mut err = std::io::stderr().lock();
+                let _ = std::io::Write::write_fmt(
+                    &mut err,
+                    format_args!(
+                        "fr: sdk: initialize continues after {timeout_ms} ms while MCP servers are still connecting: {}\n",
+                        pending.join(", ")
+                    ),
+                );
+                return;
+            }
+            let pause = std::time::Duration::from_millis(25)
+                .min(deadline.saturating_duration_since(std::time::Instant::now()));
+            let pair = (std::sync::Mutex::new(()), std::sync::Condvar::new());
+            let guard = sync::lock(&pair.0);
+            let _ = pair
+                .1
+                .wait_timeout(guard, pause)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
     }
 
     /// Waits for an existing owned session and its managed descendants
@@ -483,6 +918,7 @@ impl Server {
     /// descendants drain, the handles dispose, failures aggregate.
     fn perform_shutdown(&self) -> Result<(), String> {
         sync::lock(&self.state).shutting_down = true;
+        self.activities.close_all();
         // The in-flight creations settle (allSettled: failures
         // tolerated, only completion matters).
         let slots: Vec<Arc<CreationSlot>> = {
@@ -593,13 +1029,18 @@ impl Server {
                 return Ok(Arc::clone(record));
             }
         }
-        self.open_session(session_id, false)
+        self.open_session(session_id, false, None)
     }
 
     /// Opens one session (the dsh `openSession`): the creation slot
     /// dedups racers onto one shared outcome; a resume refuses an
     /// occupied session instead of replacing it.
-    fn open_session(&self, session_id: &str, resume: bool) -> Result<SessionSlot, String> {
+    fn open_session(
+        &self,
+        session_id: &str,
+        resume: bool,
+        permission_mode: Option<&str>,
+    ) -> Result<SessionSlot, String> {
         let slot = {
             let mut state = sync::lock(&self.state);
             if let Some(record) = state.sessions.get(session_id).map(Arc::clone) {
@@ -623,7 +1064,7 @@ impl Server {
                 .insert(session_id.to_owned(), Arc::clone(&slot));
             slot
         };
-        let outcome = self.create_session(session_id, resume);
+        let outcome = self.create_session(session_id, resume, permission_mode);
         slot.settle(outcome.clone());
         sync::lock(&self.state).creations.remove(session_id);
         outcome
@@ -631,8 +1072,15 @@ impl Server {
 
     /// Creates the session record over the agent face (the dsh
     /// `createSession`): the initialize route rides every SDK-created
-    /// agent; a resume keeps the stored identity and directory.
-    fn create_session(&self, session_id: &str, resume: bool) -> Result<SessionSlot, String> {
+    /// agent; a resume keeps the stored identity and directory and
+    /// applies its explicit permission preset before the record becomes
+    /// visible.
+    fn create_session(
+        &self,
+        session_id: &str,
+        resume: bool,
+        permission_mode: Option<&str>,
+    ) -> Result<SessionSlot, String> {
         let mut payload = if resume {
             json!({ "sessionId": session_id })
         } else {
@@ -665,6 +1113,22 @@ impl Server {
         self.link
             .require(agent::SERVICE_NAME, selector, &payload)
             .map_err(|error| format!("agent {face} failed: {error}"))?;
+        if let Some(mode) = permission_mode
+            && let Err(error) = self.link.require(
+                permission_presets::SERVICE_NAME,
+                permission_presets::METHOD_SET,
+                &json!({ "session": session_id, "name": mode }),
+            )
+        {
+            // A failed preset write must not leave a live session with
+            // the old permissions behind an already-claimed record.
+            let _ = self.link.require(
+                agent::SERVICE_NAME,
+                agent::METHOD_DISPOSE,
+                &json!({ "sessionId": session_id }),
+            );
+            return Err(error);
+        }
         let record = SessionRecord::new(session_id);
         sync::lock(&self.state)
             .sessions
@@ -746,594 +1210,4 @@ fn lexical_clean(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    use serde_json::{Value, json};
-
-    use super::{Server, safe_positive_integer};
-    use crate::config::Config;
-    use crate::engine::Connection;
-    use crate::link::ScriptedLink;
-
-    /// The service faces (the fr-wire vocabulary spellings).
-    const AGENT: &str = fr_wire::services::agent::SERVICE_NAME;
-    const LLM: &str = fr_wire::services::llm::SERVICE_NAME;
-    const WD: &str = fr_wire::services::working_directory::SERVICE_NAME;
-    const SUBAGENTS: &str = fr_wire::services::subagents::SERVICE_NAME;
-
-    /// Builds a scripted link answering the SDK service faces.
-    fn scripted(
-        handler: impl Fn(&str, u32, &Value) -> Result<Value, String> + Send + Sync + 'static,
-    ) -> Arc<ScriptedLink> {
-        ScriptedLink::new(handler)
-    }
-
-    /// One initialized server over the scripted link.
-    fn server_with(link: Arc<ScriptedLink>) -> Arc<Server> {
-        let connection = Arc::new(Connection::new(Arc::new(crate::engine::StdioWriter)));
-        Arc::new(Server::new(link, connection, &Config::default()))
-    }
-
-    fn initialize(server: &Server, overrides: &Value) -> Result<Value, String> {
-        let mut params = json!({
-            "cwd": "/work",
-            "provider": "deepseek-official",
-            "model": "deepseek-flash"
-        });
-        if let Some(object) = overrides.as_object() {
-            for (key, value) in object {
-                if value.is_null() {
-                    params.as_object_mut().expect("object").remove(key);
-                } else {
-                    params[key] = value.clone();
-                }
-            }
-        }
-        server.handle_request("initialize", &params)
-    }
-
-    /// Scripts the happy llm faces: the deepseek route listed and
-    /// resolved, the flash model declaring both efforts.
-    fn llm_ok(service: &str, method: u32, _payload: &Value) -> Result<Value, String> {
-        if service == LLM && method == fr_wire::services::llm::METHOD_LIST_PROVIDERS {
-            return Ok(json!({ "providers": [{ "id": "deepseek-official", "name": "DeepSeek" }] }));
-        }
-        if service == LLM && method == fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO {
-            return Ok(json!({
-                "inputModalities": ["text"],
-                "reasoning": { "efforts": [{ "id": "low" }, { "id": "high" }], "defaultEffort": "low" }
-            }));
-        }
-        Err(format!("service {service} method {method} is not scripted"))
-    }
-
-    #[test]
-    fn initialize_answers_the_wire_stable_serverinfo() {
-        let server = server_with(scripted(llm_ok));
-        let reply = initialize(&server, &json!({})).expect("initialized");
-        assert_eq!(reply["serverInfo"]["name"], json!("fly-rafter-sdk-runtime"));
-        assert_eq!(
-            reply["serverInfo"]["version"],
-            json!(env!("CARGO_PKG_VERSION"))
-        );
-    }
-
-    #[test]
-    fn initialize_refuses_an_empty_effort_and_a_non_positive_max_tokens() {
-        let server = server_with(scripted(llm_ok));
-        let error =
-            initialize(&server, &json!({ "reasoningEffort": "" })).expect_err("empty effort");
-        assert!(
-            error.contains("reasoningEffort must be a non-empty string"),
-            "{error}"
-        );
-        for bad in [json!(0), json!(-3), json!(1.5), json!("ten")] {
-            let error = initialize(&server, &json!({ "maxTokens": bad })).expect_err("bad tokens");
-            assert!(
-                error.contains("maxTokens must be a positive safe integer"),
-                "{bad}: {error}"
-            );
-        }
-        let ok = initialize(
-            &server,
-            &json!({ "reasoningEffort": "low", "maxTokens": 1024 }),
-        )
-        .expect("legal route");
-        assert_eq!(ok["serverInfo"]["name"], json!("fly-rafter-sdk-runtime"));
-    }
-
-    #[test]
-    fn initialize_refuses_an_unlisted_provider_with_the_verbatim_wording() {
-        let server = server_with(scripted(llm_ok));
-        let error = initialize(&server, &json!({ "provider": "openai" })).expect_err("no adapter");
-        assert_eq!(error, "no adapter registered for provider \"openai\"");
-    }
-
-    #[test]
-    fn initialize_refuses_an_effort_the_model_does_not_declare() {
-        let server = server_with(scripted(llm_ok));
-        let error = initialize(&server, &json!({ "reasoningEffort": "max" }))
-            .expect_err("unsupported effort");
-        assert!(
-            error.contains("reasoning effort \"max\" is not supported"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn initialize_resolves_a_relative_cwd_against_the_process_directory() {
-        let server = server_with(scripted(llm_ok));
-        initialize(&server, &json!({ "cwd": "relative/dir" })).expect("initialized");
-        let facts = server.adopted_cwd().expect("the resolved cwd stored");
-        let current = std::env::current_dir().expect("process cwd");
-        assert_eq!(
-            facts,
-            current.join("relative/dir").to_string_lossy().into_owned()
-        );
-    }
-
-    #[test]
-    fn the_three_pre_initialize_families_refuse() {
-        let server = server_with(scripted(|_service, _method, _payload| Ok(json!({}))));
-        for (method, params) in [
-            (
-                "session/prompt",
-                json!({ "sessionId": "s", "contentBlocks": [] }),
-            ),
-            ("session/resume", json!({ "sessionId": "s" })),
-            ("session/working-directory/get", json!({ "sessionId": "s" })),
-        ] {
-            let error = server.handle_request(method, &params).expect_err(method);
-            assert_eq!(error, "SDK server is not initialized", "{method}");
-        }
-    }
-
-    #[test]
-    fn prompt_lazily_creates_and_queues_a_followup_with_the_route() {
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let calls_sink = Arc::clone(&calls);
-        let link = scripted(move |service, method, payload| {
-            if service == LLM {
-                return llm_ok(service, method, payload);
-            }
-            calls_sink.lock().expect("calls lock").push((
-                service.to_owned(),
-                method,
-                payload.clone(),
-            ));
-            if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
-                return Ok(json!({ "live": true }));
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
-                return Ok(json!({ "sessionId": payload["sessionId"] }));
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_FOLLOWUP {
-                return Ok(json!({}));
-            }
-            Ok(json!({}))
-        });
-        let server = server_with(link);
-        initialize(&server, &json!({ "maxTokens": 512 })).expect("initialized");
-        let reply = server
-            .handle_request(
-                "session/prompt",
-                &json!({
-                    "sessionId": "sdk-session",
-                    "contentBlocks": [{ "type": "text", "text": "hi" }]
-                }),
-            )
-            .expect("prompt queued");
-        assert!(reply["messageId"].as_str().is_some_and(|id| !id.is_empty()));
-        let recorded = calls.lock().expect("calls lock").clone();
-        let create = recorded
-            .iter()
-            .find(|(_, method, _)| *method == fr_wire::services::agent::METHOD_CREATE)
-            .expect("the create call");
-        assert_eq!(create.2["sessionId"], json!("sdk-session"));
-        assert_eq!(create.2["cwd"], json!("/work"));
-        assert_eq!(create.2["maxTokens"], json!(512));
-        let followup = recorded
-            .iter()
-            .find(|(_, method, _)| *method == fr_wire::services::agent::METHOD_FOLLOWUP)
-            .expect("the followup call");
-        assert_eq!(followup.2["sessionId"], json!("sdk-session"));
-        assert_eq!(followup.2["message"]["source"], json!({ "kind": "user" }));
-    }
-
-    #[test]
-    fn overlapping_prompts_both_queue_without_blocking_each_other() {
-        let followups = Arc::new(std::sync::Mutex::new(0_usize));
-        let followups_sink = Arc::clone(&followups);
-        let link = scripted(move |service, method, payload| {
-            if service == LLM {
-                return llm_ok(service, method, payload);
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
-                return Ok(json!({ "live": true }));
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
-                return Ok(json!({ "sessionId": payload["sessionId"] }));
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_FOLLOWUP {
-                *followups_sink.lock().expect("followups lock") += 1;
-                return Ok(json!({}));
-            }
-            Ok(json!({}))
-        });
-        let server = server_with(link);
-        initialize(&server, &json!({})).expect("initialized");
-        let params = json!({
-            "sessionId": "sdk-session",
-            "contentBlocks": [{ "type": "text", "text": "one" }]
-        });
-        let first = server.handle_request("session/prompt", &params);
-        let second = server.handle_request("session/prompt", &params);
-        first.expect("first prompt");
-        second.expect("second prompt");
-        assert_eq!(*followups.lock().expect("followups lock"), 2);
-    }
-
-    #[test]
-    fn concurrent_first_prompts_share_one_creation() {
-        let creates = Arc::new(std::sync::Mutex::new(0_usize));
-        let creates_sink = Arc::clone(&creates);
-        let link = scripted(move |service, method, payload| {
-            if service == LLM {
-                return llm_ok(service, method, payload);
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
-                // Hold the liveness probe briefly so both prompts race
-                // the creation window.
-                std::thread::sleep(Duration::from_millis(20));
-                return Ok(json!({ "live": true }));
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
-                *creates_sink.lock().expect("creates lock") += 1;
-                std::thread::sleep(Duration::from_millis(30));
-                return Ok(json!({ "sessionId": payload["sessionId"] }));
-            }
-            Ok(json!({}))
-        });
-        let server = server_with(link);
-        initialize(&server, &json!({})).expect("initialized");
-        let params = json!({
-            "sessionId": "shared",
-            "contentBlocks": [{ "type": "text", "text": "x" }]
-        });
-        let server_a = Arc::clone(&server);
-        let server_b = Arc::clone(&server);
-        let params_a = params.clone();
-        let params_b = params;
-        let a = std::thread::spawn(move || server_a.handle_request("session/prompt", &params_a));
-        let b = std::thread::spawn(move || server_b.handle_request("session/prompt", &params_b));
-        a.join().expect("thread a").expect("prompt a");
-        b.join().expect("thread b").expect("prompt b");
-        assert_eq!(*creates.lock().expect("creates lock"), 1, "one create");
-    }
-
-    #[test]
-    fn resume_refuses_an_open_or_occupied_session_and_never_replays() {
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let calls_sink = Arc::clone(&calls);
-        let link = scripted(move |service, method, payload| {
-            if service == LLM {
-                return llm_ok(service, method, payload);
-            }
-            calls_sink.lock().expect("calls lock").push((
-                service.to_owned(),
-                method,
-                payload.clone(),
-            ));
-            Ok(json!({}))
-        });
-        let server = server_with(link);
-        initialize(&server, &json!({})).expect("initialized");
-        server
-            .handle_request("session/resume", &json!({ "sessionId": "stored" }))
-            .expect("first resume");
-        let error = server
-            .handle_request("session/resume", &json!({ "sessionId": "stored" }))
-            .expect_err("already open");
-        assert_eq!(error, "SDK session is already open or opening: stored");
-        let error = server
-            .handle_request("session/resume", &json!({ "sessionId": "" }))
-            .expect_err("empty id");
-        assert_eq!(
-            error,
-            "session/resume requires a non-empty sessionId string"
-        );
-        // The resume touches the agent face only: the server carries no
-        // history-replay machinery, so a resumed session streams only
-        // newly committed events (the dsh resume semantics).
-        let recorded = calls.lock().expect("calls lock").clone();
-        assert!(
-            recorded.iter().all(|(service, method, _)| service == AGENT
-                && *method == fr_wire::services::agent::METHOD_RESUME),
-            "resume rides the agent face alone: {recorded:?}"
-        );
-        let resumes = recorded
-            .iter()
-            .filter(|(_, method, _)| *method == fr_wire::services::agent::METHOD_RESUME)
-            .count();
-        assert_eq!(resumes, 1, "one resume");
-    }
-
-    #[test]
-    fn wait_refuses_an_unknown_session_without_creating_one() {
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let calls_sink = Arc::clone(&calls);
-        let link = scripted(move |service, method, payload| {
-            if service == LLM {
-                return llm_ok(service, method, payload);
-            }
-            calls_sink.lock().expect("calls lock").push((
-                service.to_owned(),
-                method,
-                payload.clone(),
-            ));
-            Ok(json!({}))
-        });
-        let server = server_with(link);
-        initialize(&server, &json!({})).expect("initialized");
-        let error = server
-            .handle_request("session/wait", &json!({ "sessionId": "ghost" }))
-            .expect_err("unknown");
-        assert_eq!(error, "unknown SDK session: ghost");
-        let methods: Vec<u32> = {
-            let recorded = calls.lock().expect("calls lock");
-            recorded.iter().map(|(_, method, _)| *method).collect()
-        };
-        assert!(
-            !methods.contains(&fr_wire::services::agent::METHOD_CREATE),
-            "wait never creates: {methods:?}"
-        );
-    }
-
-    #[test]
-    fn wait_rethrows_a_live_failure_and_a_cured_terminal_clears_it() {
-        let link = scripted(move |service, method, payload| {
-            if service == LLM {
-                return llm_ok(service, method, payload);
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
-                return Ok(json!({ "live": true }));
-            }
-            if service == SUBAGENTS
-                && method == fr_wire::services::subagents::METHOD_WAIT_FOR_CHILDREN
-            {
-                return Ok(json!({ "progressing": false }));
-            }
-            Ok(json!({}))
-        });
-        let server = server_with(link);
-        initialize(&server, &json!({})).expect("initialized");
-        server
-            .handle_request(
-                "session/prompt",
-                &json!({
-                    "sessionId": "s", "contentBlocks": []
-                }),
-            )
-            .expect("the session creates");
-        let record = server.record("s").expect("the record");
-        record.note_failure(crate::session::Failure {
-            message: "the model exploded".to_owned(),
-            at_seq: 4,
-        });
-        let error = server
-            .handle_request("session/wait", &json!({ "sessionId": "s" }))
-            .expect_err("live failure");
-        assert_eq!(error, "the model exploded");
-        // A committed terminal at or past the failure seq cures it.
-        record.cure_failure("turn/end", 5);
-        server
-            .handle_request("session/wait", &json!({ "sessionId": "s" }))
-            .expect("the failure cured");
-    }
-
-    #[test]
-    fn working_directory_lazily_creates_and_answers_the_directory() {
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let calls_sink = Arc::clone(&calls);
-        let link = scripted(move |service, method, payload| {
-            if service == LLM {
-                return llm_ok(service, method, payload);
-            }
-            calls_sink.lock().expect("calls lock").push((
-                service.to_owned(),
-                method,
-                payload.clone(),
-            ));
-            if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
-                return Ok(json!({ "live": true }));
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
-                return Ok(json!({ "sessionId": payload["sessionId"] }));
-            }
-            if service == WD && method == fr_wire::services::working_directory::METHOD_ENSURE {
-                return Ok(json!({ "cwd": "/work/lazy" }));
-            }
-            if service == WD && method == fr_wire::services::working_directory::METHOD_SET {
-                return Ok(json!({ "cwd": "/work/changed" }));
-            }
-            Ok(json!({}))
-        });
-        let server = server_with(link);
-        initialize(&server, &json!({ "cwd": "/work" })).expect("initialized");
-        let reply = server
-            .handle_request(
-                "session/working-directory/get",
-                &json!({ "sessionId": "fresh" }),
-            )
-            .expect("wd get");
-        assert_eq!(reply["cwd"], json!("/work/lazy"));
-        let reply = server
-            .handle_request(
-                "session/working-directory/set",
-                &json!({ "sessionId": "fresh", "path": "../elsewhere" }),
-            )
-            .expect("wd set");
-        assert_eq!(reply["cwd"], json!("/work/changed"));
-        let error = server
-            .handle_request(
-                "session/working-directory/set",
-                &json!({ "sessionId": "fresh", "path": 7 }),
-            )
-            .expect_err("bad path");
-        assert_eq!(error, "working-directory set requires a path string");
-        let recorded = calls.lock().expect("calls lock").clone();
-        let ensure = recorded
-            .iter()
-            .find(|(_, method, _)| *method == fr_wire::services::working_directory::METHOD_ENSURE)
-            .expect("the ensure call");
-        assert_eq!(ensure.2["agent"], json!("fresh"));
-    }
-
-    #[test]
-    fn shutdown_runs_one_flight_and_drains_before_disposal() {
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let calls_sink = Arc::clone(&calls);
-        let link = scripted(move |service, method, payload| {
-            if service == LLM {
-                return llm_ok(service, method, payload);
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
-                return Ok(json!({ "live": true }));
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
-                return Ok(json!({ "sessionId": payload["sessionId"] }));
-            }
-            calls_sink.lock().expect("calls lock").push((
-                service.to_owned(),
-                method,
-                payload.clone(),
-            ));
-            Ok(json!({}))
-        });
-        let server = server_with(link);
-        initialize(&server, &json!({})).expect("initialized");
-        server
-            .handle_request(
-                "session/prompt",
-                &json!({
-                    "sessionId": "s", "contentBlocks": []
-                }),
-            )
-            .expect("the session creates");
-        let server_a = Arc::clone(&server);
-        let server_b = Arc::clone(&server);
-        let a = std::thread::spawn(move || server_a.shutdown());
-        let b = std::thread::spawn(move || server_b.shutdown());
-        a.join().expect("flight a").expect("shutdown a");
-        b.join().expect("flight b").expect("shutdown b");
-        let recorded = calls.lock().expect("calls lock").clone();
-        let drain_index = recorded
-            .iter()
-            .position(|(_, method, _)| {
-                *method == fr_wire::services::subagents::METHOD_DRAIN_DESCENDANTS
-            })
-            .expect("the drain call");
-        let dispose_index = recorded
-            .iter()
-            .position(|(_, method, _)| *method == fr_wire::services::agent::METHOD_DISPOSE)
-            .expect("the dispose call");
-        assert!(
-            drain_index < dispose_index,
-            "descendants drain before the root handles dispose: {recorded:?}"
-        );
-        let drain = recorded
-            .iter()
-            .find(|(_, method, _)| {
-                *method == fr_wire::services::subagents::METHOD_DRAIN_DESCENDANTS
-            })
-            .expect("the drain payload");
-        assert_eq!(drain.2["sessionIds"], json!(["s"]));
-        let disposes = recorded
-            .iter()
-            .filter(|(_, method, _)| *method == fr_wire::services::agent::METHOD_DISPOSE)
-            .count();
-        assert_eq!(disposes, 1, "exactly one dispose per record");
-        // A prompt after shutdown refuses.
-        let error = server
-            .handle_request(
-                "session/prompt",
-                &json!({
-                    "sessionId": "late", "contentBlocks": []
-                }),
-            )
-            .expect_err("shutting down");
-        assert_eq!(error, "SDK server is shutting down");
-    }
-
-    #[test]
-    fn shutdown_aggregates_failures_across_the_drain_and_disposal() {
-        let link = scripted(move |service, method, payload| {
-            if service == LLM {
-                return llm_ok(service, method, payload);
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
-                return Ok(json!({ "live": true }));
-            }
-            if service == SUBAGENTS
-                && method == fr_wire::services::subagents::METHOD_DRAIN_DESCENDANTS
-            {
-                return Err("the drain exploded".to_owned());
-            }
-            if service == AGENT && method == fr_wire::services::agent::METHOD_DISPOSE {
-                return Err("the handle refused".to_owned());
-            }
-            Ok(json!({}))
-        });
-        let server = server_with(link);
-        initialize(&server, &json!({})).expect("initialized");
-        server
-            .handle_request(
-                "session/prompt",
-                &json!({
-                    "sessionId": "s", "contentBlocks": []
-                }),
-            )
-            .expect("the session creates");
-        let error = server.shutdown().expect_err("aggregated");
-        assert!(
-            error.contains("SDK server teardown failed")
-                && error.contains("the drain exploded")
-                && error.contains("the handle refused"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn the_status_edges_forward_without_owning_turn_results() {
-        // session.status carries only idle|running (the notify edge is
-        // pinned in the notify module); the mirror's no-news rule reads
-        // idle before any flip.
-        let server = server_with(scripted(llm_ok));
-        initialize(&server, &json!({})).expect("initialized");
-        let record = crate::session::SessionRecord::new("s");
-        let (idle, seq) = record.mirror.observe();
-        assert!(idle, "the no-news state is idle");
-        assert_eq!(seq, 0);
-        record.mirror.apply_status("running");
-        let (idle, _) = record.mirror.observe();
-        assert!(!idle);
-        record.mirror.apply_seq(9);
-        let (_, seq) = record.mirror.observe();
-        assert_eq!(seq, 9);
-    }
-
-    #[test]
-    fn safe_integer_admission_matches_the_dsh_rule() {
-        assert_eq!(safe_positive_integer(&json!(1)), Some(1));
-        assert_eq!(safe_positive_integer(&json!(1.0)), Some(1), "1.0 spells 1");
-        assert_eq!(
-            safe_positive_integer(&json!(9_007_199_254_740_991_u64)),
-            Some(9_007_199_254_740_991)
-        );
-        assert_eq!(safe_positive_integer(&json!(1.5)), None);
-        assert_eq!(safe_positive_integer(&json!(0)), None);
-        assert_eq!(safe_positive_integer(&json!(-2)), None);
-    }
-}
+mod tests;

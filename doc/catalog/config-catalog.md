@@ -466,6 +466,7 @@ Plugins: 70.
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `max-tokens-as-success` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Report max-token turn/subagent termination as a successful SDK result. |
+| `startup-wait-ms` | integer 或 null 或 表达式（!!js） | 否 | 0 | — | Longest initialize wait, in milliseconds, for startup work (MCP first connections) that finishes after Loader settlement; 0 skips it. |
 
 ## `fr-session-environment`
 

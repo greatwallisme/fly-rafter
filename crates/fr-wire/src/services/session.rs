@@ -215,6 +215,14 @@ pub mod time_context {
     /// (dsh `stateVersion: 2`): `{header, inheritedEventCount, events}`
     /// → `{state}`.
     pub const METHOD_FOLD: u32 = 1800;
+    /// Canonicalize one caller-supplied client zone (the dsh
+    /// `canonicalClientTimeZone` rule over the owner's CLDR table and
+    /// tzdb): `{value}` → `{zone?}` (absent when unusable).
+    pub const METHOD_CANONICALIZE_ZONE: u32 = 1801;
+    /// Sample the current process zone and canonicalize it (the dsh
+    /// omitted-`timeZone` arm): `{}` → `{zone?}` (absent when the
+    /// process zone has no IANA identity).
+    pub const METHOD_PROCESS_ZONE: u32 = 1802;
 }
 
 /// The `'session-stats'` service face (owner crate `fr-session-stats`).

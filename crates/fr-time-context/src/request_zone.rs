@@ -106,7 +106,7 @@ pub fn validate_browser_zone(value: &str) -> Result<(), String> {
 
 /// The dsh `IANA_TIME_ZONE` shape:
 /// `^[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)+$`.
-fn is_iana_area_location(value: &str) -> bool {
+pub(crate) fn is_iana_area_location(value: &str) -> bool {
     let mut segments = value.split('/');
     let Some(head) = segments.next() else {
         return false;

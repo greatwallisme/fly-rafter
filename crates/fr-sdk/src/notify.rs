@@ -61,6 +61,16 @@ pub enum Job {
     SubagentStart(Value),
     /// One child run finished (the subagent/end payload).
     SubagentEnd(Value),
+    /// One session was disposed (the `session/disposed` payload).
+    SessionDisposed {
+        /// The disposed session.
+        session_id: String,
+    },
+    /// One process-local goal activation edge (`goal/activation-changed`).
+    GoalActivation(Value),
+    /// Acknowledge every job queued before this one (the query handler's
+    /// synchronous-observation barrier).
+    Barrier(std::sync::mpsc::Sender<()>),
 }
 
 /// Decodes one listened composition event into its job; an undecodable
@@ -91,6 +101,11 @@ pub fn decode_job(listen_id: u32, payload: &[u8]) -> Option<Job> {
         }
         wire::LISTEN_ID_SUBAGENT_START => Some(Job::SubagentStart(value)),
         wire::LISTEN_ID_SUBAGENT_END => Some(Job::SubagentEnd(value)),
+        wire::LISTEN_ID_SESSION_DISPOSED => {
+            let session_id = value.get("sessionId")?.as_str()?.to_owned();
+            Some(Job::SessionDisposed { session_id })
+        }
+        wire::LISTEN_ID_GOAL_ACTIVATION => Some(Job::GoalActivation(value)),
         _ => None,
     }
 }
@@ -164,12 +179,13 @@ fn process_job(server: &Server, job: Job) {
             // (write-before-publish).
             server.connection().notify(
                 wire::notifications::SESSION_EVENT,
-                &json!({ "sessionId": session_id, "event": event }),
+                &json!({ "sessionId": session_id, "event": &event }),
             );
             if let Some(record) = server.record(&session_id) {
                 record.mirror.apply_seq(seq);
                 record.cure_failure(&event_type, seq);
             }
+            server.observe_session_event(&session_id, &event);
         }
         Job::Status { session_id, status } => {
             server.connection().notify(
@@ -179,6 +195,7 @@ fn process_job(server: &Server, job: Job) {
             if let Some(record) = server.record(&session_id) {
                 record.mirror.apply_status(&status);
             }
+            server.observe_status(&session_id, &status);
         }
         Job::AgentError {
             session_id,
@@ -191,6 +208,16 @@ fn process_job(server: &Server, job: Job) {
                     at_seq: seq,
                 });
             }
+            server.observe_agent_error(&session_id);
+        }
+        Job::SessionDisposed { session_id } => {
+            server.observe_session_disposed(&session_id);
+        }
+        Job::GoalActivation(payload) => {
+            server.observe_goal_activation(&payload);
+        }
+        Job::Barrier(ack) => {
+            let _ = ack.send(());
         }
         Job::SubagentStart(payload) => {
             let started = server.note_subagent_start(&payload);

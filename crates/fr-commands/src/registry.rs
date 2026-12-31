@@ -193,6 +193,7 @@ impl Registry {
                 name: definition.name.clone(),
                 description: definition.description.clone(),
                 hint: definition.hint.clone(),
+                definition_id: definition.definition_id.clone(),
             })
             .collect()
     }
@@ -304,6 +305,32 @@ mod tests {
             .register_scoped("a", definition("alpha"))
             .expect_err("duplicate");
         assert_eq!(error, duplicate_scoped("alpha"));
+    }
+
+    #[test]
+    fn descriptors_carry_the_optional_definition_identity() {
+        let mut registry = Registry::new();
+        let mut identified = definition("identified");
+        identified.definition_id = Some("fr-command-demo".to_owned());
+        registry.register_global(identified).expect("identified");
+        registry
+            .register_global(definition("plain"))
+            .expect("plain");
+        let descriptors = registry.list("agent");
+        let identified = descriptors
+            .iter()
+            .find(|descriptor| descriptor.name == "identified")
+            .expect("identified descriptor");
+        assert_eq!(identified.definition_id.as_deref(), Some("fr-command-demo"));
+        let plain = descriptors
+            .iter()
+            .find(|descriptor| descriptor.name == "plain")
+            .expect("plain descriptor");
+        assert_eq!(plain.definition_id, None);
+        let wire = serde_json::to_value(identified).expect("wire");
+        assert_eq!(wire["definitionId"], "fr-command-demo");
+        let wire = serde_json::to_value(plain).expect("wire");
+        assert!(wire.get("definitionId").is_none());
     }
 
     #[test]

@@ -201,4 +201,13 @@ pub struct Descriptor {
     /// The optional input hint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// The stable plugin-owned definition identity (the dsh
+    /// `CommandDescriptor.definitionId`; absent for anonymous/dynamic
+    /// definitions).
+    #[serde(
+        default,
+        rename = "definitionId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub definition_id: Option<String>,
 }

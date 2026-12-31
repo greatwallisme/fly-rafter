@@ -28,6 +28,10 @@ pub const LISTEN_ID_STATUS: u32 = 3;
 pub const LISTEN_ID_SUBAGENT_START: u32 = 4;
 /// The descriptor `listen` id of `subagent/end`.
 pub const LISTEN_ID_SUBAGENT_END: u32 = 5;
+/// The descriptor `listen` id of `session/disposed`.
+pub const LISTEN_ID_SESSION_DISPOSED: u32 = 6;
+/// The descriptor `listen` id of `goal/activation-changed`.
+pub const LISTEN_ID_GOAL_ACTIVATION: u32 = 7;
 
 /// The JSON-RPC request method names (the dsh `HarnessSdkRequestMap`
 /// wire vocabulary, verbatim).
@@ -36,6 +40,8 @@ pub mod methods {
     pub const INITIALIZE: &str = "initialize";
     /// One user turn on one session.
     pub const SESSION_PROMPT: &str = "session/prompt";
+    /// The high-level input entry (native commands + ordinary prompts).
+    pub const SESSION_QUERY: &str = "session/query";
     /// Restore one persisted session.
     pub const SESSION_RESUME: &str = "session/resume";
     /// Wait for one session and its managed descendants.
@@ -55,6 +61,8 @@ pub mod notifications {
     pub const SESSION_EVENT: &str = "session.event";
     /// One session's loop-status flip.
     pub const SESSION_STATUS: &str = "session.status";
+    /// One command query's settled completion.
+    pub const SESSION_QUERY_COMPLETED: &str = "session.query.completed";
     /// One in-process child session started.
     pub const SUBAGENT_STARTED: &str = "subagent.started";
     /// One local child run finished.
@@ -68,14 +76,16 @@ pub const SERVER_INFO_NAME: &str = "fly-rafter-sdk-runtime";
 /// The usage text `fr sdk --help` prints (stdout only, no transport).
 pub const USAGE: &str = "Usage: fr sdk [--help]\n\nServe automation clients over the Fly Rafter SDK protocol (stdio JSON-RPC).\n";
 
-/// The static descriptor the loader consumes (the five listened events
-/// and the declared injection set, PRD decision 49).
+/// The static descriptor the loader consumes (the listened events and
+/// the declared injection set, PRD decision 49).
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-sdk\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"sdk-startup\"],\"inject\":[\"agent\",\"working-directory\",",
-    "\"attachments\",\"llm\",\"subagents\"],\"listen\":{\"session/event\":1,",
-    "\"agent/error\":2,\"agent/status\":3,\"subagent/start\":4,\"subagent/end\":5}}"
+    "\"attachments\",\"llm\",\"subagents\",\"time-context\",\"commands\",",
+    "\"permission-presets\",\"session-persistence\",\"mcpManager\",\"goals\"],\"listen\":{",
+    "\"session/event\":1,\"agent/error\":2,\"agent/status\":3,\"subagent/start\":4,",
+    "\"subagent/end\":5,\"session/disposed\":6,\"goal/activation-changed\":7}}"
 )
 .as_bytes();
 
@@ -102,7 +112,13 @@ mod tests {
                 "working-directory",
                 "attachments",
                 "llm",
-                "subagents"
+                "subagents",
+                "time-context",
+                "commands",
+                "permission-presets",
+                "session-persistence",
+                "mcpManager",
+                "goals"
             ])
         );
         assert_eq!(
@@ -112,7 +128,9 @@ mod tests {
                 "agent/error": 2,
                 "agent/status": 3,
                 "subagent/start": 4,
-                "subagent/end": 5
+                "subagent/end": 5,
+                "session/disposed": 6,
+                "goal/activation-changed": 7
             })
         );
     }

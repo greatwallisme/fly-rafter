@@ -16,7 +16,7 @@
 - `src/registry.rs` — 全局层 + 每 agent 作用域层；同作用域遮蔽同名全局命令。
 - `src/execute.rs` — 执行生命周期：parse → resolve → append `command/run` → 附件准入 → handler → append `command/done` → 确认提交者。
 - `src/service.rs` — `commands` 服务面：describe/list/execute + 通用 endpoint-backed 动态命令 REGISTER/UNREGISTER（`RegisterRequest` 载荷 `{name, description, hint?, agent?, endpoint:{service,method}, recordInput?, attachments?}`；返回 `{token}`，成功/移除发 `commands/change`）；LIST 合并静态与动态 descriptor；EXECUTE 未命中静态定义时查找动态 endpoint（先 scoped 后 global），以 `{agent, name, rawInput}` 同步 require 端点，以 `CommandResult` JSON 结算并落 `command/run`/`command/done` + `command/executed`；调用方 activation 经 `caller_activation` 记录，list/execute 时经 `activation_alive` 惰性剪除死 owner。
-- `src/types.rs` — 命令词汇与 handler 调用服务的 host seam。
+- `src/types.rs` — 命令词汇与 handler 调用服务的 host seam；`Descriptor` 携带可选 `definitionId`（dsh `CommandDescriptor.definitionId`，动态命令缺省不输出），供 SDK `session/query` 识别内置能力。
 - `src/builtins/` — 五个内置命令（`/goal`, `/compact`, `/feedback`, `/permission`, `/plan`）。
 - `src/plugin_shell.rs` — dylib 壳：服务面、激活期事件声明、注册变更通知。
 

@@ -165,7 +165,8 @@ impl ShellState {
     /// # Errors
     ///
     /// The payload decode refusal or an unknown method; the plugin
-    /// provides only the describe echo and the projection fold.
+    /// provides the describe echo, the projection fold, and the client
+    /// zone canonicalization/sampling faces.
     pub fn serve(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
         let request: Value = if payload.is_empty() {
             json!({})
@@ -182,6 +183,18 @@ impl ShellState {
             fr_wire::services::time_context::METHOD_FOLD => json!({
                 "state": Self::fold_request(&request).to_value(),
             }),
+            fr_wire::services::time_context::METHOD_CANONICALIZE_ZONE => {
+                let value = request
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "canonicalize-zone requires a string value".to_owned())?;
+                crate::client_zone::canonical_client_time_zone(value)
+                    .map_or_else(|| json!({}), |zone| json!({ "zone": zone }))
+            }
+            fr_wire::services::time_context::METHOD_PROCESS_ZONE => {
+                crate::client_zone::process_client_time_zone()
+                    .map_or_else(|| json!({}), |zone| json!({ "zone": zone }))
+            }
             other => {
                 return Err(format!(
                     "fr-time-context provides no service method {other}"
@@ -472,7 +485,7 @@ fn mint_message_id() -> String {
 /// # Errors
 ///
 /// The dsh texts: an invalid interval, or a zone that cannot be resolved.
-fn resolve_config(config: &Value) -> Result<RowConfig, String> {
+pub(crate) fn resolve_config(config: &Value) -> Result<RowConfig, String> {
     let refresh_interval_ms = match config.get("refresh-interval-ms") {
         None | Some(Value::Null) => DEFAULT_REFRESH_INTERVAL_MS,
         Some(value) => {

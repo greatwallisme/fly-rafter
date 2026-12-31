@@ -17,6 +17,7 @@
 //! `fr_wire::services::time_context` (the cross-plugin contract file) so a
 //! consumer never links this plugin's rlib.
 
+pub mod client_zone;
 pub mod domain;
 pub mod outbound;
 pub mod plugin_shell;

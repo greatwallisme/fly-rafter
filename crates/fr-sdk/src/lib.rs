@@ -23,6 +23,7 @@ pub mod engine;
 pub mod link;
 pub mod notify;
 pub mod plugin_shell;
+pub mod query;
 pub mod server;
 pub mod session;
 pub mod wire;

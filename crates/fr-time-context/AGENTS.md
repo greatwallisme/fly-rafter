@@ -5,7 +5,7 @@
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）。
-- provide：`time-context`（仅 describe + fold）。
+- provide：`time-context`（describe + fold + `canonicalize-zone` 1801 / `process-zone` 1802）。
 - inject：`session-persistence`（冷种读）、`session-projections`（投影注册）。
 - listen：仅 `agent/pre-step`(1)（dsh 也只注册这一个 listener；投影由 registry 管理，插件读取时折叠已提交日志）。
 - 激活期向 `session-projections` 发放 D31 授权（relay 要回调本插件的 fold 端点，而 relay 无法声明对本插件的 inject）。
@@ -15,6 +15,7 @@
 
 - `src/timestamp.rs` — `Intl.DateTimeFormat` 组装的 1:1 对位（ISO 形时间戳 + `±HH:MM` 偏移 + 方括号区名）；显示区在装载期解析一次。
 - `src/request_zone.rs` — 浏览器区派生（只认 user 源的双字段）、三段政策文本、三段校验顺序。
+- `src/client_zone.rs` — 客户端时区规范化（dsh `canonicalClientTimeZone`：形状 → CLDR 别名 → tzdb 可服务）与进程时区采样。
 - `src/domain.rs` — 时长格式、三行读数合成、基线选择、`refresh-interval-ms` 校验与注入调度。
 - `src/projection.rs` — `timeContext` 折叠（`stateVersion: 2`，host-only 无 view）。
 - `src/zone_aliases.rs` — **生成物**（`scripts/source/sync-from-dsh.py time-context-zones`），ICU/CLDR 别名表；禁止手改。
@@ -40,7 +41,7 @@
 
 ## 测试与合约
 
-- `cargo test -p fr-time-context`（49 个单元测试：三行逐字、时间戳形状、浏览器区三态、校验三段、时长拆分、区间校验文案、投影折叠、描述符、别名表、链值两形）。
+- `cargo test -p fr-time-context`（50 个单元测试：三行逐字、时间戳形状、浏览器区三态、校验三段、客户端时区规范化、时长拆分、区间校验文案、投影折叠、描述符、别名表、链值两形）。
 - 真装配：`cargo test -p fr --test time_context_run`（6 个 e2e：三行读数落盘、零区间、缺省区间、非法配置拒激活、两步 turn 的步内基线、读数落在快照之后）。前置 `cargo build --workspace`。
 - 主合约：`task-req-fr-time-context-step-dsh-time-context-1-1.spec.md`（REQ-FR-TIME-CONTEXT）。
 - 结构差异：PRD 19.2 条 82（preset 不决定插件在场；CLDR 表由脚本生成）。

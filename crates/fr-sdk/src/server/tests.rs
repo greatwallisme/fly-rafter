@@ -1,0 +1,1169 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::{Server, safe_positive_integer};
+
+/// The recorded service calls shared by the scripted-link tests.
+type Calls = Arc<std::sync::Mutex<Vec<(String, u32, Value)>>>;
+use crate::config::Config;
+use crate::engine::Connection;
+use crate::link::ScriptedLink;
+
+/// The service faces (the fr-wire vocabulary spellings).
+const AGENT: &str = fr_wire::services::agent::SERVICE_NAME;
+const LLM: &str = fr_wire::services::llm::SERVICE_NAME;
+const WD: &str = fr_wire::services::working_directory::SERVICE_NAME;
+const SUBAGENTS: &str = fr_wire::services::subagents::SERVICE_NAME;
+
+/// Builds a scripted link answering the SDK service faces.
+fn scripted(
+    handler: impl Fn(&str, u32, &Value) -> Result<Value, String> + Send + Sync + 'static,
+) -> Arc<ScriptedLink> {
+    ScriptedLink::new(handler)
+}
+
+/// One initialized server over the scripted link.
+fn server_with(link: Arc<ScriptedLink>) -> Arc<Server> {
+    server_with_config(link, Config::default())
+}
+
+/// One server over the scripted link and a row config (a sink writer
+/// keeps unit-test notifications off the process stdout).
+fn server_with_config(link: Arc<ScriptedLink>, config: Config) -> Arc<Server> {
+    let writer: Arc<dyn crate::engine::LineWriter> = Arc::new(SinkWriter);
+    let connection = Arc::new(Connection::new(writer));
+    Arc::new(Server::new(link, connection, &config))
+}
+
+#[derive(Debug)]
+struct SinkWriter;
+
+impl crate::engine::LineWriter for SinkWriter {
+    fn write_line(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn initialize(server: &Server, overrides: &Value) -> Result<Value, String> {
+    let mut params = json!({
+        "cwd": "/work",
+        "provider": "deepseek-official",
+        "model": "deepseek-flash"
+    });
+    if let Some(object) = overrides.as_object() {
+        for (key, value) in object {
+            if value.is_null() {
+                params.as_object_mut().expect("object").remove(key);
+            } else {
+                params[key] = value.clone();
+            }
+        }
+    }
+    server.handle_request("initialize", &params)
+}
+
+/// Scripts the happy llm faces: the deepseek route listed and
+/// resolved, the flash model declaring both efforts.
+fn llm_ok(service: &str, method: u32, _payload: &Value) -> Result<Value, String> {
+    if service == LLM && method == fr_wire::services::llm::METHOD_LIST_PROVIDERS {
+        return Ok(json!({ "providers": [{ "id": "deepseek-official", "name": "DeepSeek" }] }));
+    }
+    if service == LLM && method == fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO {
+        return Ok(json!({
+            "inputModalities": ["text"],
+            "reasoning": { "efforts": [{ "id": "low" }, { "id": "high" }], "defaultEffort": "low" }
+        }));
+    }
+    Err(format!("service {service} method {method} is not scripted"))
+}
+
+#[test]
+fn initialize_answers_the_wire_stable_serverinfo() {
+    let server = server_with(scripted(llm_ok));
+    let reply = initialize(&server, &json!({})).expect("initialized");
+    assert_eq!(reply["serverInfo"]["name"], json!("fly-rafter-sdk-runtime"));
+    assert_eq!(
+        reply["serverInfo"]["version"],
+        json!(env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn initialize_refuses_an_empty_effort_and_a_non_positive_max_tokens() {
+    let server = server_with(scripted(llm_ok));
+    let error = initialize(&server, &json!({ "reasoningEffort": "" })).expect_err("empty effort");
+    assert!(
+        error.contains("reasoningEffort must be a non-empty string"),
+        "{error}"
+    );
+    for bad in [json!(0), json!(-3), json!(1.5), json!("ten")] {
+        let error = initialize(&server, &json!({ "maxTokens": bad })).expect_err("bad tokens");
+        assert!(
+            error.contains("maxTokens must be a positive safe integer"),
+            "{bad}: {error}"
+        );
+    }
+    let ok = initialize(
+        &server,
+        &json!({ "reasoningEffort": "low", "maxTokens": 1024 }),
+    )
+    .expect("legal route");
+    assert_eq!(ok["serverInfo"]["name"], json!("fly-rafter-sdk-runtime"));
+}
+
+#[test]
+fn initialize_refuses_an_unlisted_provider_with_the_verbatim_wording() {
+    let server = server_with(scripted(llm_ok));
+    let error = initialize(&server, &json!({ "provider": "openai" })).expect_err("no adapter");
+    assert_eq!(error, "no adapter registered for provider \"openai\"");
+}
+
+#[test]
+fn initialize_refuses_an_effort_the_model_does_not_declare() {
+    let server = server_with(scripted(llm_ok));
+    let error =
+        initialize(&server, &json!({ "reasoningEffort": "max" })).expect_err("unsupported effort");
+    assert!(
+        error.contains("reasoning effort \"max\" is not supported"),
+        "{error}"
+    );
+}
+
+#[test]
+fn initialize_resolves_a_relative_cwd_against_the_process_directory() {
+    let server = server_with(scripted(llm_ok));
+    initialize(&server, &json!({ "cwd": "relative/dir" })).expect("initialized");
+    let facts = server.adopted_cwd().expect("the resolved cwd stored");
+    let current = std::env::current_dir().expect("process cwd");
+    assert_eq!(
+        facts,
+        current.join("relative/dir").to_string_lossy().into_owned()
+    );
+}
+
+#[test]
+fn the_three_pre_initialize_families_refuse() {
+    let server = server_with(scripted(|_service, _method, _payload| Ok(json!({}))));
+    for (method, params) in [
+        (
+            "session/prompt",
+            json!({ "sessionId": "s", "contentBlocks": [] }),
+        ),
+        ("session/resume", json!({ "sessionId": "s" })),
+        ("session/working-directory/get", json!({ "sessionId": "s" })),
+    ] {
+        let error = server.handle_request(method, &params).expect_err(method);
+        assert_eq!(error, "SDK server is not initialized", "{method}");
+    }
+}
+
+#[test]
+fn prompt_lazily_creates_and_queues_a_followup_with_the_route() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        calls_sink
+            .lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_FOLLOWUP {
+            return Ok(json!({}));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({ "maxTokens": 512 })).expect("initialized");
+    let reply = server
+        .handle_request(
+            "session/prompt",
+            &json!({
+                "sessionId": "sdk-session",
+                "contentBlocks": [{ "type": "text", "text": "hi" }]
+            }),
+        )
+        .expect("prompt queued");
+    assert!(reply["messageId"].as_str().is_some_and(|id| !id.is_empty()));
+    let recorded = calls.lock().expect("calls lock").clone();
+    let create = recorded
+        .iter()
+        .find(|(_, method, _)| *method == fr_wire::services::agent::METHOD_CREATE)
+        .expect("the create call");
+    assert_eq!(create.2["sessionId"], json!("sdk-session"));
+    assert_eq!(create.2["cwd"], json!("/work"));
+    assert_eq!(create.2["maxTokens"], json!(512));
+    let followup = recorded
+        .iter()
+        .find(|(_, method, _)| *method == fr_wire::services::agent::METHOD_FOLLOWUP)
+        .expect("the followup call");
+    assert_eq!(followup.2["sessionId"], json!("sdk-session"));
+    assert_eq!(followup.2["message"]["source"], json!({ "kind": "user" }));
+}
+
+#[test]
+fn overlapping_prompts_both_queue_without_blocking_each_other() {
+    let followups = Arc::new(std::sync::Mutex::new(0_usize));
+    let followups_sink = Arc::clone(&followups);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_FOLLOWUP {
+            *followups_sink.lock().expect("followups lock") += 1;
+            return Ok(json!({}));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    let params = json!({
+        "sessionId": "sdk-session",
+        "contentBlocks": [{ "type": "text", "text": "one" }]
+    });
+    let first = server.handle_request("session/prompt", &params);
+    let second = server.handle_request("session/prompt", &params);
+    first.expect("first prompt");
+    second.expect("second prompt");
+    assert_eq!(*followups.lock().expect("followups lock"), 2);
+}
+
+#[test]
+fn concurrent_first_prompts_share_one_creation() {
+    let creates = Arc::new(std::sync::Mutex::new(0_usize));
+    let creates_sink = Arc::clone(&creates);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            // Hold the liveness probe briefly so both prompts race
+            // the creation window.
+            std::thread::sleep(Duration::from_millis(20));
+            return Ok(json!({ "live": true }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
+            *creates_sink.lock().expect("creates lock") += 1;
+            std::thread::sleep(Duration::from_millis(30));
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    let params = json!({
+        "sessionId": "shared",
+        "contentBlocks": [{ "type": "text", "text": "x" }]
+    });
+    let server_a = Arc::clone(&server);
+    let server_b = Arc::clone(&server);
+    let params_a = params.clone();
+    let params_b = params;
+    let a = std::thread::spawn(move || server_a.handle_request("session/prompt", &params_a));
+    let b = std::thread::spawn(move || server_b.handle_request("session/prompt", &params_b));
+    a.join().expect("thread a").expect("prompt a");
+    b.join().expect("thread b").expect("prompt b");
+    assert_eq!(*creates.lock().expect("creates lock"), 1, "one create");
+}
+
+#[test]
+fn resume_refuses_an_open_or_occupied_session_and_never_replays() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        calls_sink
+            .lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    server
+        .handle_request("session/resume", &json!({ "sessionId": "stored" }))
+        .expect("first resume");
+    let error = server
+        .handle_request("session/resume", &json!({ "sessionId": "stored" }))
+        .expect_err("already open");
+    assert_eq!(error, "SDK session is already open or opening: stored");
+    let error = server
+        .handle_request("session/resume", &json!({ "sessionId": "" }))
+        .expect_err("empty id");
+    assert_eq!(
+        error,
+        "session/resume requires a non-empty sessionId string"
+    );
+    // The resume touches the agent face only: the server carries no
+    // history-replay machinery, so a resumed session streams only
+    // newly committed events (the dsh resume semantics).
+    let recorded = calls.lock().expect("calls lock").clone();
+    assert!(
+        recorded.iter().all(|(service, method, _)| {
+            (service == AGENT && *method == fr_wire::services::agent::METHOD_RESUME)
+                || (service == "session-persistence"
+                    && *method == fr_wire::services::session_persistence::METHOD_PERSISTED_LIST)
+        }),
+        "resume rides the agent face plus the stored header guard: {recorded:?}"
+    );
+    let resumes = recorded
+        .iter()
+        .filter(|(_, method, _)| *method == fr_wire::services::agent::METHOD_RESUME)
+        .count();
+    assert_eq!(resumes, 1, "one resume");
+}
+
+#[test]
+fn wait_refuses_an_unknown_session_without_creating_one() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        calls_sink
+            .lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    let error = server
+        .handle_request("session/wait", &json!({ "sessionId": "ghost" }))
+        .expect_err("unknown");
+    assert_eq!(error, "unknown SDK session: ghost");
+    let methods: Vec<u32> = {
+        let recorded = calls.lock().expect("calls lock");
+        recorded.iter().map(|(_, method, _)| *method).collect()
+    };
+    assert!(
+        !methods.contains(&fr_wire::services::agent::METHOD_CREATE),
+        "wait never creates: {methods:?}"
+    );
+}
+
+#[test]
+fn wait_rethrows_a_live_failure_and_a_cured_terminal_clears_it() {
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == SUBAGENTS && method == fr_wire::services::subagents::METHOD_WAIT_FOR_CHILDREN
+        {
+            return Ok(json!({ "progressing": false }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    server
+        .handle_request(
+            "session/prompt",
+            &json!({
+                "sessionId": "s", "contentBlocks": []
+            }),
+        )
+        .expect("the session creates");
+    let record = server.record("s").expect("the record");
+    record.note_failure(crate::session::Failure {
+        message: "the model exploded".to_owned(),
+        at_seq: 4,
+    });
+    let error = server
+        .handle_request("session/wait", &json!({ "sessionId": "s" }))
+        .expect_err("live failure");
+    assert_eq!(error, "the model exploded");
+    // A committed terminal at or past the failure seq cures it.
+    record.cure_failure("turn/end", 5);
+    server
+        .handle_request("session/wait", &json!({ "sessionId": "s" }))
+        .expect("the failure cured");
+}
+
+#[test]
+fn working_directory_lazily_creates_and_answers_the_directory() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        calls_sink
+            .lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        if service == WD && method == fr_wire::services::working_directory::METHOD_ENSURE {
+            return Ok(json!({ "cwd": "/work/lazy" }));
+        }
+        if service == WD && method == fr_wire::services::working_directory::METHOD_SET {
+            return Ok(json!({ "cwd": "/work/changed" }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({ "cwd": "/work" })).expect("initialized");
+    let reply = server
+        .handle_request(
+            "session/working-directory/get",
+            &json!({ "sessionId": "fresh" }),
+        )
+        .expect("wd get");
+    assert_eq!(reply["cwd"], json!("/work/lazy"));
+    let reply = server
+        .handle_request(
+            "session/working-directory/set",
+            &json!({ "sessionId": "fresh", "path": "../elsewhere" }),
+        )
+        .expect("wd set");
+    assert_eq!(reply["cwd"], json!("/work/changed"));
+    let error = server
+        .handle_request(
+            "session/working-directory/set",
+            &json!({ "sessionId": "fresh", "path": 7 }),
+        )
+        .expect_err("bad path");
+    assert_eq!(error, "working-directory set requires a path string");
+    let recorded = calls.lock().expect("calls lock").clone();
+    let ensure = recorded
+        .iter()
+        .find(|(_, method, _)| *method == fr_wire::services::working_directory::METHOD_ENSURE)
+        .expect("the ensure call");
+    assert_eq!(ensure.2["agent"], json!("fresh"));
+}
+
+#[test]
+fn shutdown_runs_one_flight_and_drains_before_disposal() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        calls_sink
+            .lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    server
+        .handle_request(
+            "session/prompt",
+            &json!({
+                "sessionId": "s", "contentBlocks": []
+            }),
+        )
+        .expect("the session creates");
+    let server_a = Arc::clone(&server);
+    let server_b = Arc::clone(&server);
+    let a = std::thread::spawn(move || server_a.shutdown());
+    let b = std::thread::spawn(move || server_b.shutdown());
+    a.join().expect("flight a").expect("shutdown a");
+    b.join().expect("flight b").expect("shutdown b");
+    let recorded = calls.lock().expect("calls lock").clone();
+    let drain_index = recorded
+        .iter()
+        .position(|(_, method, _)| {
+            *method == fr_wire::services::subagents::METHOD_DRAIN_DESCENDANTS
+        })
+        .expect("the drain call");
+    let dispose_index = recorded
+        .iter()
+        .position(|(_, method, _)| *method == fr_wire::services::agent::METHOD_DISPOSE)
+        .expect("the dispose call");
+    assert!(
+        drain_index < dispose_index,
+        "descendants drain before the root handles dispose: {recorded:?}"
+    );
+    let drain = recorded
+        .iter()
+        .find(|(_, method, _)| *method == fr_wire::services::subagents::METHOD_DRAIN_DESCENDANTS)
+        .expect("the drain payload");
+    assert_eq!(drain.2["sessionIds"], json!(["s"]));
+    let disposes = recorded
+        .iter()
+        .filter(|(_, method, _)| *method == fr_wire::services::agent::METHOD_DISPOSE)
+        .count();
+    assert_eq!(disposes, 1, "exactly one dispose per record");
+    // A prompt after shutdown refuses.
+    let error = server
+        .handle_request(
+            "session/prompt",
+            &json!({
+                "sessionId": "late", "contentBlocks": []
+            }),
+        )
+        .expect_err("shutting down");
+    assert_eq!(error, "SDK server is shutting down");
+}
+
+#[test]
+fn shutdown_aggregates_failures_across_the_drain_and_disposal() {
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == SUBAGENTS && method == fr_wire::services::subagents::METHOD_DRAIN_DESCENDANTS
+        {
+            return Err("the drain exploded".to_owned());
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_DISPOSE {
+            return Err("the handle refused".to_owned());
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    server
+        .handle_request(
+            "session/prompt",
+            &json!({
+                "sessionId": "s", "contentBlocks": []
+            }),
+        )
+        .expect("the session creates");
+    let error = server.shutdown().expect_err("aggregated");
+    assert!(
+        error.contains("SDK server teardown failed")
+            && error.contains("the drain exploded")
+            && error.contains("the handle refused"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_status_edges_forward_without_owning_turn_results() {
+    // session.status carries only idle|running (the notify edge is
+    // pinned in the notify module); the mirror's no-news rule reads
+    // idle before any flip.
+    let server = server_with(scripted(llm_ok));
+    initialize(&server, &json!({})).expect("initialized");
+    let record = crate::session::SessionRecord::new("s");
+    let (idle, seq) = record.mirror.observe();
+    assert!(idle, "the no-news state is idle");
+    assert_eq!(seq, 0);
+    record.mirror.apply_status("running");
+    let (idle, _) = record.mirror.observe();
+    assert!(!idle);
+    record.mirror.apply_seq(9);
+    let (_, seq) = record.mirror.observe();
+    assert_eq!(seq, 9);
+}
+
+#[test]
+fn safe_integer_admission_matches_the_dsh_rule() {
+    assert_eq!(safe_positive_integer(&json!(1)), Some(1));
+    assert_eq!(safe_positive_integer(&json!(1.0)), Some(1), "1.0 spells 1");
+    assert_eq!(
+        safe_positive_integer(&json!(9_007_199_254_740_991_u64)),
+        Some(9_007_199_254_740_991)
+    );
+    assert_eq!(safe_positive_integer(&json!(1.5)), None);
+    assert_eq!(safe_positive_integer(&json!(0)), None);
+    assert_eq!(safe_positive_integer(&json!(-2)), None);
+}
+
+/// Scripts the time-context service faces used by the prompt/query path.
+fn time_ok(service: &str, method: u32, payload: &Value) -> Option<Value> {
+    if service != fr_wire::services::time_context::SERVICE_NAME {
+        return None;
+    }
+    if method == fr_wire::services::time_context::METHOD_PROCESS_ZONE {
+        return Some(json!({ "zone": "Asia/Shanghai" }));
+    }
+    if method == fr_wire::services::time_context::METHOD_CANONICALIZE_ZONE {
+        return Some(match payload.get("value").and_then(Value::as_str) {
+            Some("US/Eastern") => json!({ "zone": "America/New_York" }),
+            Some("Asia/Shanghai") => json!({ "zone": "Asia/Shanghai" }),
+            _ => json!({}),
+        });
+    }
+    None
+}
+
+#[test]
+fn initialize_validates_approval_flags_and_waits_for_mcp_settlement() {
+    let polls = Arc::new(std::sync::Mutex::new(0_usize));
+    let polls_sink = Arc::clone(&polls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        if service == fr_wire::services::mcp_manager::SERVICE_NAME
+            && method == fr_wire::services::mcp_manager::METHOD_WHEN_SETTLED
+        {
+            let first = {
+                let mut count = polls_sink.lock().expect("polls lock");
+                *count += 1;
+                *count == 1
+            };
+            return Ok(if first {
+                json!({ "pending": ["slow-server"] })
+            } else {
+                json!({ "pending": [] })
+            });
+        }
+        Ok(json!({}))
+    });
+    let server = server_with_config(
+        link,
+        Config {
+            max_tokens_as_success: false,
+            startup_wait_ms: 5_000,
+        },
+    );
+    for bad in [json!("yes"), json!(1), json!([]), json!(null)] {
+        let params = json!({
+            "cwd": "/work",
+            "provider": "deepseek-official",
+            "model": "deepseek-flash",
+            "approvalRequests": bad
+        });
+        let error = server
+            .handle_request("initialize", &params)
+            .expect_err("non-boolean approvalRequests");
+        assert_eq!(error, "initialize approvalRequests must be a boolean");
+    }
+    initialize(&server, &json!({ "approvalRequests": true })).expect("initialized");
+    assert!(
+        *polls.lock().expect("polls lock") >= 2,
+        "initialize polls until pending settles"
+    );
+
+    // An exhausted budget still answers the handshake after the wait.
+    let timeout_polls = Arc::new(std::sync::Mutex::new(0_usize));
+    let timeout_sink = Arc::clone(&timeout_polls);
+    let stubborn = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        if service == fr_wire::services::mcp_manager::SERVICE_NAME
+            && method == fr_wire::services::mcp_manager::METHOD_WHEN_SETTLED
+        {
+            *timeout_sink.lock().expect("polls lock") += 1;
+            return Ok(json!({ "pending": ["slow-server"] }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with_config(
+        stubborn,
+        Config {
+            max_tokens_as_success: false,
+            startup_wait_ms: 20,
+        },
+    );
+    initialize(&server, &json!({})).expect("the handshake still answers");
+    assert!(
+        *timeout_polls.lock().expect("polls lock") >= 2,
+        "the budget is polled before it expires"
+    );
+}
+
+/// Builds the time-zone test server and its recorded service calls.
+fn zone_server() -> (Arc<Server>, Calls) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        if let Some(reply) = time_ok(service, method, payload) {
+            return Ok(reply);
+        }
+        calls_sink
+            .lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    (server, calls)
+}
+
+#[test]
+fn prompt_records_the_canonical_time_zone_and_rejects_invalid_before_creating() {
+    let (server, calls) = zone_server();
+    for (session, params) in [
+        (
+            "explicit",
+            json!({
+                "sessionId": "explicit",
+                "contentBlocks": [{ "type": "text", "text": "hi" }],
+                "timeZone": "US/Eastern"
+            }),
+        ),
+        (
+            "sampled",
+            json!({
+                "sessionId": "sampled",
+                "contentBlocks": [{ "type": "text", "text": "hi" }]
+            }),
+        ),
+    ] {
+        let _ = session;
+        server
+            .handle_request("session/prompt", &params)
+            .expect("prompt queues");
+    }
+    let source_of = |session: &str| {
+        let recorded = calls.lock().expect("calls lock").clone();
+        recorded
+            .iter()
+            .find(|(service, method, payload)| {
+                service == AGENT
+                    && *method == fr_wire::services::agent::METHOD_FOLLOWUP
+                    && payload["sessionId"] == json!(session)
+            })
+            .map(|(_, _, payload)| payload["message"]["source"].clone())
+            .expect("followup call")
+    };
+    assert_eq!(
+        source_of("explicit"),
+        json!({ "kind": "user", "clientTimeZone": "America/New_York" })
+    );
+    assert_eq!(
+        source_of("sampled"),
+        json!({ "kind": "user", "clientTimeZone": "Asia/Shanghai" })
+    );
+    let before = calls.lock().expect("calls lock").len();
+    for (method, params, expected) in [
+        (
+            "session/prompt",
+            json!({
+                "sessionId": "bad-zone",
+                "contentBlocks": [{ "type": "text", "text": "hi" }],
+                "timeZone": "CST"
+            }),
+            "timeZone must be UTC or a valid IANA Area/Location name: \"CST\"",
+        ),
+        (
+            "session/prompt",
+            json!({
+                "sessionId": "bad-zone",
+                "contentBlocks": [{ "type": "text", "text": "hi" }],
+                "timeZone": 8
+            }),
+            "session/prompt timeZone must be a string",
+        ),
+        (
+            "session/query",
+            json!({
+                "sessionId": "bad-zone",
+                "contentBlocks": [{ "type": "text", "text": "hi" }],
+                "timeZone": "CST"
+            }),
+            "timeZone must be UTC or a valid IANA Area/Location name: \"CST\"",
+        ),
+    ] {
+        let error = server
+            .handle_request(method, &params)
+            .expect_err("invalid time zone");
+        assert_eq!(error, expected);
+    }
+    let after = calls.lock().expect("calls lock").clone();
+    assert_eq!(
+        before,
+        after.len(),
+        "invalid zones refuse before creating or queueing anything"
+    );
+}
+
+/// Builds the resume test server over its recording link.
+fn resume_server() -> (Arc<Server>, Calls) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        calls_sink
+            .lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == fr_wire::services::session_persistence::SERVICE_NAME
+            && method == fr_wire::services::session_persistence::METHOD_PERSISTED_LIST
+        {
+            return Ok(json!({ "sessions": [
+                { "header": { "id": "child", "origin": "subagent" } },
+                { "header": { "id": "saved", "origin": "user" } }
+            ] }));
+        }
+        if service == fr_wire::services::permission_presets::SERVICE_NAME
+            && method == fr_wire::services::permission_presets::METHOD_SET
+        {
+            if payload["name"] == json!("denied") {
+                return Err("permission preset write failed".to_owned());
+            }
+            return Ok(json!({}));
+        }
+        if service == fr_wire::services::permission_presets::SERVICE_NAME
+            && method == fr_wire::services::permission_presets::METHOD_RESOLVE
+        {
+            if payload["name"] == json!("unknown") {
+                return Err("unknown permission preset \"unknown\"".to_owned());
+            }
+            return Ok(
+                json!({ "name": payload["name"], "sandbox": "danger-full-access", "approval": "never" }),
+            );
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_RESUME {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    (server, calls)
+}
+
+#[test]
+fn resume_applies_permission_mode_and_validates_wire_params() {
+    let (server, calls) = resume_server();
+    assert_resume_wire_refusals(&server, &calls);
+    assert_failed_preset_write_is_retryable(&server, &calls);
+    server
+        .handle_request(
+            "session/resume",
+            &json!({ "sessionId": "saved", "permissionMode": "danger-full-access" }),
+        )
+        .expect("resume with permission mode");
+    let recorded = calls.lock().expect("calls lock").clone();
+    let position = |service: &str, method: u32, session_key: &str, session: &str| {
+        recorded
+            .iter()
+            .position(|(seen, seen_method, payload)| {
+                seen == service && *seen_method == method && payload[session_key] == json!(session)
+            })
+            .unwrap_or_else(|| panic!("missing {service}#{method} for {session}: {recorded:?}"))
+    };
+    let resolve = position(
+        fr_wire::services::permission_presets::SERVICE_NAME,
+        fr_wire::services::permission_presets::METHOD_RESOLVE,
+        "name",
+        "danger-full-access",
+    );
+    let resume = position(
+        AGENT,
+        fr_wire::services::agent::METHOD_RESUME,
+        "sessionId",
+        "saved",
+    );
+    let set = position(
+        fr_wire::services::permission_presets::SERVICE_NAME,
+        fr_wire::services::permission_presets::METHOD_SET,
+        "session",
+        "saved",
+    );
+    assert!(
+        resolve < resume && resume < set,
+        "resolve, resume, then set: {recorded:?}"
+    );
+    assert_eq!(recorded[set].2["name"], json!("danger-full-access"));
+}
+
+/// The wire-boundary refusals never open history.
+fn assert_resume_wire_refusals(server: &Server, calls: &Calls) {
+    for (params, expected) in [
+        (
+            json!({ "sessionId": "saved", "permission_mode": "read-only" }),
+            "unknown session/resume parameter \"permission_mode\"; expected sessionId and optional permissionMode",
+        ),
+        (
+            json!({ "sessionId": "saved", "permissionMode": "" }),
+            "session/resume permissionMode must be a non-empty string",
+        ),
+        (
+            json!({ "sessionId": "saved", "permissionMode": null }),
+            "session/resume permissionMode must be a non-empty string",
+        ),
+        (
+            json!({ "sessionId": "saved", "permissionMode": 17 }),
+            "session/resume permissionMode must be a non-empty string",
+        ),
+        (
+            json!({ "sessionId": "child" }),
+            "subagent session \"child\" cannot be resumed directly; resume its root session instead",
+        ),
+    ] {
+        let error = server
+            .handle_request("session/resume", &params)
+            .expect_err("refusal");
+        assert_eq!(error, expected);
+    }
+    let error = server
+        .handle_request(
+            "session/resume",
+            &json!({ "sessionId": "saved", "permissionMode": "unknown" }),
+        )
+        .expect_err("unknown preset");
+    assert!(error.contains("unknown permission preset"), "{error}");
+    let recorded = calls.lock().expect("calls lock");
+    let resumed = recorded
+        .iter()
+        .any(|(_, method, _)| *method == fr_wire::services::agent::METHOD_RESUME);
+    let snapshot = recorded.clone();
+    drop(recorded);
+    assert!(!resumed, "refusals never open history: {snapshot:?}");
+}
+
+/// A failed preset write during resume disposes the restored Agent and
+/// leaves the session retryable.
+fn assert_failed_preset_write_is_retryable(server: &Server, calls: &Calls) {
+    let error = server
+        .handle_request(
+            "session/resume",
+            &json!({ "sessionId": "broken", "permissionMode": "denied" }),
+        )
+        .expect_err("preset write failure");
+    assert!(error.contains("permission preset write failed"), "{error}");
+    server
+        .handle_request("session/resume", &json!({ "sessionId": "broken" }))
+        .expect("a failed preset write leaves the session retryable");
+    let recorded = calls.lock().expect("calls lock").clone();
+    let disposed = recorded.iter().any(|(service, method, payload)| {
+        service == AGENT
+            && *method == fr_wire::services::agent::METHOD_DISPOSE
+            && payload["sessionId"] == json!("broken")
+    });
+    assert!(
+        disposed,
+        "the failed restore disposes its Agent: {recorded:?}"
+    );
+    let resumes = recorded
+        .iter()
+        .filter(|(_, method, payload)| {
+            *method == fr_wire::services::agent::METHOD_RESUME
+                && payload["sessionId"] == json!("broken")
+        })
+        .count();
+    assert_eq!(resumes, 2, "the retry opens the session again");
+}
+
+/// Builds the query test server over its recording link.
+fn query_server() -> (Arc<Server>, Calls) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        if let Some(reply) = time_ok(service, method, payload) {
+            return Ok(reply);
+        }
+        calls_sink
+            .lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": true }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        if service == fr_wire::services::attachments::SERVICE_NAME
+            && method == fr_wire::services::attachments::METHOD_SAVE_IMAGES
+        {
+            return Ok(json!({ "refs": [{ "id": "r1" }] }));
+        }
+        if service == fr_wire::services::commands::SERVICE_NAME
+            && method == fr_wire::services::commands::METHOD_LIST
+        {
+            return Ok(json!({ "commands": [
+                { "name": "plan", "definitionId": "fr-command-plan", "description": "Plan" },
+                { "name": "permission", "definitionId": "fr-command-permission", "description": "Permission" },
+                { "name": "compact", "definitionId": "fr-command-compact", "description": "Compact" }
+            ] }));
+        }
+        if service == fr_wire::services::commands::SERVICE_NAME
+            && method == fr_wire::services::commands::METHOD_EXECUTE
+        {
+            if payload["rawInput"] == json!("/permission ghost") {
+                return Ok(json!({ "matched": false }));
+            }
+            return Ok(json!({
+                "matched": true,
+                "commandId": "cmd-1",
+                "result": { "kind": "success", "text": "mode enabled" }
+            }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    (server, calls)
+}
+
+#[test]
+fn query_runs_native_commands_and_preserves_prompt_blocks() {
+    let (server, calls) = query_server();
+    assert_query_command_branch(&server, &calls);
+    assert_query_prompt_branch(&server, &calls);
+    assert_query_validation_errors(&server);
+}
+
+/// One `/plan` query with an encoded image runs through the command branch.
+fn assert_query_command_branch(server: &Server, calls: &Calls) {
+    let reply = server
+        .handle_request(
+            "session/query",
+            &json!({
+                "sessionId": "s",
+                "contentBlocks": [
+                    { "type": "text", "text": "/plan Design" },
+                    { "type": "image", "data": "AA", "mimeType": "image/png", "name": "p.png" }
+                ]
+            }),
+        )
+        .expect("command query");
+    assert_eq!(reply["kind"], json!("command"));
+    assert_eq!(reply["execution"]["commandId"], json!("cmd-1"));
+    assert_eq!(reply["execution"]["result"]["kind"], json!("success"));
+    let recorded = calls.lock().expect("calls lock").clone();
+    let execute = recorded
+        .iter()
+        .find(|(service, method, _)| {
+            service == fr_wire::services::commands::SERVICE_NAME
+                && *method == fr_wire::services::commands::METHOD_EXECUTE
+        })
+        .expect("execute call");
+    assert_eq!(execute.2["agent"], json!("s"));
+    assert_eq!(execute.2["rawInput"], json!("/plan Design"));
+    assert_eq!(
+        execute.2["attachments"],
+        json!([{ "type": "image", "attachment": { "id": "r1" } }])
+    );
+    let followed = recorded.iter().any(|(service, method, _)| {
+        service == AGENT && *method == fr_wire::services::agent::METHOD_FOLLOWUP
+    });
+    assert!(!followed, "the command branch never queues a prompt");
+}
+
+/// Ordinary input keeps its order, zone, and unknown-command prompt path.
+fn assert_query_prompt_branch(server: &Server, calls: &Calls) {
+    server
+        .handle_request(
+            "session/query",
+            &json!({
+                "sessionId": "p",
+                "contentBlocks": [
+                    { "type": "text", "text": "first" },
+                    { "type": "text", "text": "second" }
+                ],
+                "timeZone": "US/Eastern"
+            }),
+        )
+        .expect("prompt query");
+    server
+        .handle_request(
+            "session/query",
+            &json!({
+                "sessionId": "u",
+                "contentBlocks": [{ "type": "text", "text": "/unknown" }]
+            }),
+        )
+        .expect("unknown command stays a prompt");
+    let recorded = calls.lock().expect("calls lock").clone();
+    let followup = |session: &str| {
+        recorded
+            .iter()
+            .find(|(service, method, payload)| {
+                service == AGENT
+                    && *method == fr_wire::services::agent::METHOD_FOLLOWUP
+                    && payload["sessionId"] == json!(session)
+            })
+            .map(|(_, _, payload)| payload["message"].clone())
+            .expect("followup")
+    };
+    let message = followup("p");
+    assert_eq!(
+        message["content"],
+        json!([{ "type": "text", "text": "first" }, { "type": "text", "text": "second" }])
+    );
+    assert_eq!(
+        message["source"],
+        json!({ "kind": "user", "clientTimeZone": "America/New_York" })
+    );
+    assert_eq!(
+        followup("u")["content"],
+        json!([{ "type": "text", "text": "/unknown" }])
+    );
+}
+
+/// Dispatch-level refusals stay verbatim.
+fn assert_query_validation_errors(server: &Server) {
+    for (params, expected) in [
+        (
+            json!({ "sessionId": "s", "contentBlocks": [] }),
+            "session/query requires a non-empty contentBlocks array",
+        ),
+        (
+            json!({ "sessionId": "", "contentBlocks": [{ "type": "text", "text": "x" }] }),
+            "session/query requires a non-empty sessionId and contentBlocks, with an optional timeZone",
+        ),
+        (
+            json!({ "sessionId": "s", "contentBlocks": [{ "type": "text", "text": "x" }], "extra": 1 }),
+            "session/query requires a non-empty sessionId and contentBlocks, with an optional timeZone",
+        ),
+        (
+            json!({ "sessionId": "s", "contentBlocks": [{ "type": "text", "text": "x" }], "timeZone": 8 }),
+            "session/query timeZone must be a string",
+        ),
+        (
+            json!({ "sessionId": "s", "contentBlocks": [{ "type": "text", "text": "  " }] }),
+            "session/query requires non-blank text or non-text content",
+        ),
+        (
+            json!({ "sessionId": "s", "contentBlocks": [{ "type": "text", "text": "/permission ghost" }] }),
+            "The selected command is unavailable in this SDK profile",
+        ),
+    ] {
+        let error = server
+            .handle_request("session/query", &params)
+            .expect_err("invalid query");
+        assert_eq!(error, expected);
+    }
+}

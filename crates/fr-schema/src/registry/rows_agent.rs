@@ -1,9 +1,9 @@
 use super::{
-    MAX_SAFE_INTEGER, boolean_default_property, integer_property, number_property, object,
-    optional_any_array_property, optional_any_number_property, optional_boolean_property,
-    optional_enum_property, optional_integer_property, optional_string_array_property,
-    optional_string_property, optional_unbounded_number_property, required_integer_property,
-    required_string_property, string_property,
+    MAX_SAFE_INTEGER, MAX_TIMER_DELAY_MS_I64, boolean_default_property, integer_property,
+    number_property, object, optional_any_array_property, optional_any_number_property,
+    optional_boolean_property, optional_enum_property, optional_integer_property,
+    optional_string_array_property, optional_string_property, optional_unbounded_number_property,
+    required_integer_property, required_string_property, string_property,
 };
 use crate::schema::Properties;
 use crate::schema::Property;
@@ -322,17 +322,28 @@ pub(super) fn acp_row() -> Schema {
     ])
 }
 
-/// The `fr-sdk` row (the dsh sdk-jsonrpc-server `JsonRpcConfig` 1:1): the
-/// one deployment key reporting max-token termination as an accepted
-/// result. The schema default stays false (the dsh
-/// `Schema.boolean().default(false)` twin); the shipped sdk bundle maps
-/// the environment variable the Q1A way (PRD decision 48).
+/// The `fr-sdk` row (the dsh sdk-jsonrpc-server `JsonRpcConfig` 1:1):
+/// the deployment key reporting max-token termination as an accepted
+/// result (default false, the dsh `Schema.boolean().default(false)`
+/// twin; the shipped sdk bundle maps the environment variable the Q1A
+/// way, PRD decision 48) plus the bounded `initialize` startup wait
+/// (`startup-wait-ms`, natural up to the dsh `MAX_TIMER_DELAY_MS`,
+/// default 0).
 pub(super) fn sdk_row() -> Schema {
-    object(vec![boolean_default_property(
-        "max-tokens-as-success",
-        false,
-        "Report max-token turn/subagent termination as a successful SDK result.",
-    )])
+    object(vec![
+        boolean_default_property(
+            "max-tokens-as-success",
+            false,
+            "Report max-token turn/subagent termination as a successful SDK result.",
+        ),
+        integer_property(
+            "startup-wait-ms",
+            0,
+            Some(MAX_TIMER_DELAY_MS_I64),
+            0,
+            "Longest initialize wait, in milliseconds, for startup work (MCP first connections) that finishes after Loader settlement; 0 skips it.",
+        ),
+    ])
 }
 
 /// The `fr-tui` row (the dsh `TuiConfig.showReasoning` twin at the pinned

@@ -124,7 +124,7 @@ fn sdk_rail_pins_the_max_tokens_deployment_key() {
         .iter()
         .map(|property| property.name.as_str())
         .collect();
-    assert_eq!(names, ["max-tokens-as-success"]);
+    assert_eq!(names, ["max-tokens-as-success", "startup-wait-ms"]);
     // The schema default stays false (the dsh Schema.default(false)
     // twin); the shipped sdk bundle maps the environment variable the
     // Q1A way on top.
@@ -140,6 +140,13 @@ fn sdk_rail_pins_the_max_tokens_deployment_key() {
     let violations = validate(schema, &serde_json::json!({"max-tokens-as-success": "yes"}));
     assert_eq!(violations.len(), 1, "{violations:?}");
     let violations = validate(schema, &serde_json::json!({"max-tokens-as-success": true}));
+    assert_eq!(violations.len(), 0, "{violations:?}");
+    let violations = validate(
+        schema,
+        &serde_json::json!({"startup-wait-ms": 2_147_483_648_u64}),
+    );
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    let violations = validate(schema, &serde_json::json!({"startup-wait-ms": 0}));
     assert_eq!(violations.len(), 0, "{violations:?}");
 }
 
