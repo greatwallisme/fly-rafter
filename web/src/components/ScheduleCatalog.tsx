@@ -3,12 +3,13 @@
  * `schedMetadata`/`schedNextRunRelative`/`schedDeleteButton` geometry;
  * the earlier provenance).
  *
- * The catalog consumes `schedule/catalog` + `$events schedule/changed`
- * superseding re-reads (the dsh `createCatalogSource` invalidate arm)
- * and deletes through `schedule/delete` with the in-flight disabled
- * state. The popover's clock ticks only while it is open (the dsh
- * one-second interval arm). Errors render as status rows verbatim — no
- * fabricated rows.
+ * The catalog consumes `schedule/catalog` (the bare entry array) +
+ * `$events schedule/changed` superseding re-reads (the dsh
+ * `createCatalogSource` invalidate arm) and deletes through the 0.4
+ * `schedule/edit` `{id, action:'delete'}` face with the in-flight
+ * disabled state. The popover's clock ticks only while it is open (the
+ * dsh one-second interval arm). Errors render as status rows verbatim —
+ * no fabricated rows.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react'
@@ -18,7 +19,7 @@ import {
   formatScheduleRelative,
   orderScheduleRecords,
   scheduleCatalog,
-  scheduleDelete,
+  scheduleEdit,
   scheduleTaskName,
   type ScheduleCatalogEntry,
 } from '../api/schedule.ts'
@@ -45,7 +46,7 @@ export function useScheduleCatalog(
   error: string | undefined
   deleting: readonly string[]
   refresh: () => Promise<void>
-  remove: (sessionId: string, id: string) => Promise<boolean>
+  remove: (id: string) => Promise<boolean>
 } {
   const [records, setRecords] = useState<readonly ScheduleCatalogEntry[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -77,12 +78,12 @@ export function useScheduleCatalog(
     return events.subscribeChanged(() => { void refresh() })
   }, [events, refresh])
 
-  const remove = useCallback(async (sessionId: string, id: string) => {
+  const remove = useCallback(async (id: string) => {
     if (deleting.includes(id)) return false
     setDeleting((current) => [...current, id])
     try {
-      const outcome = await scheduleDelete(rpc, sessionId, id)
-      if (!outcome.deleted) {
+      const outcome = await scheduleEdit(rpc, { id, action: 'delete' })
+      if (!('deleted' in outcome) || outcome.deleted !== true) {
         setDeleting((current) => current.filter((row) => row !== id))
         return false
       }
@@ -120,7 +121,7 @@ export interface ScheduleCatalogViewProps {
   rootRef: React.Ref<HTMLDivElement>
   onToggle: () => void
   onRetry: () => void
-  onDelete: (sessionId: string, id: string) => void
+  onDelete: (id: string) => void
 }
 
 /** The header trigger + popover (the sample geometry; the clock sample
@@ -191,7 +192,7 @@ export function ScheduleCatalogView(props: ScheduleCatalogViewProps): JSX.Elemen
                       aria-label={`删除 ${scheduleTaskName(record)}`}
                       title={deleting.includes(record.id) ? '删除中' : '删除'}
                       disabled={deleting.includes(record.id)}
-                      onClick={() => onDelete(record.sessionId, record.id)}
+                      onClick={() => onDelete(record.id)}
                     >
                       <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4h9M5.5 4V2.8h3V4M3.5 4l.6 7.2h5.8l.6-7.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
                     </button>
@@ -254,7 +255,7 @@ export function ScheduleCatalog(props: {
         setOpen((current) => !current)
       }}
       onRetry={() => { void refresh() }}
-      onDelete={(sessionId, id) => { void remove(sessionId, id) }}
+      onDelete={(id) => { void remove(id) }}
     />
   )
 }

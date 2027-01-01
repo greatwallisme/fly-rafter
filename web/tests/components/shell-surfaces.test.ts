@@ -466,7 +466,8 @@ describe('schedule catalog row model (B4 source)', () => {
       title: 'Reminder',
       prompt: 'go',
       scheduledAt: '2026-12-01T00:00:00Z',
-      sessionId: 's1',
+      target: { kind: 'session', sessionId: 's1' },
+      involvedSessionIds: ['s1'],
       status: 'active',
     }
     expect(entry.status).toBe('active')

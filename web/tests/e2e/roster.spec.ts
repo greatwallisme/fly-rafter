@@ -142,7 +142,7 @@ test('item 7: every roster namespace answers over /api (not invocation-unavailab
     const calls: readonly (readonly [string, Record<string, unknown>])[] = [
       ['workspace/baseline', {}],
       ['workspaceFiles/list', { workspaceFileScopeId: 'probe-session', location: { path: '/' } }],
-      ['schedule/list', { sessionId: 'probe-session' }],
+      ['schedule/list', {}],
       ['schedule/catalog', {}],
       ['terminal/environment', { agentId: 'probe' }],
       ['terminal/list', { sessionId: 'probe' }],

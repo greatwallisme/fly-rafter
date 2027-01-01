@@ -1300,15 +1300,30 @@ pub fn schedule_dispatch(services: &dyn Services, method: &str, args: &Value) ->
             },
             json!({ "request": args }),
         ),
-        "list" => {
-            if let Some(session_id) = args.get("sessionId").and_then(Value::as_str) {
-                // Compatibility shim for the pre-0.4 web client: list this
-                // session's active tasks in the old `{records}` shape.
-                return Some(call_schedule_compat_list(services, session_id));
+        "list" => forward(schedule_wire::METHOD_LIST, json!({ "request": args })),
+        "catalog" => {
+            // The service wire frames the catalog as `{entries}`; the dsh
+            // 0.4 Remote face answers the bare entry array.
+            match call_schedule(services, schedule_wire::METHOD_CATALOG, &json!({})) {
+                RpcResult::Ok(success) => Some(
+                    success
+                        .value
+                        .as_ref()
+                        .and_then(|reply| reply.get("entries"))
+                        .map_or_else(
+                            || {
+                                RpcResult::failure(RpcError::new(
+                                    fr_wire::web_rpc::CODE_INTERNAL,
+                                    "schedule catalog reply lacks entries",
+                                    json!({}),
+                                ))
+                            },
+                            |entries| RpcResult::value(entries.clone()),
+                        ),
+                ),
+                failure @ RpcResult::Err(_) => Some(failure),
             }
-            forward(schedule_wire::METHOD_LIST, json!({ "request": args }))
         }
-        "catalog" => forward(schedule_wire::METHOD_CATALOG, json!({})),
         "view" => forward(
             schedule_wire::METHOD_VIEW,
             json!({ "id": args.get("id").cloned().unwrap_or(Value::Null) }),
@@ -1323,7 +1338,6 @@ pub fn schedule_dispatch(services: &dyn Services, method: &str, args: &Value) ->
             }
             forward(schedule_wire::METHOD_HISTORY, document)
         }
-        "delete" => Some(call_schedule_compat_delete(services, args)),
         "deleteInactive" => forward(schedule_wire::METHOD_DELETE_INACTIVE, json!({})),
         "run" => forward(
             schedule_wire::METHOD_RUN,
@@ -1331,65 +1345,6 @@ pub fn schedule_dispatch(services: &dyn Services, method: &str, args: &Value) ->
         ),
         "deliveryLimits" => forward(schedule_wire::METHOD_DELIVERY_LIMITS, json!({})),
         _ => None,
-    }
-}
-
-/// Compatibility list for the pre-0.4 web client: active Host tasks whose
-/// target Session is `session_id`, in the old `{records}` wrapper.
-fn call_schedule_compat_list(services: &dyn Services, session_id: &str) -> RpcResult {
-    match services.call(
-        schedule_wire::SERVICE_NAME,
-        schedule_wire::METHOD_LIST,
-        &json!({ "request": { "active": true } }),
-    ) {
-        Ok(reply) => {
-            let records: Vec<Value> = reply
-                .get("items")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|item| {
-                    item.pointer("/target/sessionId").and_then(Value::as_str) == Some(session_id)
-                })
-                .cloned()
-                .collect();
-            RpcResult::value(json!({ "records": records }))
-        }
-        Err(error) => RpcResult::failure(RpcError::new(
-            fr_wire::web_rpc::CODE_INTERNAL,
-            error,
-            json!({}),
-        )),
-    }
-}
-
-/// Compatibility delete for the pre-0.4 web client: the old
-/// `{id, deleted, code?}` value shape over the new edit action.
-fn call_schedule_compat_delete(services: &dyn Services, args: &Value) -> RpcResult {
-    let id = args.get("id").cloned().unwrap_or(Value::Null);
-    match services.call(
-        schedule_wire::SERVICE_NAME,
-        schedule_wire::METHOD_EDIT,
-        &json!({ "request": { "id": id, "action": "delete" } }),
-    ) {
-        Ok(reply) => {
-            if reply.get("deleted").and_then(Value::as_bool) == Some(true) {
-                RpcResult::value(
-                    json!({ "id": reply.get("id").cloned().unwrap_or(Value::Null), "deleted": true }),
-                )
-            } else if reply.get("code").and_then(Value::as_str) == Some("schedule_not_found") {
-                RpcResult::value(
-                    json!({ "id": id, "deleted": false, "code": "schedule_not_found" }),
-                )
-            } else {
-                RpcResult::value(reply)
-            }
-        }
-        Err(error) => RpcResult::failure(RpcError::new(
-            fr_wire::web_rpc::CODE_INTERNAL,
-            error,
-            json!({}),
-        )),
     }
 }
 

@@ -1,17 +1,17 @@
-/** The schedule api surface (W4-b; appendix v3 §8.5 row 5).
+/** The schedule api surface (the dsh 0.4 Host-wide `@Remote` faces).
  *
- * The five `@Remote` faces compose the transport `rpc.call('/api', …)`
- * with the dsh `{args}` wrapper; the replies are the domain value shapes
- * (including the `{code}` refusal values — `delete`'s not-found and
- * `history`'s cursor miss are values, not errors). Errors raise
- * `ApiError` verbatim; a failed call never fabricates a catalog row.
+ * Every helper composes the transport `rpc.call('/api', …)` with the dsh
+ * `{args}` wrapper; the replies are the domain value shapes (including
+ * `{code}` refusal values — `edit`'s delete miss/conflict and `history`'s
+ * cursor miss are values, not errors). Errors raise `ApiError` verbatim;
+ * a failed call never fabricates a catalog row.
  */
 
 import { callApi } from './rpc.ts'
 import type { RpcCaller } from '../transport/rpc.ts'
 
-/** One durable reminder record (the dsh `ScheduleRecord` union: the six
- * rule kinds over the canonical stored target). */
+/** One durable reminder record (the dsh `ScheduleRecord` union: the
+ * current `rrule` kind plus the legacy stored rule kinds). */
 export type ScheduleRecord =
   | { readonly id: string, readonly kind: 'after', readonly title: string, readonly prompt: string, readonly afterSeconds: number, readonly scheduledAt: string }
   | { readonly id: string, readonly kind: 'at', readonly title: string, readonly prompt: string, readonly scheduledAt: string }
@@ -19,19 +19,39 @@ export type ScheduleRecord =
   | { readonly id: string, readonly kind: 'daily', readonly title: string, readonly prompt: string, readonly time: string, readonly timeZone: string, readonly scheduledAt: string }
   | { readonly id: string, readonly kind: 'weekly', readonly title: string, readonly prompt: string, readonly time: string, readonly timeZone: string, readonly weekdays: readonly number[], readonly scheduledAt: string }
   | { readonly id: string, readonly kind: 'cron', readonly title: string, readonly prompt: string, readonly expression: string, readonly timeZone: string, readonly scheduledAt: string }
+  | { readonly id: string, readonly kind: 'rrule', readonly title: string, readonly prompt: string, readonly rrule: string, readonly scheduledAt: string }
 
 /** One durable delivery acknowledgment (dsh `ScheduleDeliveryReceipt`). */
 export interface ScheduleDeliveryReceipt {
   readonly scheduledAt: string
   readonly deliveredAt: string
   readonly messageId: string
+  readonly targetSessionId: string
 }
 
+/** Values used when a target creates a Session (dsh `ScheduleSessionCreateSpec`). */
+export interface ScheduleSessionCreateSpec {
+  readonly workspaceId?: string
+  readonly cwd?: string
+  readonly agentPreset?: string
+}
+
+/** The stored delivery destination (dsh `ScheduleTarget`). */
+export type ScheduleTarget =
+  | { readonly kind: 'session', readonly sessionId: string }
+  | { readonly kind: 'new_once', readonly sessionId: string, readonly create?: ScheduleSessionCreateSpec }
+  | { readonly kind: 'new', readonly create?: ScheduleSessionCreateSpec }
+
 /** One catalog entry (dsh `ScheduleCatalogEntry`): the record plus its
- * binding, its status, and the optional latest receipt. */
+ * delivery target, involved sessions, status, and optional metadata. */
 export type ScheduleCatalogEntry = ScheduleRecord & {
-  readonly sessionId: string
-  readonly status: 'active' | 'inactive'
+  readonly target: ScheduleTarget
+  readonly involvedSessionIds: readonly string[]
+  readonly status: 'active' | 'paused' | 'ended'
+  readonly createdAt?: string
+  readonly updatedAt?: string
+  readonly executionActive?: true
+  readonly deliveryFloorEndsAt?: string
   readonly lastDelivery?: ScheduleDeliveryReceipt
 }
 
@@ -64,32 +84,63 @@ export type ScheduleDeliveryHistoryMiss = {
   readonly code: 'schedule_not_found' | 'delivery_cursor_not_found'
 }
 
-/** One session's active records (dsh `list`; storage order). */
-export async function scheduleList(
-  rpc: RpcCaller,
-  sessionId: string,
-): Promise<readonly ScheduleRecord[]> {
-  const value = await callApi<{ records: readonly ScheduleRecord[] }>(
-    rpc, 'schedule/list', { sessionId },
-  )
-  return value.records
+/** The Host-wide task list request (dsh `ScheduleListRequest`). */
+export interface ScheduleListRequest {
+  readonly active?: boolean
+  readonly limit?: number
+  readonly offset?: number
 }
 
-/** The host catalog (dsh `catalog`; scheduledAt then id order). */
+/** One page of the Host-wide task list (dsh `ScheduleListResult`). */
+export interface ScheduleListResult {
+  readonly items: readonly ScheduleCatalogEntry[]
+  readonly shown: number
+  readonly total: number
+  readonly limit: number
+  readonly offset: number
+}
+
+/** Fields changed together by one atomic update (dsh `SchedulePatch`). */
+export interface SchedulePatch {
+  readonly title?: string
+  readonly prompt?: string
+  readonly timing?: unknown
+  readonly target?: unknown
+  readonly active?: boolean
+}
+
+/** One task edit request (dsh `ScheduleEditRequest`). */
+export type ScheduleEditRequest =
+  | { readonly id: string, readonly action: 'update', readonly patch: SchedulePatch, readonly expectedUpdatedAt?: string }
+  | { readonly id: string, readonly action: 'delete', readonly expectedUpdatedAt?: string }
+
+/** One task edit result (dsh `ScheduleEditResult`): the updated entry, the
+ * delete outcome, a lookup miss, or a conflict — never a throw. */
+export type ScheduleEditResult =
+  | ScheduleCatalogEntry
+  | { readonly id: string, readonly deleted: true }
+  | { readonly id: string, readonly code: 'schedule_not_found' }
+  | { readonly id: string, readonly code: 'schedule_conflict' }
+
+/** Reads one page of Host tasks (dsh `list`; no Session activation). */
+export async function scheduleList(
+  rpc: RpcCaller,
+  request: ScheduleListRequest = {},
+): Promise<ScheduleListResult> {
+  return await callApi<ScheduleListResult>(rpc, 'schedule/list', { ...request })
+}
+
+/** Reads every Host task (dsh `catalog`; a bare entry array). */
 export async function scheduleCatalog(
   rpc: RpcCaller,
 ): Promise<readonly ScheduleCatalogEntry[]> {
-  const value = await callApi<{ entries: readonly ScheduleCatalogEntry[] }>(
-    rpc, 'schedule/catalog', {},
-  )
-  return value.entries
+  return await callApi<readonly ScheduleCatalogEntry[]>(rpc, 'schedule/catalog', {})
 }
 
 /** One task's saved deliveries (dsh `history`; the refusal values
  * return as the miss shape, not a throw). */
 export async function scheduleHistory(
   rpc: RpcCaller,
-  sessionId: string,
   id: string,
   limit: number,
   before?: string,
@@ -97,20 +148,28 @@ export async function scheduleHistory(
   return await callApi<ScheduleDeliveryHistoryPage | ScheduleDeliveryHistoryMiss>(
     rpc,
     'schedule/history',
-    { sessionId, id, limit, ...(before === undefined ? {} : { before }) },
+    { id, limit, ...(before === undefined ? {} : { before }) },
   )
 }
 
-/** Deletes one task (dsh `delete`; the not-found value returns as the
- * value shape). */
-export async function scheduleDelete(
+/** Updates or deletes one task (dsh `edit`; the delete outcome, lookup
+ * miss, and conflict return as value shapes, not throws). */
+export async function scheduleEdit(
   rpc: RpcCaller,
-  sessionId: string,
-  id: string,
-): Promise<{ readonly id: string, readonly deleted: boolean, readonly code?: string }> {
-  return await callApi<{ readonly id: string, readonly deleted: boolean, readonly code?: string }>(
-    rpc, 'schedule/delete', { sessionId, id },
-  )
+  request: ScheduleEditRequest,
+): Promise<ScheduleEditResult> {
+  return await callApi<ScheduleEditResult>(rpc, 'schedule/edit', { ...request })
+}
+
+/** The Session a catalog entry delivers to (dsh `taskSessionId`): the
+ * reusable target Session, or the latest per-execution Session for a `new`
+ * target. */
+export function scheduleTargetSessionId(
+  entry: Pick<ScheduleCatalogEntry, 'target' | 'lastDelivery'>,
+): string | undefined {
+  return entry.target.kind === 'new'
+    ? entry.lastDelivery?.targetSessionId
+    : entry.target.sessionId
 }
 
 /** Names one record from its stored title (dsh `taskName`). */
@@ -138,6 +197,42 @@ export function formatScheduleFrequency(record: ScheduleRecord): string {
       return `每周${record.weekdays.map(weekdayName).join('、')} ${record.time.replace(/\.\d+$/, '').replace(/:00$/, '')}`
     case 'cron':
       return `cron ${record.expression}`
+    case 'rrule':
+      return formatRruleFrequency(record.rrule)
+  }
+}
+
+/** One RRULE field map parsed from its content line (dsh `ruleFields`). */
+function rruleFields(rrule: string): Map<string, string> {
+  const line = /^RRULE:(.+)$/m.exec(rrule)?.[1] ?? ''
+  const fields = new Map<string, string>()
+  for (const field of line.split(';')) {
+    const separator = field.indexOf('=')
+    if (separator > 0) fields.set(field.slice(0, separator), field.slice(separator + 1))
+  }
+  return fields
+}
+
+/** Formats one stored RRULE record with the zh frequency copy (the guided
+ * kinds dsh `hostFrequencyKind` recognizes; everything else is `自定义`). */
+function formatRruleFrequency(rrule: string): string {
+  const fields = rruleFields(rrule)
+  if (fields.has('COUNT') || fields.has('UNTIL') || fields.has('BYSECOND')) return '自定义'
+  const interval = fields.get('INTERVAL')
+  const every = interval !== undefined && interval !== '1' ? `每 ${interval} ` : '每'
+  switch (fields.get('FREQ')) {
+    case 'MINUTELY':
+      return interval === undefined || interval === '1' ? '每分钟' : `每 ${interval} 分钟`
+    case 'HOURLY':
+      return interval === undefined || interval === '1' ? '每小时' : `每 ${interval} 小时`
+    case 'DAILY':
+      return `${every}天`
+    case 'WEEKLY':
+      return `${every}周`
+    case 'MONTHLY':
+      return `${every}个月`
+    default:
+      return '自定义'
   }
 }
 

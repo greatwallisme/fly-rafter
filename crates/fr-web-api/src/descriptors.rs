@@ -106,7 +106,6 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("schedule", "view"),
     ("schedule", "history"),
     ("schedule", "edit"),
-    ("schedule", "delete"),
     ("schedule", "deleteInactive"),
     ("schedule", "run"),
     ("schedule", "deliveryLimits"),
@@ -688,7 +687,6 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
         ("schedule", "list") => Some((
             "unary",
             vec![
-                text("sessionId", false),
                 boolean("active", false),
                 integer("limit", false),
                 integer("offset", false),
@@ -699,16 +697,10 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
         ("schedule", "history") => Some((
             "unary",
             vec![
-                text("sessionId", false),
                 text("id", true),
                 integer("limit", true),
                 text("before", false),
             ],
-            false,
-        )),
-        ("schedule", "delete") => Some((
-            "unary",
-            vec![text("sessionId", true), text("id", true)],
             false,
         )),
         ("schedule", "edit") => Some((

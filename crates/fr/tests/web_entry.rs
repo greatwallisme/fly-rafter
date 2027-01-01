@@ -1254,41 +1254,37 @@ fn web_assembly_serves_the_schedule_face() {
         )
         .await;
         assert_eq!(catalog["result"]["ok"], true, "{catalog}");
-        let entries = catalog["result"]["value"]["entries"]
+        let entries = catalog["result"]["value"]
             .as_array()
-            .expect("the catalog entries");
+            .expect("the catalog entries answer a bare array");
         assert!(entries.is_empty(), "the cold catalog is empty: {catalog}");
         // The list rides the browser face (the five-`@Remote` set; the
-        // cold table answers no rows for an unbound session).
+        // cold table answers an empty page for an unbound session).
         let list = probe_until_named(
             &gateway,
             "probe-w4b-list",
             "schedule/list",
-            &serde_json::json!({ "sessionId": "probe-session" }),
+            &serde_json::json!({}),
         )
         .await;
         assert_eq!(list["result"]["ok"], true, "{list}");
-        let records = list["result"]["value"]["records"]
+        let items = list["result"]["value"]["items"]
             .as_array()
-            .expect("the list records");
-        assert!(records.is_empty(), "the unbound session has no rows: {list}");
-        // The delete false-value shape rides the OK channel (a domain
-        // refusal is a value, not a transport fault).
+            .expect("the list items");
+        assert!(items.is_empty(), "the cold table has no rows: {list}");
+        // The delete miss rides the OK channel through the 0.4 edit face
+        // (a domain refusal is a value, not a transport fault).
         let deleted = probe_until_named(
             &gateway,
             "probe-w4b-delete",
-            "schedule/delete",
-            &serde_json::json!({ "sessionId": "probe-session", "id": "schedule-x" }),
+            "schedule/edit",
+            &serde_json::json!({ "id": "schedule-x", "action": "delete" }),
         )
         .await;
         assert_eq!(deleted["result"]["ok"], true, "{deleted}");
         assert_eq!(
-            deleted["result"]["value"]["deleted"], false,
-            "the unknown id answers the not-found value: {deleted}"
-        );
-        assert_eq!(
             deleted["result"]["value"]["code"], "schedule_not_found",
-            "{deleted}"
+            "the unknown id answers the not-found value: {deleted}"
         );
         // An unknown schedule method answers the owned-unknown refusal
         // truthfully (the roster judgment). The probe sends one direct

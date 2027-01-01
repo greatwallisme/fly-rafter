@@ -16,8 +16,9 @@ import {
   formatScheduleFrequency,
   formatScheduleRelative,
   orderScheduleRecords,
-  scheduleDelete,
+  scheduleEdit,
   scheduleHistory,
+  scheduleTargetSessionId,
   scheduleTaskName,
   type ScheduleCatalogEntry,
   type ScheduleDeliveryRecord,
@@ -45,14 +46,29 @@ const FILTERS: readonly { readonly id: StatusFilter, readonly label: string }[] 
   { id: 'inactive', label: '未启用' },
 ]
 
-/** One catalog row's filter/search predicate. */
+/** One catalog row's filter/search predicate (0.4 statuses: active,
+ * paused, ended — the inactive tab matches paused and ended). */
 function matches(record: ScheduleCatalogEntry, filter: StatusFilter, query: string): boolean {
-  if (filter !== 'all' && record.status !== filter) return false
+  if (filter === 'active' && record.status !== 'active') return false
+  if (filter === 'inactive' && record.status === 'active') return false
   const needle = query.trim().toLowerCase()
   if (needle === '') return true
+  const sessionId = (scheduleTargetSessionId(record) ?? '').toLowerCase()
   return record.title.toLowerCase().includes(needle)
     || record.prompt.toLowerCase().includes(needle)
-    || record.sessionId.toLowerCase().includes(needle)
+    || sessionId.includes(needle)
+}
+
+/** The zh status label of one catalog entry. */
+function statusLabel(status: ScheduleCatalogEntry['status']): string {
+  switch (status) {
+    case 'active':
+      return '已启用'
+    case 'paused':
+      return '已暂停'
+    case 'ended':
+      return '未启用'
+  }
 }
 
 /** The Automation center panel. */
@@ -73,6 +89,7 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
   const selected = selectedId === null
     ? undefined
     : rows.find(record => record.id === selectedId) ?? records.find(record => record.id === selectedId)
+  const selectedSession = selected === undefined ? undefined : scheduleTargetSessionId(selected)
   const emptyTitle = records.length === 0
     ? '暂无任务。在你的会话中创建的任务会显示在这里。'
     : filter === 'inactive' && query.trim() === ''
@@ -90,7 +107,7 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
     setHistory(null)
     setHistoryError(null)
     try {
-      const result = await scheduleHistory(props.rpc, record.sessionId, record.id, 20)
+      const result = await scheduleHistory(props.rpc, record.id, 20)
       if ('code' in result) {
         setHistoryError(result.code === 'schedule_not_found' ? '任务不存在' : '投递记录游标失效')
         return
@@ -106,9 +123,10 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
     setDeleting(true)
     setHistoryError(null)
     try {
-      const result = await scheduleDelete(props.rpc, record.sessionId, record.id)
-      if (!result.deleted) {
-        setHistoryError('删除失败：任务不存在')
+      const result = await scheduleEdit(props.rpc, { id: record.id, action: 'delete' })
+      if (!('deleted' in result) || result.deleted !== true) {
+        const conflicted = 'code' in result && result.code === 'schedule_conflict'
+        setHistoryError(conflicted ? '删除失败：任务已变更' : '删除失败：任务不存在')
         return
       }
       await refresh()
@@ -201,7 +219,7 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
               <span className="automationRowMain">
                 <span className="automationRowTitle">{scheduleTaskName(record)}</span>
                 <span className="automationRowMeta">
-                  {record.status === 'inactive' ? <span className="automationTag">未启用</span> : null}
+                  {record.status !== 'active' ? <span className="automationTag">{statusLabel(record.status)}</span> : null}
                   <span>{formatScheduleFrequency(record)}</span>
                   {record.status === 'active'
                     ? <span>下次 <time dateTime={record.scheduledAt}>{formatScheduleRelative(record.scheduledAt, now)}</time></span>
@@ -220,17 +238,17 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
                 <button type="button" className="automationDetailClose" aria-label="关闭任务详情" onClick={() => { setSelectedId(null) }}>×</button>
               </header>
               <dl className="automationDetailMeta">
-                <div><dt>状态</dt><dd>{selected.status === 'active' ? '已启用' : '未启用'}</dd></div>
+                <div><dt>状态</dt><dd>{statusLabel(selected.status)}</dd></div>
                 <div><dt>频率</dt><dd>{formatScheduleFrequency(selected)}</dd></div>
                 <div><dt>下次运行</dt><dd>{formatScheduleRelative(selected.scheduledAt, now)}</dd></div>
-                <div><dt>会话</dt><dd>{selected.sessionId}</dd></div>
+                <div><dt>会话</dt><dd>{selectedSession ?? '—'}</dd></div>
               </dl>
               <p className="automationDetailPrompt">{selected.prompt}</p>
               <div className="automationDetailActions">
-                {props.onOpenSession === undefined
+                {props.onOpenSession === undefined || selectedSession === undefined
                   ? null
                   : (
-                      <button type="button" onClick={() => { props.onOpenSession?.(selected.sessionId) }}>
+                      <button type="button" onClick={() => { props.onOpenSession?.(selectedSession) }}>
                         打开会话
                       </button>
                     )}

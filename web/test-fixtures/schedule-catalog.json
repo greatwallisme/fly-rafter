@@ -1,33 +1,33 @@
 {
-  "comment": "W4-b schedule fixtures (REQ-FR-WEB-SCHEDULE-6): the catalog rows, the overdue judgement instants, and the relative-clock numeric table the vitest pins share with the Rust-side delivery-history page shapes. The Rust twin pins live in fr-schedule's service tests (the same record values); this file carries the frontend projection numbers.",
+  "comment": "W4-b schedule fixtures (REQ-FR-WEB-SCHEDULE-6): the catalog rows (dsh 0.4 ScheduleCatalogEntry: rrule record + target + involvedSessionIds + status), the overdue judgement instants, and the relative-clock numeric table the vitest pins share with the Rust-side delivery-history page shapes. The Rust twin pins live in fr-schedule's service tests (the same record values); this file carries the frontend projection numbers.",
   "now": 1767000000000,
   "catalog": [
     {
       "id": "schedule-future",
-      "kind": "daily",
+      "kind": "rrule",
       "title": "每天早上检查切片进度",
       "prompt": "check the slices",
-      "time": "09:00:00.000",
-      "timeZone": "Asia/Shanghai",
+      "rrule": "DTSTART;TZID=Asia/Shanghai:20300101T090000\nRRULE:FREQ=DAILY",
       "scheduledAt": "2030-01-01T01:00:00.000Z",
-      "sessionId": "s1",
+      "target": { "kind": "session", "sessionId": "s1" },
+      "involvedSessionIds": ["s1"],
       "status": "active"
     },
     {
       "id": "schedule-overdue",
-      "kind": "weekly",
+      "kind": "rrule",
       "title": "每周一汇总门禁结果",
       "prompt": "summarize the gates",
-      "time": "10:00:00.000",
-      "timeZone": "Asia/Shanghai",
-      "weekdays": [1],
+      "rrule": "DTSTART;TZID=Asia/Shanghai:20200106T100000\nRRULE:FREQ=WEEKLY;BYDAY=MO",
       "scheduledAt": "2020-01-06T02:00:00.000Z",
-      "sessionId": "s1",
+      "target": { "kind": "session", "sessionId": "s1" },
+      "involvedSessionIds": ["s1"],
       "status": "active",
       "lastDelivery": {
         "scheduledAt": "2020-01-06T02:00:00.000Z",
         "deliveredAt": "2020-01-06T02:00:01.000Z",
-        "messageId": "m0"
+        "messageId": "m0",
+        "targetSessionId": "s1"
       }
     }
   ],
@@ -38,8 +38,8 @@
   "historyPage": {
     "id": "schedule-future",
     "records": [
-      { "scheduledAt": "2029-12-31T01:00:00.000Z", "deliveredAt": "2029-12-31T01:00:01.000Z", "messageId": "m5", "prompt": "check the slices" },
-      { "scheduledAt": "2029-12-30T01:00:00.000Z", "deliveredAt": "2029-12-30T01:00:01.000Z", "messageId": "m4" }
+      { "scheduledAt": "2029-12-31T01:00:00.000Z", "deliveredAt": "2029-12-31T01:00:01.000Z", "messageId": "m5", "targetSessionId": "s1", "prompt": "check the slices" },
+      { "scheduledAt": "2029-12-30T01:00:00.000Z", "deliveredAt": "2029-12-30T01:00:01.000Z", "messageId": "m4", "targetSessionId": "s1" }
     ],
     "earlierRecordsUnavailable": false,
     "earlierRecordsPruned": false,

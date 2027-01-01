@@ -72,6 +72,22 @@ describe('schedule catalog formatting', () => {
       timeZone: 'Asia/Shanghai',
       scheduledAt: '2030-01-01T01:00:00.000Z',
     })).toBe('cron 0 9 * * *')
+    expect(formatScheduleFrequency({
+      id: 'schedule-rrule',
+      kind: 'rrule',
+      title: 't',
+      prompt: 'p',
+      rrule: 'DTSTART;TZID=Asia/Shanghai:20300101T090000\nRRULE:FREQ=DAILY;INTERVAL=2',
+      scheduledAt: '2030-01-01T01:00:00.000Z',
+    })).toBe('每 2 天')
+    expect(formatScheduleFrequency({
+      id: 'schedule-rule-custom',
+      kind: 'rrule',
+      title: 't',
+      prompt: 'p',
+      rrule: 'DTSTART;TZID=Asia/Shanghai:20300101T090000\nRRULE:FREQ=WEEKLY;COUNT=3',
+      scheduledAt: '2030-01-01T01:00:00.000Z',
+    })).toBe('自定义')
   })
 
   it('orders overdue records first with future records ascending', () => {
@@ -183,7 +199,7 @@ function fakeRpc(catalog: readonly ScheduleCatalogEntry[]): Parameters<typeof Sc
     async call(channel: string, endpoint: string, payload: unknown) {
       void channel
       void payload
-      const value = endpoint === 'schedule/catalog' ? { entries: catalog } : {}
+      const value = endpoint === 'schedule/catalog' ? catalog : {}
       return {
         ok: true as const,
         value,

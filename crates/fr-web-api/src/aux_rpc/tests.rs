@@ -795,7 +795,7 @@ fn interaction_table_and_dispatcher_agree_exactly() {
         ("models".to_owned(), "initializeDefaultModel".to_owned()),
     ]);
     dispatcher.extend(
-        "create list catalog view history edit delete deleteInactive run deliveryLimits"
+        "create list catalog view history edit deleteInactive run deliveryLimits"
             .split_whitespace()
             .map(|method| ("schedule".to_owned(), method.to_owned())),
     );

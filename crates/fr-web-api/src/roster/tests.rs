@@ -820,6 +820,11 @@ fn schedule_dispatch_refuses_unknown_methods_truthfully() {
     assert!(result.is_none(), "the unknown schedule method is unowned");
     let removed = schedule_dispatch(&services, "update", &json!({}));
     assert!(removed.is_none(), "the 0.2.1 update method is retired");
+    let delete = schedule_dispatch(&services, "delete", &json!({ "id": "schedule-1" }));
+    assert!(
+        delete.is_none(),
+        "the pre-0.4 delete shim is retired; edit action delete replaces it"
+    );
 }
 
 #[test]
@@ -864,6 +869,27 @@ fn schedule_dispatch_forwards_history_with_the_optional_cursor() {
 }
 
 #[test]
+fn schedule_dispatch_answers_the_bare_catalog_array() {
+    let services = Scripted::default().with(
+        schedule_wire::SERVICE_NAME,
+        schedule_wire::METHOD_CATALOG,
+        json!({ "entries": [{
+            "id": "schedule-1", "kind": "rrule", "title": "T", "prompt": "p",
+            "rrule": "DTSTART:20260916T090000Z\nRRULE:FREQ=DAILY",
+            "scheduledAt": "2030-01-01T00:00:00.000Z",
+        }] }),
+    );
+    let result = schedule_dispatch(&services, "catalog", &json!({})).expect("owned");
+    let value = value_of(result);
+    let entries = value.as_array().expect("the bare entry array");
+    assert_eq!(entries[0]["id"], json!("schedule-1"));
+    assert_eq!(
+        services.calls_of(schedule_wire::SERVICE_NAME, schedule_wire::METHOD_CATALOG),
+        1
+    );
+}
+
+#[test]
 fn schedule_dispatch_maps_input_errors_to_schedule_input_invalid() {
     let services = Scripted::default().with(
         schedule_wire::SERVICE_NAME,
@@ -903,7 +929,6 @@ fn the_descriptor_table_covers_the_schedule_rows() {
         "view",
         "history",
         "edit",
-        "delete",
         "deleteInactive",
         "run",
         "deliveryLimits",
@@ -913,6 +938,12 @@ fn the_descriptor_table_covers_the_schedule_rows() {
         assert!(document.get("resources").is_none(), "{method} is global");
         assert_eq!(document["cancellation"], json!(false), "{method}");
     }
+    assert!(
+        documents.iter().all(
+            |document| !(document["namespace"] == "schedule" && document["method"] == "delete")
+        ),
+        "the pre-0.4 schedule/delete row is retired"
+    );
     let wires = |method: &str| -> Vec<String> {
         find(method)["parameters"]
             .as_array()
@@ -922,13 +953,9 @@ fn the_descriptor_table_covers_the_schedule_rows() {
             .collect()
     };
     assert_eq!(wires("create"), vec!["title", "prompt", "timing", "target"]);
-    assert_eq!(
-        wires("list"),
-        vec!["sessionId", "active", "limit", "offset"]
-    );
+    assert_eq!(wires("list"), vec!["active", "limit", "offset"]);
     assert_eq!(wires("view"), vec!["id"]);
-    assert_eq!(wires("history"), vec!["sessionId", "id", "limit", "before"]);
-    assert_eq!(wires("delete"), vec!["sessionId", "id"]);
+    assert_eq!(wires("history"), vec!["id", "limit", "before"]);
     assert_eq!(
         wires("edit"),
         vec!["id", "action", "patch", "expectedUpdatedAt"]
