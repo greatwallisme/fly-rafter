@@ -236,6 +236,10 @@ pub(super) fn run_values<O: JsonSink + Clone, E: JsonSink>(
                     }
                     if goal_wait_started.is_some_and(|start| start.elapsed() >= GOAL_SETTLE_BUDGET)
                     {
+                        err.write(
+                            "fr: headless: the session goal is still armed after waiting for \
+                             its continuation; ending the run without completing the goal\n",
+                        );
                         break;
                     }
                     match deps.bus.pop_wait_timeout(SETTLE_BACKOFF) {

@@ -195,6 +195,12 @@ impl LoopDriver {
             seams,
         })
     }
+    /// Marks the declared options as the Session's recorded model
+    /// selection (dsh `AgentModel.current()`): its effort absence is the
+    /// provider default, never the logged header's explicit effort.
+    pub const fn mark_selection_recorded(&mut self) {
+        self.state.mark_selection_recorded();
+    }
     /// The drive loop (the thread body): park, apply queued commands,
     /// and run woken kicks until shutdown. A kick's convergence can
     /// re-request a wake, so the inner loop drains the flag before

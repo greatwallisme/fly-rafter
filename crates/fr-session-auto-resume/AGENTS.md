@@ -8,7 +8,7 @@
 - provide：`sessionAutoResume`（`session_auto_resume` wire 模块：describe 0 / fold 1 / watch-open 2 / watch-poll 3 / decide 4）。
 - inject（静态边）：`storage-domain`、`session-projections`、`session-persistence`、`agent`、`session-title`。
 - listen：`session/event`（只消费 `turn/start`、`turn/end`、`session/title`；序列监听回显原载荷）。
-- grant：setup 先 `grant("session-projections","sessionAutoResume")`（投影 relay 调 fold）；再以 10×10ms 窗口重试 `grant("webApi","sessionAutoResume")`（`STATUS_INACTIVE` 视为 webApi 尚未提交继续重试，窗口结束缺席跳过；其它拒绝拒绝激活）。`fr-web-api` 不静态 inject 本服务，可选性靠该 grant 与 `gateway/internal` 降级。
+- grant：setup 先 `grant("session-projections","sessionAutoResume")`（投影 relay 调 fold）；再尝试 `grant("webApi","sessionAutoResume")`（`STATUS_INACTIVE` 视为 webApi 尚未提交，转后台重试线程按 10ms→250ms 退避持续重试直到授予或 teardown 停止；其它拒绝拒绝激活）。`fr-web-api` 不静态 inject 本服务，可选性靠该 grant 与 `gateway/internal` 降级。
 - 配置（kebab 键，fr-schema 同源，缺省取自 dsh Config）：`policy=resume`、`unsettled-policy=ask`、`settle-ms=60000`、`concurrency=2`（≥1）、`selection-limit=10`（≥0）。
 
 ## 关键文件

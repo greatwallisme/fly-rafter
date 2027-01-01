@@ -319,10 +319,10 @@ impl BrowserTerminals {
         self: &Arc<Self>,
         launch: AgentTerminalLaunch,
     ) -> Result<AgentTerminalHandle, String> {
-        let title = launch.title.trim();
-        if title.is_empty() || launch.title.len() > 120 {
+        if !super::terminal_title_allowed(&launch.title) {
             return Err("Terminal title must contain 1–120 characters".to_owned());
         }
+        let title = launch.title.trim();
         {
             let mut owners = crate::recover(&self.owners);
             let owner =

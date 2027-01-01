@@ -25,7 +25,7 @@ headless 入口插件：启动解析、一次性 runner、`--json` 事件投影�
 - boot facts（argv 快照）经 `headless-startup` 服务中继进入插件；启动窗内只读同一快照。
 - 任务来源：TASK 参数或裸 `-` 读 stdin；无 TASK 且 stdin 为 TTY → usage error。
 - Agent 生命周期：新建 `session-<uuid>`，或采纳持久会话（四拒 + live 拒绝 + resume 复查）。
-- 收尾：等待托管子孙结束（子代理收尾提前唤醒时以 seq 未变且无存活子抑制）→ 若 `goals#get` 报 active+armed goal（goal-round driver 将在 idle 边续轮；fr kernel 监听器在 worker 线程异步投递，dsh 同步 emit 无此间隙），按 25ms 退避等待事件并重探（上限 `GOAL_SETTLE_BUDGET` 2s，防无 driver 组合挂死）→ 取 durable log 最后一段非空 assistant text → 经 `headless/exit {code}` 请求进程退出。
+- 收尾：等待托管子孙结束（子代理收尾提前唤醒时以 seq 未变且无存活子抑制）→ 若 `goals#get` 报 active+armed goal（goal-round driver 将在 idle 边续轮；fr kernel 监听器在 worker 线程异步投递，dsh 同步 emit 无此间隙），按 25ms 退避等待事件并重探（上限 `GOAL_SETTLE_BUDGET` 2s，防无 driver 组合挂死；上限耗尽以 stderr 明示 goal 未完成即结束）→ 取 durable log 最后一段非空 assistant text → 经 `headless/exit {code}` 请求进程退出。
 - 权限 flags：`--permission-mode` 在任务读取前经 `permission-presets#resolve` 预检；Agent 创建/采纳并 idle（含 resume 复查）后、运行区间起始 seq 之前经 `permission-presets#set` 写入；`--approval-policy` 经 `approval#override-of` 比较后按需追加 `approval/policy`（无通知）；`--add-dir` 经 `sandbox-policy#register-writable-root` 注册为会话级运行时额外可写根（静态 inject 偏差与子代理不继承见 Phase 10 CLI 合约）。
 
 ## 失败路径与不变量

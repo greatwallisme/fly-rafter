@@ -51,7 +51,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 
 ## 0.4 对齐（Phase 10 切片 1）
 - `workspace/updateEnvironment` 转发 `environments.setResources`（未知环境 → `workspace/environment-not-found`，消息 `environment "<id>" not found`；资源校验失败 → `workspace/environment-resources-invalid`，details 带请求 `resources`）；`workspace/checkResources` 转发 `environments.unavailable` 回 `{unavailable}`；`workspace/baseline` 与 follow 帧透传 `environments`/`environment`/`environmentRemoved`。
-- `workspaceFiles` 五 RPC 改带 `workspaceFileScopeId` + `WorkspaceLocation`（`{path, hostId?}`）：`path`/`baseFile` 必须为绝对路径（POSIX/盘符/UNC，无 NUL）否则 `gateway/bad-request`；`hostId` 非空无 NUL 且 fr 无远程 fs 提供者一律 `workspace-file/host-not-authorized`；`list`/`changes` 仍以 session scope 根 `contains` 限定；`readBytes` 支持绝对 `baseFile` 目标。`workspaceFiles/search` 第六 RPC 由 Phase 10 workspace-search 切片补齐（见下）。
+- `workspaceFiles` 五 RPC 改带 `workspaceFileScopeId` + `WorkspaceLocation`（`{path, hostId?}`）：`path` 必须为绝对路径（POSIX/盘符/UNC，无 NUL）否则 `gateway/bad-request`；`hostId` 非空无 NUL 且 fr 无远程 fs 提供者一律 `workspace-file/host-not-authorized`；`list`/`changes` 仍以 session scope 根 `contains` 限定；`readBytes` 带绝对 `options.baseFile` 时以其为普通文件锚点，`location.path` 必须为相对路径（否则 `gateway/bad-request` `path must be relative when baseFile is provided`）并按 base 文件目录词法解析（POSIX/win32；dsh `relativePath`，两侧均不限定 workspace）。`workspaceFiles/search` 第六 RPC 由 Phase 10 workspace-search 切片补齐（见下）。
 - `workspace/archiveSession` 透传可选 `stopActivity`；新增 `workspace/archiveAllSessions`（未知 workspace → `workspace/not-found`）；`registry_error` 解码结构化错误（对象或 JSON 字符串）为 `{code, message, details}`，使 `workspace/session-active`/`workspace/sessions-active` 原样上抛。
 
 ## 0.4 对齐（Phase 10 切片 2b）

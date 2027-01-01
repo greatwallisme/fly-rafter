@@ -174,7 +174,7 @@ pub(super) fn search_with_limits(
         Ok(root) => root,
         Err(result) => return result,
     };
-    let path = match resolve_location_path(args, None) {
+    let path = match resolve_location_path(args) {
         Ok(path) => path,
         Err(result) => return result,
     };

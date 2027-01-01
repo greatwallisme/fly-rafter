@@ -4,7 +4,7 @@
 //! settle write), the fold/watch/decide service face, and teardown close.
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use dougong_abi::{HostExports, STATUS_FAILED, STATUS_INACTIVE, STATUS_OK};
 use serde_json::{Value, json};
@@ -17,6 +17,8 @@ struct FakeHost {
     set_global_fail: Mutex<bool>,
     web_api_inactive: Mutex<usize>,
     web_api_fail: Mutex<bool>,
+    web_api_granted: Mutex<usize>,
+    web_api_granted_cv: Condvar,
 }
 
 impl FakeHost {
@@ -151,8 +153,30 @@ unsafe extern "C" fn fake_grant(
             return STATUS_INACTIVE;
         }
         drop(remaining);
+        let mut granted_count = host.web_api_granted.lock().expect("lock");
+        *granted_count += 1;
+        host.web_api_granted_cv.notify_all();
+        drop(granted_count);
     }
     STATUS_OK
+}
+
+/// Waits for the background `webApi` grant lane to land its grant.
+fn wait_for_web_api_grant(host: &FakeHost) {
+    let (granted, outcome) = host
+        .web_api_granted_cv
+        .wait_timeout_while(
+            host.web_api_granted.lock().expect("lock"),
+            std::time::Duration::from_secs(5),
+            |count| *count == 0,
+        )
+        .expect("lock");
+    let landed = *granted > 0;
+    drop(granted);
+    assert!(
+        !outcome.timed_out() && landed,
+        "the webApi grant lane lands the grant"
+    );
 }
 
 fn host_exports(host: &FakeHost) -> HostExports {
@@ -236,6 +260,7 @@ fn plugin_shell_opens_the_domain_registers_the_projection_and_grants_web_api() {
         0,
         "no close before teardown"
     );
+    wait_for_web_api_grant(&host);
     let grants = host.grants();
     assert!(
         grants
@@ -328,4 +353,32 @@ fn plugin_shell_refuses_activation_on_bad_marker_or_settle_write_failure() {
     assert!(raw.is_null(), "webApi grant refusal declines activation");
     assert_eq!(host.count("session-projections", 1000), 0);
     assert_eq!(host.count("storage-domain", 1), 0);
+}
+
+#[test]
+fn plugin_shell_retries_the_web_api_grant_until_the_provider_commits() {
+    let host = FakeHost::with_snapshot(empty_snapshot());
+    // The pre-fix bounded window gave up after 10 refused attempts and never
+    // granted; the Web API can commit well after that on a loaded boot.
+    *host.web_api_inactive.lock().expect("lock") = 10;
+    // SAFETY: the fixture keeps the pointer and byte ranges live for the test call.
+    let raw = unsafe { run_setup(&host, b"{}") };
+    assert!(!raw.is_null(), "setup succeeds while the grant is pending");
+    wait_for_web_api_grant(&host);
+    let web_api_attempts = host
+        .grants()
+        .into_iter()
+        .filter(|(target, granted)| target == "webApi" && granted == "sessionAutoResume")
+        .count();
+    assert_eq!(
+        web_api_attempts, 11,
+        "ten refused attempts then the successful grant"
+    );
+
+    // SAFETY: the raw handle came from setup and teardown runs exactly once.
+    unsafe { super::teardown(raw) };
+    assert!(
+        host.find("storage-domain", 9).is_some(),
+        "teardown closes the committed domain"
+    );
 }

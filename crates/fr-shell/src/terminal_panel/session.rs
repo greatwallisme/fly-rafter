@@ -468,6 +468,7 @@ impl BackendSession for PanelTerminalSession {
         self.closing.store(true, Ordering::Release);
         let slot = Arc::new(CloseSlot::default());
         let terminal = self.terminal.clone();
+        let fallback = self.terminal.clone();
         let close_slot = Arc::clone(&slot);
         let spawn = std::thread::Builder::new()
             .name("fr-shell-panel-close".to_owned())
@@ -480,10 +481,24 @@ impl BackendSession for PanelTerminalSession {
                 close_slot.ready.notify_all();
             });
         if let Err(error) = spawn {
-            let mut guard = recover(&slot.result);
-            *guard = Some(Err(format!("panel close thread spawn failed: {error}")));
-            slot.ready.notify_all();
+            settle_failed_close_spawn(&slot, &error, || fallback.close_or_release());
         }
         slot
     }
+}
+
+/// Settles a close whose thread failed to spawn: runs the close
+/// synchronously so the Agent terminal is never left live and
+/// unreachable, then publishes the combined outcome to the slot.
+pub(super) fn settle_failed_close_spawn(
+    slot: &CloseSlot,
+    error: &std::io::Error,
+    closer: impl FnOnce() -> Result<(), String>,
+) {
+    let result =
+        closer().map_err(|cleanup| format!("panel close thread spawn failed: {error}; {cleanup}"));
+    let mut guard = recover(&slot.result);
+    *guard = Some(result);
+    drop(guard);
+    slot.ready.notify_all();
 }

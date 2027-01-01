@@ -248,6 +248,11 @@ pub(super) struct TurnState {
     /// step reuses, so a `SET_OPTIONS` landing mid-step applies from the
     /// next step and never splits the admitted notice from the request.
     assembled_options: AgentOptions,
+    /// Whether that selection came from the Session's recorded
+    /// model-selection state (dsh `AgentModel.current()`): authoritative,
+    /// so a missing effort means the provider default instead of the
+    /// logged header's explicit effort restored on a route-only resume.
+    selection_recorded: bool,
     /// The captured model step whose declarations this step's calls admit
     /// (dsh `ToolStep`).
     current_tool_step: Option<u64>,
@@ -273,6 +278,7 @@ impl TurnState {
             kick_pending: false,
             current_route: None,
             assembled_options: AgentOptions::default(),
+            selection_recorded: false,
             current_tool_step: None,
         }
     }
@@ -390,6 +396,16 @@ impl TurnState {
     /// the mailbox's effective options).
     pub(super) fn set_assembled_options(&mut self, options: AgentOptions) {
         self.assembled_options = options;
+    }
+
+    /// Whether the declared selection is the Session's recorded choice.
+    pub(super) const fn selection_recorded(&self) -> bool {
+        self.selection_recorded
+    }
+
+    /// Marks the declared selection as the Session's recorded choice.
+    pub(super) const fn mark_selection_recorded(&mut self) {
+        self.selection_recorded = true;
     }
 
     /// The selection this step's requests run under.

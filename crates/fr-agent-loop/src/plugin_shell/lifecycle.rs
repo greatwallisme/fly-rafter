@@ -521,6 +521,7 @@ fn create_session_driver_body(
             max_tokens: validated_max_tokens(request.max_tokens)?,
         },
         "startup",
+        false,
     )
 }
 
@@ -629,7 +630,14 @@ pub(super) fn resume_session_driver(state: &ShellState, payload: &[u8]) -> Resul
     {
         options.reasoning_effort = Some(effort);
     }
-    attach_session_driver(state, &session_id, &cwd, options, "resume")
+    attach_session_driver(
+        state,
+        &session_id,
+        &cwd,
+        options,
+        "resume",
+        selection_recorded,
+    )
 }
 
 /// Publishes the serial `agent/created` lifecycle event after the
@@ -681,13 +689,14 @@ pub(super) fn attach_session_driver(
     cwd: &str,
     options: AgentOptions,
     created_source: &str,
+    selection_recorded: bool,
 ) -> Result<Vec<u8>, String> {
     let mailbox = session_mailbox(&state.sessions, session_id);
     let events = Arc::new(AgentEvents::new(
         state.sessions.outbound,
         Arc::new(|warning: &str| eprintln!("fr: agent-loop: {warning}")),
     ));
-    let driver = LoopDriver::new(
+    let mut driver = LoopDriver::new(
         session_id,
         options,
         Arc::clone(&mailbox),
@@ -695,6 +704,9 @@ pub(super) fn attach_session_driver(
         production_deps(state.sessions.outbound, session_id, cwd),
     )
     .map_err(|error| format!("driver restore failed: {error}"))?;
+    if selection_recorded {
+        driver.mark_selection_recorded();
+    }
     let start_gate = Arc::new(std::sync::Barrier::new(2));
     let mount_ready = MountReady::new();
     let handle = spawn_driver(

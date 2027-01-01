@@ -37,6 +37,10 @@ pub(super) struct RequestSeed<'a> {
     /// Whether this instance already published a header: then `header`
     /// is the seed baseline instead of the selection alone.
     pub(super) header_logged: bool,
+    /// Whether `options` is the Session's recorded selection (dsh
+    /// `AgentModel.current()`): its effort absence is the provider default,
+    /// never the logged header's explicit effort.
+    pub(super) selection_recorded: bool,
 }
 
 /// The config one request proposes: dsh `prepareRequest` composed with
@@ -57,7 +61,9 @@ pub(super) struct RequestSeed<'a> {
 ///
 /// - The first request of an instance seeds from the selection alone —
 ///   its effort, else the logged header's explicit effort for the same
-///   route (dsh `persistedReasoningEffort`) — plus its output cap.
+///   route (dsh `persistedReasoningEffort`) — plus its output cap. A
+///   recorded selection is authoritative: it never falls back to the
+///   logged effort (dsh `AgentModel.current()`).
 /// - A later request under a live selection (`SET_OPTIONS`, a follow-up
 ///   pin, a resume that named a route) runs at exactly the effort the
 ///   selection names: a pick without an effort is the provider default,
@@ -76,6 +82,7 @@ pub(super) fn effective_selection(
     options: &AgentOptions,
     header: Option<&EpochHeader>,
     header_logged: bool,
+    selection_recorded: bool,
 ) -> (String, String, Option<fr_wire::ReasoningEffortId>) {
     // The header is the seed baseline only once this instance logged one;
     // a resumed instance's first request seeds from the selection alone.
@@ -92,10 +99,10 @@ pub(super) fn effective_selection(
         })
         .and_then(|header| header.config.controls.reasoning_effort.clone());
     let declares_route = options.provider.is_some() || options.model.is_some();
-    let effort = match (header_logged, declares_route) {
-        (false, _) => options.reasoning_effort.clone().or(persisted_effort),
-        (true, true) => options.reasoning_effort.clone(),
-        (true, false) => persisted_effort,
+    let effort = match (header_logged, declares_route, selection_recorded) {
+        (false, _, true) | (true, true, _) => options.reasoning_effort.clone(),
+        (false, _, false) => options.reasoning_effort.clone().or(persisted_effort),
+        (true, false, _) => persisted_effort,
     };
     (provider, model, effort)
 }
@@ -105,8 +112,12 @@ pub(super) fn request_seed(seed: RequestSeed<'_>) -> LlmCallConfig {
     // The header is the seed baseline only once this instance logged one;
     // a resumed instance's first request seeds from the selection alone.
     let logged = seed.header.filter(|_| seed.header_logged);
-    let (provider, model, effort) =
-        effective_selection(seed.options, seed.header, seed.header_logged);
+    let (provider, model, effort) = effective_selection(
+        seed.options,
+        seed.header,
+        seed.header_logged,
+        seed.selection_recorded,
+    );
     let Some(header) = logged else {
         return LlmCallConfig {
             provider,
@@ -171,6 +182,7 @@ impl LoopDriver {
             options: self.state.assembled_options(),
             header: self.state.persisted_header(),
             header_logged: self.state.request_header_logged(),
+            selection_recorded: self.state.selection_recorded(),
         });
         let fixed_provider = seed.provider.clone();
         let fixed_model = seed.model.clone();

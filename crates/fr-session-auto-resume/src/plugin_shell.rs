@@ -13,9 +13,12 @@
 
 use std::ffi::c_void;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use dougong_abi::{ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
+use dougong_abi::{
+    ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_INACTIVE, STATUS_OK, write_out,
+};
 use fr_host_link::HostLink;
 use fr_wire::services::{session_projections, storage_domain, web_api};
 use serde_json::{Value, json};
@@ -58,12 +61,12 @@ pub const METHOD_WATCH_POLL: u32 = fr_wire::services::session_auto_resume::METHO
 /// The decision unary selector.
 pub const METHOD_DECIDE: u32 = fr_wire::services::session_auto_resume::METHOD_DECIDE;
 
-/// The `webApi` grant retry bounds: the web bundle may commit the API after
-/// this optional row, while a composition without the Web API still finishes
-/// setup after the bounded window.
-const WEB_API_GRANT_ATTEMPTS: u32 = 10;
-/// The pause between two `webApi` grant attempts.
-const WEB_API_GRANT_INTERVAL: Duration = Duration::from_millis(10);
+/// The first `webApi` grant retry pause: the web bundle commits the API after
+/// this optional row, so the grant lands once the API is committed.
+const WEB_API_GRANT_INITIAL_INTERVAL: Duration = Duration::from_millis(10);
+/// The `webApi` grant retry pause cap: the retry lane keeps polling for a
+/// late-committed API without spinning and stops at teardown.
+const WEB_API_GRANT_MAX_INTERVAL: Duration = Duration::from_millis(250);
 
 /// The static descriptor the loader consumes.
 fn descriptor_json() -> String {
@@ -83,6 +86,7 @@ fn descriptor_json() -> String {
 pub struct ShellState {
     pub core: Core,
     link: Option<HostLink>,
+    web_api_grant: WebApiGrant,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -91,36 +95,104 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
+/// The background `webApi` grant lane: the Web API provider may commit long
+/// after this plugin's setup returns (the web bundle mounts it later and a
+/// loaded host can stretch activation past any fixed setup window), so an
+/// uncommitted target keeps retrying with bounded backoff until the grant
+/// lands or teardown stops the lane.
+struct WebApiGrant {
+    stop: Option<Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WebApiGrant {
+    const fn idle() -> Self {
+        Self {
+            stop: None,
+            thread: None,
+        }
+    }
+
+    fn start_retry(&mut self, link: HostLink) -> Result<(), String> {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("fr-session-auto-resume-web-grant".to_owned())
+            .spawn(move || retry_web_api_grant(&link, &stopped))
+            .map_err(|error| format!("webApi grant retry thread spawn failed: {error}"))?;
+        self.stop = Some(stop);
+        self.thread = Some(thread);
+        Ok(())
+    }
+
+    fn stop_and_join(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for WebApiGrant {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
 fn report_setup_failure(message: &str) {
     use std::io::Write as _;
     let _ = writeln!(std::io::stderr(), "fr: {PLUGIN_NAME}: {message}");
 }
 
-/// Grants the committed `webApi` provider access to `sessionAutoResume`
-/// within a bounded window; a composition without the Web API skips the
-/// grant instead of stalling setup.
-fn grant_web_api(link: &HostLink) -> Result<(), String> {
-    let inactive = format!("host status {}", dougong_abi::STATUS_INACTIVE);
-    for attempt in 0..WEB_API_GRANT_ATTEMPTS {
-        match link.grant(web_api::SERVICE_NAME, SERVICE_NAME) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.contains(&inactive) => {
-                if attempt + 1 < WEB_API_GRANT_ATTEMPTS {
-                    let _outcome = fr_timeout::WaitToken::new().wait_for(WEB_API_GRANT_INTERVAL);
-                }
+/// Whether a refused grant only means the target provider is not committed
+/// yet.
+fn is_inactive_grant(error: &str) -> bool {
+    error.contains(&format!("host status {STATUS_INACTIVE}"))
+}
+
+/// Attempts the `webApi` grant once. `Ok(true)` means granted, `Ok(false)`
+/// means the Web API provider is not committed yet and the retry lane must
+/// keep probing, and `Err` is a refusal no retry can fix.
+fn try_grant_web_api(link: &HostLink) -> Result<bool, String> {
+    match link.grant(web_api::SERVICE_NAME, SERVICE_NAME) {
+        Ok(()) => Ok(true),
+        Err(error) if is_inactive_grant(&error) => Ok(false),
+        Err(error) => Err(format!("webApi grant failed: {error}")),
+    }
+}
+
+/// Retries the `webApi` grant with bounded exponential backoff until it lands
+/// or teardown closes the stop channel.
+fn retry_web_api_grant(link: &HostLink, stop: &Receiver<()>) {
+    let mut interval = WEB_API_GRANT_INITIAL_INTERVAL;
+    loop {
+        match stop.recv_timeout(interval) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        match try_grant_web_api(link) {
+            Ok(true) => return,
+            Ok(false) => {
+                interval = interval.saturating_mul(2).min(WEB_API_GRANT_MAX_INTERVAL);
             }
-            Err(error) => return Err(format!("webApi grant failed: {error}")),
+            Err(error) => {
+                report_setup_failure(&error);
+                return;
+            }
         }
     }
-    Ok(())
 }
 
 /// Wires one activation: grants, projection registration, the two-phase
-/// domain open, and the core startup.
+/// domain open, and the core startup. When the Web API provider has not
+/// committed yet, the grant lane retries in the background until it lands.
 fn activate(link: HostLink, config: Config) -> Result<ShellState, String> {
     link.grant(session_projections::SERVICE_NAME, SERVICE_NAME)
         .map_err(|error| format!("projection relay grant failed: {error}"))?;
-    grant_web_api(&link)?;
+    let web_api_ready = try_grant_web_api(&link)?;
+    let mut web_api_grant = WebApiGrant::idle();
+    if !web_api_ready {
+        web_api_grant.start_retry(link)?;
+    }
     register_projection(&link)?;
     let loaded = open_domain(&link)?;
     let seams = Arc::new(WireSeams::new(link));
@@ -140,6 +212,7 @@ fn activate(link: HostLink, config: Config) -> Result<ShellState, String> {
     Ok(ShellState {
         core,
         link: Some(link),
+        web_api_grant,
     })
 }
 
@@ -392,7 +465,9 @@ pub unsafe extern "C" fn teardown(handle: *mut c_void) {
         return;
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
-    let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    let mut state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    // Stop the grant lane before any host vtable call would outlive teardown.
+    state.web_api_grant.stop_and_join();
     state.core.shutdown();
     if let Some(link) = state.link
         && let Ok(payload) = serde_json::to_vec(&json!({ "domain": DOMAIN_NAME }))

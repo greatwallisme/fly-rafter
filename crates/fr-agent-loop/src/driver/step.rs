@@ -81,6 +81,7 @@ impl LoopDriver {
             &options,
             self.state.persisted_header(),
             self.state.request_header_logged(),
+            self.state.selection_recorded(),
         );
         let model_selection = ModelSelectionPayload {
             provider,

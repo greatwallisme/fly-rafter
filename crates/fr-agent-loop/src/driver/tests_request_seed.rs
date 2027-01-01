@@ -68,6 +68,7 @@ fn a_first_request_seeds_from_the_selection_alone() {
         options: &selection,
         header: None,
         header_logged: false,
+        selection_recorded: false,
     });
     assert_eq!(
         route(&config),
@@ -92,6 +93,7 @@ fn a_first_request_restores_only_the_same_route_s_explicit_effort() {
         options: &selection,
         header: Some(&same_route),
         header_logged: false,
+        selection_recorded: false,
     });
     assert_eq!(route(&config).2.as_deref(), Some("high"));
 
@@ -100,6 +102,7 @@ fn a_first_request_restores_only_the_same_route_s_explicit_effort() {
         options: &selection,
         header: Some(&other_route),
         header_logged: false,
+        selection_recorded: false,
     });
     assert_eq!(route(&config).2, None, "another model's effort never leaks");
 
@@ -116,6 +119,7 @@ fn a_first_request_restores_only_the_same_route_s_explicit_effort() {
         options: &selection,
         header: Some(&adapter_defaulted),
         header_logged: false,
+        selection_recorded: false,
     });
     assert_eq!(
         route(&config).2,
@@ -146,6 +150,7 @@ fn a_later_request_overlays_the_switched_route_on_the_logged_header() {
         options: &selection,
         header: Some(&logged),
         header_logged: true,
+        selection_recorded: false,
     });
     assert_eq!(
         route(&config),
@@ -168,6 +173,7 @@ fn an_unchanged_route_runs_the_pick_s_effort() {
         options: &unchanged,
         header: Some(&logged),
         header_logged: true,
+        selection_recorded: false,
     });
     assert_eq!(
         route(&config).2,
@@ -180,6 +186,7 @@ fn an_unchanged_route_runs_the_pick_s_effort() {
         options: &lowered,
         header: Some(&logged),
         header_logged: true,
+        selection_recorded: false,
     });
     assert_eq!(route(&config).2.as_deref(), Some("low"));
 }
@@ -202,6 +209,7 @@ fn a_later_request_drops_an_adapter_defaulted_effort() {
         options: &selection,
         header: Some(&logged),
         header_logged: true,
+        selection_recorded: false,
     });
     assert_eq!(route(&config).2, None);
 }
@@ -220,6 +228,7 @@ fn an_undeclared_route_keeps_the_logged_one() {
         options: &selection,
         header: Some(&logged),
         header_logged: true,
+        selection_recorded: false,
     });
     assert_eq!(
         route(&config),
@@ -236,6 +245,7 @@ fn an_undeclared_route_keeps_the_logged_one() {
         options: &selection,
         header: Some(&logged),
         header_logged: false,
+        selection_recorded: false,
     });
     assert_eq!(
         route(&config),
@@ -257,6 +267,7 @@ fn an_undeclared_route_on_a_fresh_session_names_none() {
         options: &options(None, None, None),
         header: None,
         header_logged: false,
+        selection_recorded: false,
     });
     assert_eq!(route(&config).0, "");
     assert_eq!(route(&config).1, "");
@@ -275,6 +286,7 @@ fn a_resume_naming_another_route_runs_it() {
         options: &resumed,
         header: Some(&logged),
         header_logged: false,
+        selection_recorded: false,
     });
     assert_eq!(
         route(&config),
@@ -305,6 +317,7 @@ fn a_later_request_runs_the_pick_s_effort_exactly() {
         options: &repick,
         header: Some(&logged),
         header_logged: true,
+        selection_recorded: false,
     });
     assert_eq!(
         route(&config).2,
@@ -317,6 +330,7 @@ fn a_later_request_runs_the_pick_s_effort_exactly() {
         options: &lowered,
         header: Some(&logged),
         header_logged: true,
+        selection_recorded: false,
     });
     assert_eq!(route(&config).2.as_deref(), Some("low"));
 
@@ -325,6 +339,7 @@ fn a_later_request_runs_the_pick_s_effort_exactly() {
         options: &none,
         header: Some(&logged),
         header_logged: true,
+        selection_recorded: false,
     });
     assert_eq!(
         route(&config).2.as_deref(),
@@ -344,6 +359,7 @@ fn a_half_declared_route_changes_exactly_that_half() {
         options: &provider_only,
         header: Some(&logged),
         header_logged: true,
+        selection_recorded: false,
     });
     assert_eq!(
         route(&config),
@@ -356,7 +372,33 @@ fn a_half_declared_route_changes_exactly_that_half() {
         options: &model_only,
         header: Some(&logged),
         header_logged: true,
+        selection_recorded: false,
     });
     assert_eq!(route(&config).0, "a", "the logged provider half stays");
     assert_eq!(route(&config).1, "y");
+}
+
+/// A recorded selection is authoritative on the first request of a resumed
+/// instance: its absent effort means the provider default, never the logged
+/// header's explicit effort on the same route.
+#[test]
+fn a_recorded_selection_never_restores_the_logged_effort() {
+    let same_route = header("p", "m", effort("high"), None);
+    let selection = options(Some("p"), Some("m"), None);
+    let config = request_seed(RequestSeed {
+        options: &selection,
+        header: Some(&same_route),
+        header_logged: false,
+        selection_recorded: true,
+    });
+    assert_eq!(route(&config).2, None);
+
+    let explicit = options(Some("p"), Some("m"), Some("low"));
+    let config = request_seed(RequestSeed {
+        options: &explicit,
+        header: Some(&same_route),
+        header_logged: false,
+        selection_recorded: true,
+    });
+    assert_eq!(route(&config).2.as_deref(), Some("low"));
 }

@@ -57,6 +57,13 @@ const DISPOSE_GRACE_MS: f64 = 1000.0;
 /// The same grace in the session-config integer vocabulary.
 const DISPOSE_GRACE_MS_U64: u64 = 1000;
 
+/// Whether a terminal title fits the dsh `terminalTitle` limit: non-blank
+/// after trim and at most 120 UTF-16 code units (JavaScript `length`).
+#[must_use]
+pub(crate) fn terminal_title_allowed(title: &str) -> bool {
+    !title.trim().is_empty() && title.encode_utf16().count() <= 120
+}
+
 /// One verified shell profile (the dsh `TerminalShell`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalShell {
@@ -1270,14 +1277,14 @@ impl BrowserTerminals {
         identity: &str,
         title: &str,
     ) -> Result<(), BrowserFailure> {
-        let trimmed = title.trim();
-        if trimmed.is_empty() || title.len() > 120 {
+        if !terminal_title_allowed(title) {
             return Err(BrowserFailure {
                 code: "terminal/unavailable",
                 message: "Terminal title must contain 1\u{2013}120 characters",
                 details: json!({}),
             });
         }
+        let trimmed = title.trim();
         let Some(terminal) = self.terminal(session_id, identity) else {
             return Err(BrowserFailure::unavailable(
                 "Terminal no longer exists in this Session",
@@ -1343,6 +1350,27 @@ impl BrowserTerminals {
         }
     }
 
+    /// Drops every session's terminal domain (the plugin-teardown sweep
+    /// the dsh `terminal-controller.processes` effect performs): closes
+    /// every retained user and Agent sidebar shell and clears the stream
+    /// generations.
+    pub fn dispose_all(&self) {
+        let terminals: Vec<Arc<Mutex<BrowserTerminal>>> = {
+            let mut owners = crate::recover(&self.owners);
+            owners
+                .drain()
+                .flat_map(|(_, owner)| owner.terminals.into_values())
+                .collect()
+        };
+        crate::recover(&self.streams).clear();
+        for terminal in terminals {
+            let mut terminal = crate::recover(&terminal);
+            if !terminal.closed {
+                terminal.finish_process();
+            }
+        }
+    }
+
     /// The current instant (the monotonic watermark space's clock; the
     /// domain carries no timer, this stays for the poll cadence pins).
     #[must_use]
@@ -1356,3 +1384,6 @@ impl Default for BrowserTerminals {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests;

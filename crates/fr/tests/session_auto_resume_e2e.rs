@@ -121,12 +121,19 @@ async fn probe_until_named(
         let body = fr_wire::base64::decode_base64(&reply.body).expect("body base64");
         let parsed: serde_json::Value = serde_json::from_slice(&body).expect("body JSON");
         let code = parsed["result"]["error"]["code"].as_str();
-        if code != Some("gateway/invocation-unavailable") {
+        // The descriptor registers with the Web API, which can serve before
+        // the optional plugin's background `webApi` grant lands; both the
+        // descriptor gap and that grant window are transient boot states.
+        let pending_grant = code == Some("gateway/internal")
+            && parsed["result"]["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("undeclared_dependency"));
+        if code != Some("gateway/invocation-unavailable") && !pending_grant {
             return parsed;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the {endpoint} descriptor registers within the window: {parsed}"
+            "the {endpoint} descriptor and grant land within the window: {parsed}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }

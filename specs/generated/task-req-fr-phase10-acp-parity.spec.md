@@ -14,7 +14,7 @@ satisfies: [REQ-FR-ACP]
 - 设置 `model` 或 `reasoning_effort` 选项 MUST 先按 dsh 规则校验（非字符串值、未知选项、无选择、未知模型选项、未知推理强度为 invalid params；目录/路由解析/投影/写入失败为 internal）；解析成功后经 `agent#set-options` 更新 live 选项并追加 `session-persistence#session-append` 的 `{type:"model/selection",data:{provider,model,reasoningEffort?}}` 事件；与已记录选择完全相同的选择为 no-op（不写 live、不追加事件）；持久事件追加失败 MUST 回滚 live 选项并返回内部错误。
 - `session/set_config_option` MUST 返回完整的配置选项态（模型分组、当前模型值、依赖的推理选项与当前值），并把上述选择变更写入 `model/selection` 与 live 选项。
 - `session/prompt` MUST 在准入时读取当前记录的选择用于图片路由校验，但 `agent#followup` 载荷 MUST NOT 携带选择（不再整 turn pin），使选项变更对下一个 model step（包括当前 turn 的 tool continuation）生效；已准备的 step 及其重试保留该 step 捕获的选择。
-- `session/resume` MUST 以会话记录的 `modelSelection`（`pending ?? lastUsed`，否则部署配置）恢复运行选择：`agent#resume` 请求携带该选择并标记 `selectionRecorded: true`（agent loop 不把历史请求头的显式 effort 续用到记录选择之上，记录选择无 effort 即 provider default）；记录读取失败 MUST 返回内部错误且不发布会话。
+- `session/resume` MUST 以会话记录的 `modelSelection`（`pending ?? lastUsed`，否则部署配置）恢复运行选择：`agent#resume` 请求携带该选择并在有记录选择时标记 `selectionRecorded: true`（无记录选择时 false，仅用部署兜底；agent loop 不把历史请求头的显式 effort 续用到记录选择之上，记录选择无 effort 即 provider default）；记录读取失败 MUST 返回内部错误且不发布会话。
 - `session/list` 与 `session/resume` MUST 接受普通 fork（含带历史 `parentSession` 头的会话）并 MUST 继续排除 `origin: subagent` 会话；resume 仍拒绝活动会话与 cwd 不匹配会话。
 - `session/new` MUST 通过 `fs#resolve` + `fs#process-path` 解析请求的绝对 cwd，并把规范化路径写入 create 请求的 `cwd` 与 `meta.cwd`（即会话头 `cwd`）；fs 主体 `{error:{code,message}}` 拒绝 MUST 作为含 code/message 的内部错误透传；MCP server 声明仍按请求的 cwd 校验。
 - `fr-acp` 插件 descriptor MUST 注入新增依赖服务 `session-projections` 与 `fs`（随 shipped acp bundle 已有的行提交）。

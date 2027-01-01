@@ -168,8 +168,7 @@ impl PanelTerminalBackend {
         }
         let policy = (self.policy)(Some(&spec.owner)).map_err(failure)?;
         let title = spec.name.clone().unwrap_or_else(|| spec.session_id.clone());
-        let trimmed = title.trim();
-        if trimmed.is_empty() || title.len() > 120 {
+        if !crate::terminal_browser::terminal_title_allowed(&title) {
             return Err(failure(
                 "Terminal title must contain 1–120 characters".to_owned(),
             ));
@@ -189,7 +188,7 @@ impl PanelTerminalBackend {
             .open_agent_terminal(AgentTerminalLaunch {
                 id: terminal_id,
                 session_id: spec.owner.clone(),
-                title: title.clone(),
+                title,
                 cwd,
                 cols: self.config.cols,
                 rows: self.config.rows,

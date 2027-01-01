@@ -51,7 +51,7 @@ fn initial_selection(provider: Option<&str>, model: Option<&str>) -> Option<Sele
 fn resume_payload(session_id: &str, selection: Option<&Selection>) -> Value {
     let mut payload = json!({
         "sessionId": session_id,
-        "selectionRecorded": true,
+        "selectionRecorded": selection.is_some(),
     });
     if let Some(selection) = selection {
         payload["provider"] = Value::String(selection.provider.clone());

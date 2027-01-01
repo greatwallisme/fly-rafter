@@ -232,3 +232,30 @@ fn session_config_defaults_are_bounded() {
         super::super::terminal_browser::SCROLLBACK_ROWS
     );
 }
+
+#[test]
+fn a_failed_close_thread_spawn_still_closes_the_terminal_synchronously() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let slot = crate::terminal_session::CloseSlot::default();
+    let called = AtomicBool::new(false);
+    super::session::settle_failed_close_spawn(
+        &slot,
+        &std::io::Error::other("spawn denied"),
+        || {
+            called.store(true, Ordering::Release);
+            Ok(())
+        },
+    );
+    assert!(called.load(Ordering::Acquire), "the fallback closer ran");
+    wait_close(&slot).expect("the synchronous close settles");
+
+    let slot = crate::terminal_session::CloseSlot::default();
+    super::session::settle_failed_close_spawn(
+        &slot,
+        &std::io::Error::other("spawn denied"),
+        || Err("close failed".to_owned()),
+    );
+    let error = wait_close(&slot).expect_err("the cleanup failure is reported");
+    assert!(error.contains("panel close thread spawn failed: spawn denied"));
+    assert!(error.contains("close failed"));
+}

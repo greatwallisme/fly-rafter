@@ -14,6 +14,7 @@
 
 pub mod directory_picker;
 pub mod feedback;
+mod location;
 pub mod office;
 pub mod plugins;
 mod search;
@@ -28,6 +29,8 @@ use fr_wire::services::{
 use serde_json::{Value, json};
 
 use fr_wire::web_rpc::{RpcError, RpcResult};
+
+use location::{resolve_location_path, resolve_related_path};
 
 use crate::services::Services;
 
@@ -529,70 +532,6 @@ fn bad_request(message: impl Into<String>) -> RpcResult {
     ))
 }
 
-/// Whether a wire path is absolute in POSIX, Windows drive, or UNC
-/// syntax (the dsh `assertAbsolutePath`).
-fn is_absolute_wire_path(path: &str) -> bool {
-    if path.starts_with('/') || path.starts_with("\\\\") {
-        return true;
-    }
-    let bytes = path.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'/' || bytes[2] == b'\\')
-}
-
-/// Validates one wire path field: absolute and NUL-free, else the dsh
-/// `gateway/bad-request` text (`<name> must be an absolute path`).
-#[expect(
-    clippy::result_large_err,
-    reason = "RpcResult is the wire error document and is intentionally rich"
-)]
-fn validate_absolute_path(path: &str, name: &str) -> Result<(), RpcResult> {
-    if !is_absolute_wire_path(path) || path.contains('\u{0}') {
-        return Err(bad_request(format!("{name} must be an absolute path")));
-    }
-    Ok(())
-}
-
-/// Reads and authorizes one `WorkspaceLocation` (`{path, hostId?}`): an
-/// optional `hostId` is refused as not authorized (fr composes no remote
-/// filesystem provider), and the returned path is the validated absolute
-/// wire path (or `baseFile` when the `readBytes` options carry one).
-#[expect(
-    clippy::result_large_err,
-    reason = "RpcResult is the wire error document and is intentionally rich"
-)]
-fn resolve_location_path(args: &Value, base_file: Option<&str>) -> Result<String, RpcResult> {
-    let location = args
-        .get("location")
-        .and_then(Value::as_object)
-        .ok_or_else(|| bad_request("location must be an object with a string path"))?;
-    if let Some(host) = location.get("hostId") {
-        let host = host
-            .as_str()
-            .filter(|id| !id.is_empty() && !id.contains('\u{0}'))
-            .ok_or_else(|| bad_request("hostId must be a non-empty string when provided"))?;
-        return Err(RpcResult::failure(RpcError::new(
-            "workspace-file/host-not-authorized",
-            format!("Execution host \"{host}\" is not authorized for this Session"),
-            json!({ "host": host }),
-        )));
-    }
-    let (raw, name) = match base_file {
-        Some(path) => (path, "baseFile"),
-        None => (
-            location
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or_else(|| bad_request("location must carry a string path"))?,
-            "path",
-        ),
-    };
-    validate_absolute_path(raw, name)?;
-    Ok(raw.to_owned())
-}
-
 /// Reads one `fs` target doc from one validated absolute wire path.
 #[expect(
     clippy::result_large_err,
@@ -645,7 +584,7 @@ fn read(services: &dyn Services, args: &Value) -> RpcResult {
     if let Err(result) = resolve_scope(services, args) {
         return result;
     }
-    let path = match resolve_location_path(args, None) {
+    let path = match resolve_location_path(args) {
         Ok(path) => path,
         Err(result) => return result,
     };
@@ -770,9 +709,15 @@ fn read_bytes(services: &dyn Services, args: &Value) -> RpcResult {
         Some(Value::String(base)) => Some(base.clone()),
         Some(_) => return bad_request("baseFile must be an absolute path"),
     };
-    let path = match resolve_location_path(args, base_file.as_deref()) {
-        Ok(path) => path,
-        Err(result) => return result,
+    let path = match base_file.as_deref() {
+        Some(base) => match resolve_related_path(services, args, base) {
+            Ok(path) => path,
+            Err(result) => return result,
+        },
+        None => match resolve_location_path(args) {
+            Ok(path) => path,
+            Err(result) => return result,
+        },
     };
     let target = match fs_target(services, &path) {
         Ok(target) => target,
@@ -895,7 +840,7 @@ fn stat(services: &dyn Services, args: &Value) -> RpcResult {
     if let Err(result) = resolve_scope(services, args) {
         return result;
     }
-    let path = match resolve_location_path(args, None) {
+    let path = match resolve_location_path(args) {
         Ok(path) => path,
         Err(result) => return result,
     };
@@ -933,7 +878,7 @@ fn list(services: &dyn Services, args: &Value) -> RpcResult {
         Ok(scope) => scope,
         Err(result) => return result,
     };
-    let path = match resolve_location_path(args, None) {
+    let path = match resolve_location_path(args) {
         Ok(path) => path,
         Err(result) => return result,
     };
@@ -1079,7 +1024,7 @@ fn changes_open(services: &dyn Services, args: &Value) -> Result<WorkspaceStream
             "workspace changes answered an unary result on the stream path",
         ),
     })?;
-    let path = resolve_location_path(args, None).map_err(|result| match result {
+    let path = resolve_location_path(args).map_err(|result| match result {
         RpcResult::Err(failure) => failure.error,
         RpcResult::Ok(_) => RpcError::plain(
             fr_wire::web_rpc::CODE_INTERNAL,

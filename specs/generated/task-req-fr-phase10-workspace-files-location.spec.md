@@ -6,13 +6,13 @@ satisfies: [REQ-FR-WEB-WORKSPACE, REQ-FR-WEB]
 
 ## Intent
 
-实施 dsh 0.4.0-rc.1 对齐 Phase 10 切片 1b 的 `workspaceFiles` wire 变更：五个已有 RPC（read/readBytes/stat/list/changes）改带 `workspaceFileScopeId` 与 `WorkspaceLocation`（`{path, hostId?}`），`location.path` 必须为绝对路径（POSIX/Windows 盘符/UNC，无 NUL），`hostId` 非空且 fr 无远程文件系统提供者时拒绝 `workspace-file/host-not-authorized`；`readBytes` 支持绝对 `baseFile`；Web 客户端同步到新 wire 形状并导出 `WorkspaceLocation` 类型。
+实施 dsh 0.4.0-rc.1 对齐 Phase 10 切片 1b 的 `workspaceFiles` wire 变更：五个已有 RPC（read/readBytes/stat/list/changes）改带 `workspaceFileScopeId` 与 `WorkspaceLocation`（`{path, hostId?}`），`location.path` 必须为绝对路径（POSIX/Windows 盘符/UNC，无 NUL），`hostId` 非空且 fr 无远程文件系统提供者时拒绝 `workspace-file/host-not-authorized`；`readBytes` 的 `baseFile` 为绝对锚点文件、`location.path` 必须为相对路径（dsh `relativePath`）；Web 客户端同步到新 wire 形状并导出 `WorkspaceLocation` 类型。
 
 ## Decisions
 
 - 适配器 MUST：`workspaceFiles` 的 scope 取自 `workspaceFileScopeId`（非空字符串，缺失/空 → `gateway/bad-request` `workspaceFileScopeId must be a non-empty string`）；session-scoped 访问资源读取同字段；`officeKit/render` 的既有 `workspaceFileScope.sessionId` 形状保留（fr office 适配器自有字段）。
 - 适配器 MUST：`location` 必须是带字符串 `path` 的对象；`hostId` 出现时必须为非空无 NUL 字符串（否则 `gateway/bad-request` `hostId must be a non-empty string when provided`），且因 fr 无远程 fs 提供者一律答 `workspace-file/host-not-authorized`（消息 `Execution host "<id>" is not authorized for this Session`，details `{host}`）。
-- 适配器 MUST：`path`（或 `readBytes` 的 `options.baseFile`）必须是绝对路径（`/`、`\\` UNC 或 `[A-Za-z]:[/\\]`）且无 NUL，否则 `gateway/bad-request` `<name> must be an absolute path`；相对路径不再拼接 scope。`list`/`changes` 仍以 session scope 根做 `contains` 限定并答 `workspace-file/outside-workspace`；`readBytes` 的 `baseFile` 为绝对路径时作为目标文件。
+- 适配器 MUST：`path` 必须是绝对路径（`/`、`\\` UNC 或 `[A-Za-z]:[/\\]`）且无 NUL，否则 `gateway/bad-request` `path must be an absolute path`；相对路径不再拼接 scope。`list`/`changes` 仍以 session scope 根做 `contains` 限定并答 `workspace-file/outside-workspace`；`readBytes` 带绝对 `options.baseFile` 时以其为锚点（必须为绝对路径且为普通文件，否则 `baseFile must be an absolute path` / `workspace-file/not-found` / `workspace-file/not-regular-file`），`location.path` 必须为相对路径（非空、无前导 `/`、无 scheme 前缀、无 NUL，否则 `gateway/bad-request` `path must be relative when baseFile is provided`），按 base 文件目录的词法语法解析（POSIX 或 Windows 盘符/UNC）。
 - 描述符 MUST：`workspaceFiles/read` 参数为 `workspaceFileScopeId`、`location`、`range?`；`readBytes` 为 `workspaceFileScopeId`、`location`、`options?`；`stat`/`list` 与 `changes` 为 `workspaceFileScopeId`、`location`（均 session-scoped）。
 - Web 客户端 MUST：`workspaceFileRead`/`workspaceFileReadBytes`/`workspaceFileList` 发送 `{workspaceFileScopeId, location: {path}}`；导出 `WorkspaceLocation`。
 - 偏差 MUST 记录在 `.planning/2026-12-28-dsh-0-4-parity-implementation/task_plan.md`（`workspaceFiles/search` 第六 RPC 与远程 host fs 留待后续）。
@@ -48,9 +48,9 @@ Scenario: workspaceFiles 拒绝相对路径、未授权 host 与缺失 scope
   Test:
     Package: fr-web-api
     Filter: the_workspace_files_location_validates_absolute_paths_and_hosts
-  假设 请求分别带相对 path、非空 hostId、空 hostId、缺失 workspaceFileScopeId、绝对/相对 baseFile
+  假设 请求分别带相对 path、非空 hostId、空 hostId、缺失 workspaceFileScopeId、绝对 baseFile + 相对 location.path、绝对/相对 baseFile
   当 workspace_files_dispatch 执行
-  那么 依次答 gateway/bad-request、workspace-file/host-not-authorized、gateway/bad-request、gateway/bad-request、baseFile 目标读取、baseFile 绝对路径拒绝
+  那么 依次答 gateway/bad-request、workspace-file/host-not-authorized、gateway/bad-request、gateway/bad-request、按 baseFile 目录解析的相对读取、baseFile 路径校验拒绝
 
 Scenario: workspaceFiles/list 以 scope 根限定并截断
   Test:

@@ -486,6 +486,10 @@ fn the_workspace_files_read_refuses_nul_pages() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the contract scenario walks every validation arm of the location boundary in one ordered pass"
+)]
 fn the_workspace_files_location_validates_absolute_paths_and_hosts() {
     let services = Scripted::default().with_text("ok");
     // A relative path is refused (the dsh 0.4 absolute-path rule).
@@ -539,7 +543,8 @@ fn the_workspace_files_location_validates_absolute_paths_and_hosts() {
         failure.error.message,
         "workspaceFileScopeId must be a non-empty string"
     );
-    // readBytes with an absolute baseFile targets that file.
+    // readBytes resolves a relative location path from the baseFile's
+    // directory (dsh `relativePath`; neither side is confined).
     let services = Scripted::default().with(
         fs_wire::SERVICE_NAME,
         fs_wire::METHOD_READ_BYTES,
@@ -547,16 +552,54 @@ fn the_workspace_files_location_validates_absolute_paths_and_hosts() {
     );
     let args = json!({
         "workspaceFileScopeId": "s1",
-        "location": { "path": "/tmp/ws-a/blob.bin" },
+        "location": { "path": "./blob.bin" },
         "options": { "baseFile": "/tmp/ws-a/base.bin" },
     });
     let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");
-    assert_eq!(value_of(result)["absolutePath"], "/tmp/ws-a/base.bin");
+    assert_eq!(value_of(result)["absolutePath"], "/tmp/ws-a/blob.bin");
+    // Parent traversal folds lexically from the base directory.
+    let args = json!({
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "../root.txt" },
+        "options": { "baseFile": "/tmp/ws-a/nested/base.bin" },
+    });
+    let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");
+    assert_eq!(value_of(result)["absolutePath"], "/tmp/ws-a/root.txt");
+    // A Windows base path keeps the process-path syntax and folds the
+    // backslash-separated relative path.
+    let args = json!({
+        "workspaceFileScopeId": "s1",
+        "location": { "path": "nested\\near.txt" },
+        "options": { "baseFile": "C:\\external\\page.html" },
+    });
+    let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");
+    assert_eq!(
+        value_of(result)["absolutePath"],
+        "C:\\external\\nested\\near.txt"
+    );
+    // With baseFile, location.path must be relative (no absolute path or
+    // scheme prefix).
+    for path in ["/tmp/ws-a/blob.bin", "https://example.test/a.js", ""] {
+        let args = json!({
+            "workspaceFileScopeId": "s1",
+            "location": { "path": path },
+            "options": { "baseFile": "/tmp/ws-a/base.bin" },
+        });
+        let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");
+        let RpcResult::Err(failure) = result else {
+            panic!("the non-relative path answers the error: {result:?}");
+        };
+        assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_BAD_REQUEST);
+        assert_eq!(
+            failure.error.message,
+            "path must be relative when baseFile is provided"
+        );
+    }
     // ...and a relative baseFile is refused.
     let services = Scripted::default();
     let args = json!({
         "workspaceFileScopeId": "s1",
-        "location": { "path": "/tmp/ws-a/blob.bin" },
+        "location": { "path": "./blob.bin" },
         "options": { "baseFile": "base.bin" },
     });
     let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");

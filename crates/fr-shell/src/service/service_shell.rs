@@ -489,6 +489,7 @@ impl ShellService {
         }
         self.registry.dispose_all();
         let _ignored = self.terminals.dispose_all();
+        self.browser().dispose_all();
         let threads: Vec<std::thread::JoinHandle<()>> = {
             let mut run = recover(&self.run_threads);
             run.drain(..).collect()
