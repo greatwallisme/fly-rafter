@@ -6,7 +6,7 @@ satisfies: [REQ-FR-HEADLESS]
 
 ## Intent
 
-对齐 dsh 0.4.0-rc.1 的 headless CLI：解析 `--permission-mode <preset>`、`--approval-policy <ask|never>`、`--add-dir <path>`（可重复），按 dsh 的错误文案与校验顺序拒绝非法值；在创建/采纳 Agent 并等到 idle（含 resume 复查）之后、本次运行区间开始之前应用权限预设与审批策略，`--add-dir` 目录作为本次运行的额外可写根生效；`--help` 输出 0.4.0-rc.1 的 branded help 文本；`--json` 的原始扫描跳过所有取值选项的操作数。
+对齐 dsh 0.4.0-rc.1 的 headless CLI：解析 `--permission-mode <preset>`、`--approval-policy <ask|never>`、`--add-dir <path>`（可重复），按 dsh 的错误文案与校验顺序拒绝非法值；在创建/采纳 Agent 并等到 idle（含 resume 复查）之后、本次运行区间开始之前应用权限预设与审批策略，`--add-dir` 目录经 `sandbox-policy` 行配置级 `additional-writable-roots` 生效（配置缺失时在读取任务前按 dsh 文案拒绝）；`--help` 输出 0.4.0-rc.1 的 branded help 文本；`--json` 的原始扫描跳过所有取值选项的操作数。
 
 ## Decisions
 
@@ -14,9 +14,9 @@ satisfies: [REQ-FR-HEADLESS]
 - 解析 MUST 支持长选项 `--flag=value` 附加形式（含 `--permission-mode=` 空值走 action 空白校验、`--approval-policy=` 空值走 choices 拒绝）；缺值错误按 dsh 文案 `error: option '--<flag> <name>' argument missing` 并在循环内立即拒绝；未知长选项建议候选包含全部可见长 flag。
 - action 校验顺序 MUST 与 dsh 一致：裸 `-` 唯一性 → 非空任务 → TTY 任务必需 → `--session-id` 空白 → `--permission-mode` 空白 → `--add-dir` 绝对性；`--json` 原始扫描 MUST 在 `--` 停止并跳过 `--session-id`/`--permission-mode`/`--approval-policy`/`--add-dir` 的操作数。
 - `--help` 输出 MUST 是 dsh 0.4.0-rc.1 `docs/cli-help.md` 的 headless 块经品牌映射（`dsh --profile headless` → `fr headless`，残余 `dsh` → `fr`）后的逐字文本：因固定抽取 anchor 仍为 0.2.1-rc.2，0.4 文本先落在 `help_text_v4.rs`（由抽取脚本同款规则从 0.4 checkout 生成），Phase 12 anchor 迁移后并入 `help_text.rs` 并删除该文件。
-- runner MUST 在读取/解析任务文本之前验证并预解析权限预设：`permission-presets#resolve {name}` 失败 MUST 原样作为运行错误返回（非 TTY/`--json` 面按其约定输出）且不创建 Agent；`--approval-policy` 与 `--add-dir` 依赖的服务在本组合中由静态 inject 声明（dsh 的服务缺席运行期错误在 fr 变为激活期依赖，记为偏差）。
-- runner MUST 在 Agent 创建/采纳、首次 whenIdle 与 resume 复查之后，且在读取运行区间起始 seq 之前应用：`--permission-mode` 经 `permission-presets#set {session,name}` 写持久预设与 knob；`--approval-policy` 先经 `approval#override-of {session_id}` 读取会话 override，与请求不同时经 `session-persistence#session-append` 追加 `{type:"approval/policy",data:{policy}}`（无用户通知，等同 dsh `setApprovalPolicy`；相同则 no-op）；`--add-dir` 的每个目录经 `sandbox-policy#register-writable-root {session,directory}` 注册为会话级运行时额外可写根；任一写入/注册失败 MUST 使本次运行失败。
-- 已知偏差（记录）：fr 的配置求值面不支持 `ctx.headlessStartup` 延迟表达式，`--add-dir` 以会话级运行时注册生效而非写入 `sandbox-policy` 行 `additionalWritableRoots` 配置（不实现 `headless --add-dir requires the sandbox-policy row to include headlessStartup.additionalWritableRoots; check the profile overlays` 配置存在性校验；子代理子会话不继承该目录）；`fr-headless` 静态 inject `permission-presets`/`approval`/`sandbox-policy`，dsh 的 `headless --permission-mode requires the permissionPresets service` / `headless --approval-policy requires the approval service` 运行期缺服务错误变为插件不激活。
+- runner MUST 在读取/解析任务文本之前验证并预解析权限预设与 `--add-dir` 配置：`permission-presets#resolve {name}` 失败 MUST 原样作为运行错误返回（非 TTY/`--json` 面按其约定输出）且不创建 Agent；`--add-dir` 非空时经 `sandbox-policy#resolve {}` 校验每个请求目录都在配置级 `additional_writable_roots` 中，缺失 MUST 返回 `headless --add-dir requires the sandbox-policy row to include headlessStartup.additionalWritableRoots; check the profile overlays` 且不读取任务/不创建 Agent；`--approval-policy` 与 `--add-dir` 依赖的服务在本组合中由静态 inject 声明（dsh 的服务缺席运行期错误在 fr 变为激活期依赖，记为偏差）。
+- runner MUST 在 Agent 创建/采纳、首次 whenIdle 与 resume 复查之后，且在读取运行区间起始 seq 之前应用：`--permission-mode` 经 `permission-presets#set {session,name}` 写持久预设与 knob；`--approval-policy` 先经 `approval#override-of {session_id}` 读取会话 override，与请求不同时经 `session-persistence#session-append` 追加 `{type:"approval/policy",data:{policy}}`（无用户通知，等同 dsh `setApprovalPolicy`；相同则 no-op）；`--add-dir` 不再做会话级 `register-writable-root` 注册（Phase 10.1：配置级 `additional-writable-roots` 经 `!!js ctx.headlessStartup.additionalWritableRoots` 在编译期写入 `sandbox-policy` 行，因此子代理子会话继承）；任一写入失败 MUST 使本次运行失败。
+- 已知偏差（更新·Phase 10.1）：`fr-headless` 静态 inject `permission-presets`/`approval`/`sandbox-policy`，dsh 的 `headless --permission-mode requires the permissionPresets service` / `headless --approval-policy requires the approval service` 运行期缺服务错误变为插件不激活；`fr-config` 的受限条件子集新增 `ctx.headlessStartup.additionalWritableRoots` 操作数并由 host 以保守 argv 扫描提供 facts。
 
 ## Boundaries
 
@@ -100,7 +100,7 @@ Scenario: headless 权限 flags 在运行区间前生效
     Filter: runner::tests::headless_permission_flags_apply_before_the_run_interval
   假设 脚本化 host 记录每次 require，任务给出 `--permission-mode read-only --approval-policy never --add-dir /tmp/extra` 且会话 override 为 ask
   当 run_values 执行一次完成运行
-  那么 permission-presets resolve 先于 agent create，set 在首次 idle 之后、followup 之前以 `{session,name}` 调用，approval override-of 后追加 `approval/policy never`，sandbox-policy 为同一会话注册 `/tmp/extra` 可写根
+  那么 permission-presets resolve 与 sandbox-policy resolve 先于 agent create（后者 payload 为空并返回包含 `/tmp/extra` 的配置级根），set 在首次 idle 之后、followup 之前以 `{session,name}` 调用，approval override-of 后追加 `approval/policy never`，且不调用 register-writable-root
 
 Scenario: approval-policy 与会话 override 相同时不追加
   Test:
@@ -118,10 +118,10 @@ Scenario: 未知权限预设先于 Agent 创建失败
   当 run_values 以 `--permission-mode nope` 执行
   那么 返回该错误文本且未调用 agent create/resume
 
-Scenario: 额外可写目录注册失败使运行失败
+Scenario: 额外可写目录缺失配置校验失败使运行失败
   Test:
     Package: fr-headless
-    Filter: runner::tests::headless_add_dir_registration_failure_fails_the_run
-  假设 sandbox-policy register-writable-root 返回服务错误
+    Filter: runner::tests::headless_add_dir_missing_from_sandbox_config_fails_the_run
+  假设 sandbox-policy resolve 返回不含 `/tmp/extra` 的 additional_writable_roots
   当 run_values 以 `--add-dir /tmp/extra` 执行
-  那么 返回该错误文本且不提交任务 followup
+  那么 返回 `headless --add-dir requires the sandbox-policy row to include headlessStartup.additionalWritableRoots; check the profile overlays` 且不读取 stdin/不创建 Agent

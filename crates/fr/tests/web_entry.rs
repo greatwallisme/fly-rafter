@@ -2124,7 +2124,7 @@ async fn collect_preset_faces(
         ]
         .iter()
         .all(|name| names.iter().any(|n| n == name))
-            && !names.iter().any(|name| name == "cordis_inspect")
+            && names.iter().any(|name| name == "cordis_inspect")
             && !names.iter().any(|name| name == "session_search")
     })
     .await;
@@ -2437,12 +2437,12 @@ fn web_preset_keeps_static_mcp_tools_visible() {
         let standard = wait_for_schema_names(&tools, &ids["standard"], deadline, |names| {
             mcp_present(names)
                 && names.iter().any(|name| name == "web_search")
-                && !names.iter().any(|name| name == "cordis_inspect")
+                && names.iter().any(|name| name == "cordis_inspect")
         })
         .await;
         assert!(
-            !standard.iter().any(|name| name == "cordis_inspect"),
-            "standard still masks unselected builtins: {standard:?}"
+            standard.iter().any(|name| name == "cordis_inspect"),
+            "standard carries its declared cordis_inspect: {standard:?}"
         );
         let minimal = wait_for_schema_names(&tools, &ids["minimal"], deadline, |names| {
             mcp_present(names)
@@ -2462,8 +2462,8 @@ fn web_preset_keeps_static_mcp_tools_visible() {
     });
 }
 
-/// Asserts the standard face carries the delegation/fs/interaction tools and
-/// masks the preset-external globals.
+/// Asserts the standard face carries the delegation/fs/interaction tools,
+/// `cordis_inspect`, and masks the preset-external globals.
 fn assert_standard_face(standard: &[String]) {
     for present in [
         "read_image",
@@ -2471,27 +2471,26 @@ fn assert_standard_face(standard: &[String]) {
         "ask_user_question",
         "web_search",
         "web_fetch",
+        "cordis_inspect",
     ] {
         assert!(
             standard.iter().any(|name| name == present),
             "standard carries {present}: {standard:?}"
         );
     }
-    for masked in ["cordis_inspect", RUN_CODE_TOOL] {
-        assert!(
-            !standard.iter().any(|name| name == masked),
-            "standard masks {masked}: {standard:?}"
-        );
-    }
+    assert!(!standard.iter().any(|name| name == RUN_CODE_TOOL));
 }
-
-/// Asserts cordis is exactly standard plus the two inspect tools.
+/// Asserts standard is cordis plus the three Office tools (both carry `cordis_inspect`).
 fn assert_cordis_extends_standard(standard: &[String], cordis: &[String]) {
-    let mut expected: Vec<String> = standard.to_vec();
-    expected.push("cordis_inspect".to_owned());
-    expected.sort();
+    let only_standard: Vec<&String> = standard.iter().filter(|n| !cordis.contains(n)).collect();
+    assert!(cordis.iter().all(|name| standard.contains(name)));
     assert_eq!(
-        cordis, expected,
-        "cordis is exactly standard plus the inspect pair"
+        only_standard.len(),
+        3,
+        "standard adds the three Office tools"
+    );
+    assert!(
+        only_standard.iter().all(|n| n.starts_with("document_")),
+        "the difference is the Office tools: {only_standard:?}"
     );
 }

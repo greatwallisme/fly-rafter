@@ -537,6 +537,19 @@ const METHOD_GATEWAY_REGISTER_ENDPOINT: u32 = 2;
 /// The `typertGateway` forwarded-event source registration selector.
 const METHOD_GATEWAY_REGISTER_EVENTS: u32 = 3;
 
+/// The boot-time config evaluation context: the process environment plus,
+/// for the headless profile, the conservative app-argv scan the
+/// `ctx.headlessStartup.additionalWritableRoots` expression reads (dsh's
+/// `headlessStartup` service feeds the same sandbox-policy row).
+fn boot_eval_context(invocation: &BootInvocation) -> EvalContext {
+    let ctx = EvalContext::process(true);
+    if EntryKind::for_profile(invocation.profile()) == EntryKind::Headless {
+        ctx.with_headless_startup(fr_config::headless_startup_facts(invocation.app_argv()))
+    } else {
+        ctx
+    }
+}
+
 /// Boots the composition and serves it: compile → kernel → join → facts
 /// relay → pump + signals. Runs inside a tokio current-thread runtime.
 ///
@@ -649,7 +662,7 @@ pub async fn boot_observed(
         detail: summary.clone(),
         summary,
     };
-    let ctx = EvalContext::process(true);
+    let ctx = boot_eval_context(invocation);
     let stage = compile_stage(invocation, home, &ctx, environment)?;
     let entry = stage.entry;
     let _ = stage.slot_count;

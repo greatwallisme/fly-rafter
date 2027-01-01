@@ -928,8 +928,8 @@ fn sdk_preset_profile_help_and_dump() {
     assert_eq!(output.status.code(), Some(0), "help exits zero");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("Usage: fr sdk [--help]"),
-        "the help prints the sdk usage: {stdout}"
+        stdout.contains("Usage: fr sdk-preset [--help]"),
+        "the help prints the sdk-preset profile usage: {stdout}"
     );
 
     let output = Command::new(env!("CARGO_BIN_EXE_fr"))
@@ -958,6 +958,10 @@ fn sdk_preset_profile_help_and_dump() {
     assert!(
         stdout.contains("agent-presets: true"),
         "the sdk-preset layer enables agent presets: {stdout}"
+    );
+    assert!(
+        stdout.contains("profile: sdk-preset"),
+        "the sdk-preset layer declares its profile name: {stdout}"
     );
     assert!(
         !stdout.contains("headless-entry") && !stdout.contains("acp-entry"),

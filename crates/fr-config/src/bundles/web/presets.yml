@@ -21,9 +21,9 @@
 # carriers exist (the design doc's §1.4 fidelity findings): ptc carries
 # `tool-presentation` (mode: ptc — the row IS the ptc preset's whole
 # semantic payload) under the synthetic plugin name
-# `fr-agent-preset/presentation`, cordis carries `tool-cordis`
-# under `fr-tools-builtin/cordis` (the inspect pair; the baked gate
-# flipped on the same slice), and standard's delegation group carries the
+# `fr-agent-preset/presentation`, standard and cordis carry `tool-cordis`
+# under `fr-tools-builtin/cordis` (the inspect pair; dsh 0.4 standard also
+# declares it), and standard's delegation group carries the
 # `tool-subagent-control` / `tool-subagent-fork` rows the dsh standard
 # list always had. Synthetic names are executor mapping keys, not loader
 # rows — the registry renders them verbatim in readDocument and the
@@ -146,6 +146,8 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
+          - id: tool-cordis
+            name: fr-tools-builtin/cordis
           - id: present
             name: fr-tools-builtin
           - id: tool-document

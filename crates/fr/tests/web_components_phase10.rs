@@ -270,3 +270,19 @@ fn the_web_components_contract_pins_the_session_auto_resume_face() {
     assert!(css.contains("z-index: 900"));
     assert!(css.contains(".visuallyHidden"));
 }
+/// The Phase 10.1 forwarded events: the model listing and web provider
+/// change edges are live client subscriptions and the settings/plugins
+/// invalidation sets refresh on `llm/models-updated`; the plugin update
+/// progress name stays in the dead table (no fr producer).
+#[test]
+fn the_web_components_contract_pins_the_model_listing_and_provider_events() {
+    let events = read_web("src/api/events.ts");
+    for name in ["'llm/models-updated'", "'web/providers-changed'"] {
+        assert!(events.contains(name), "the forwarded table carries {name}");
+    }
+    assert!(events.contains("'plugin-manager/update-state'"));
+    let settings = read_web("src/components/settings/SettingsPage.tsx");
+    assert!(settings.contains("'llm/models-updated'"));
+    let plugins = read_web("src/components/plugins/PluginsMainPanel.tsx");
+    assert!(plugins.contains("'llm/models-updated'"));
+}

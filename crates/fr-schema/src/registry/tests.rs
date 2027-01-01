@@ -126,7 +126,12 @@ fn sdk_rail_pins_the_max_tokens_deployment_key() {
         .collect();
     assert_eq!(
         names,
-        ["max-tokens-as-success", "startup-wait-ms", "agent-presets"]
+        [
+            "max-tokens-as-success",
+            "startup-wait-ms",
+            "agent-presets",
+            "profile"
+        ]
     );
     // The schema default stays false (the dsh Schema.default(false)
     // twin); the shipped sdk bundle maps the environment variable the
@@ -181,6 +186,55 @@ fn sdk_rail_declares_the_agent_presets_key() {
     assert_eq!(violations.len(), 1, "{violations:?}");
     let violations = validate(schema, &serde_json::json!({"agent-presets": true}));
     assert_eq!(violations.len(), 0, "{violations:?}");
+}
+
+#[test]
+fn sandbox_rail_declares_the_additional_writable_roots_key() {
+    let schema = lookup("fr-sandbox").expect("the sandbox rail declaration");
+    let roots: Vec<_> = match schema {
+        Schema::Object { properties, .. } => properties
+            .iter()
+            .filter(|property| property.name == "additional-writable-roots")
+            .collect(),
+        _ => panic!("the sandbox declaration is an object"),
+    };
+    assert_eq!(roots.len(), 1, "exactly one additional-writable-roots key");
+    let violations = validate(
+        schema,
+        &serde_json::json!({"additional-writable-roots": ["/tmp/shared"]}),
+    );
+    assert_eq!(violations.len(), 0, "{violations:?}");
+    let violations = validate(
+        schema,
+        &serde_json::json!({"additional-writable-roots": null}),
+    );
+    assert_eq!(violations.len(), 0, "{violations:?}");
+    let violations = validate(
+        schema,
+        &serde_json::json!({"additional-writable-roots": [1]}),
+    );
+    assert_eq!(violations.len(), 1, "{violations:?}");
+}
+
+#[test]
+fn sdk_rail_declares_the_profile_key() {
+    let schema = lookup("fr-sdk").expect("the sdk rail declaration");
+    let profiles: Vec<_> = match schema {
+        Schema::Object { properties, .. } => properties
+            .iter()
+            .filter(|property| property.name == "profile")
+            .collect(),
+        _ => panic!("the sdk declaration is an object"),
+    };
+    assert_eq!(profiles.len(), 1, "exactly one profile key");
+    let Schema::String { default, .. } = &profiles[0].schema else {
+        panic!("the profile key is a string");
+    };
+    assert_eq!(default.as_deref(), Some("sdk"));
+    let violations = validate(schema, &serde_json::json!({"profile": "sdk-preset"}));
+    assert_eq!(violations.len(), 0, "{violations:?}");
+    let violations = validate(schema, &serde_json::json!({"profile": 1}));
+    assert_eq!(violations.len(), 1, "{violations:?}");
 }
 
 #[test]

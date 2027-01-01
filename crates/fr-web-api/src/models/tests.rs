@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use fr_wire::services::{agent_default_model, llm};
+use fr_wire::services::{agent_default_model, credentials, llm, settings};
 use fr_wire::web_rpc::RpcResult;
 
 use crate::services::Services;
@@ -35,11 +35,22 @@ fn the_models_namespace_exports_catalog_and_default_model() {
     assert!(find("session", "modelCatalog").is_none());
     assert!(find("session", "initializeDefaultModel").is_none());
 
-    let none = Scripted::default().with(
-        llm::SERVICE_NAME,
-        llm::METHOD_LIST_PROVIDERS,
-        Ok(json!({ "providers": [] })),
-    );
+    let none = Scripted::default()
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_CONFIGURABLE,
+            Ok(json!({ "providers": [] })),
+        )
+        .with(
+            settings::SERVICE_NAME,
+            settings::METHOD_LIST_NAMESPACES,
+            Ok(json!({ "namespaces": [] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_PROVIDERS,
+            Ok(json!({ "providers": [] })),
+        );
     assert_eq!(
         code(&run_models(&none, "initializeDefaultModel", &json!({}))),
         "models/provider-models-unavailable"
@@ -148,9 +159,138 @@ fn model_catalog_carries_default_and_listing_badges() {
     assert_eq!(catalog["failures"][1]["id"], "down");
 }
 
+/// Scripts the no-API-key credential inspection (empty configurable list
+/// over settings with no configured key namespaces).
+fn no_configurable_providers(services: Scripted) -> Scripted {
+    services
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_CONFIGURABLE,
+            Ok(json!({ "providers": [] })),
+        )
+        .with(
+            settings::SERVICE_NAME,
+            settings::METHOD_LIST_NAMESPACES,
+            Ok(json!({ "namespaces": [] })),
+        )
+}
+
 #[test]
-fn initialize_default_model_picks_the_first_routable_model() {
+fn initialize_default_model_skips_when_a_provider_key_is_configured() {
     let services = Scripted::default()
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_CONFIGURABLE,
+            Ok(json!({ "providers": [
+                {
+                    "provider": "alpha",
+                    "displayName": "Alpha",
+                    "settingsNs": "profiles",
+                    "settingsPath": ["providers", "alpha"],
+                },
+                {
+                    "provider": "blank",
+                    "displayName": "Blank",
+                    "settingsNs": "profiles",
+                    "settingsPath": ["providers", "blank"],
+                },
+                {
+                    "provider": "missing",
+                    "displayName": "Missing",
+                    "settingsNs": "profiles",
+                    "settingsPath": ["missing", "nested"],
+                },
+                {
+                    "provider": "deepseek-account",
+                    "displayName": "Account",
+                    "settingsNs": "account",
+                    "settingsPath": [],
+                },
+            ] })),
+        )
+        .with(
+            settings::SERVICE_NAME,
+            settings::METHOD_LIST_NAMESPACES,
+            Ok(json!({ "namespaces": [{
+                "ns": "profiles",
+                "value": { "providers": {
+                    "alpha": { "api-key-env": "ALPHA_KEY" },
+                    "blank": { "api-key-env": "" },
+                } },
+            }] })),
+        )
+        .with(
+            credentials::SERVICE_NAME,
+            credentials::METHOD_DESCRIBE,
+            Ok(json!({ "configured": true, "writable": true })),
+        );
+    let result = run_models(&services, "initializeDefaultModel", &json!({}));
+    assert_eq!(result, RpcResult::void());
+    let calls = services.calls();
+    let credential_calls: Vec<_> = calls
+        .iter()
+        .filter(|(service, method, _)| {
+            service == credentials::SERVICE_NAME && *method == credentials::METHOD_DESCRIBE
+        })
+        .collect();
+    assert_eq!(credential_calls.len(), 1, "{calls:?}");
+    assert_eq!(credential_calls[0].2, json!({ "ref": "ALPHA_KEY" }));
+    assert!(
+        !calls
+            .iter()
+            .any(|(service, method, _)| service == llm::SERVICE_NAME
+                && *method == llm::METHOD_LIST_PROVIDERS),
+        "a configured provider key stops before catalog reads: {calls:?}"
+    );
+}
+
+#[test]
+fn initialize_default_model_reads_the_schema_default_api_key_env() {
+    let services = Scripted::default()
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_CONFIGURABLE,
+            Ok(json!({ "providers": [{
+                "provider": "alpha",
+                "displayName": "Alpha",
+                "settingsNs": "llm-primary",
+                "settingsPath": [],
+            }] })),
+        )
+        .with(
+            settings::SERVICE_NAME,
+            settings::METHOD_LIST_NAMESPACES,
+            Ok(json!({ "namespaces": [{
+                "ns": "llm-primary",
+                "value": {},
+                "schema": { "type": "object", "properties": {
+                    "api-key-env": { "default": "DEFAULT_KEY" },
+                } },
+            }] })),
+        )
+        .with(
+            credentials::SERVICE_NAME,
+            credentials::METHOD_DESCRIBE,
+            Ok(json!({ "configured": true, "writable": true })),
+        );
+    assert_eq!(
+        run_models(&services, "initializeDefaultModel", &json!({})),
+        RpcResult::void()
+    );
+    let calls = services.calls();
+    let credential_calls: Vec<_> = calls
+        .iter()
+        .filter(|(service, method, _)| {
+            service == credentials::SERVICE_NAME && *method == credentials::METHOD_DESCRIBE
+        })
+        .collect();
+    assert_eq!(credential_calls.len(), 1, "{calls:?}");
+    assert_eq!(credential_calls[0].2, json!({ "ref": "DEFAULT_KEY" }));
+}
+
+#[test]
+fn initialize_default_model_rejects_an_empty_account_catalog() {
+    let services = no_configurable_providers(Scripted::default())
         .with(
             llm::SERVICE_NAME,
             llm::METHOD_LIST_PROVIDERS,
@@ -166,9 +306,160 @@ fn initialize_default_model_picks_the_first_routable_model() {
             llm::METHOD_RESOLVE_MODEL_INFO,
             Ok(json!({})),
         );
-    let selected = value(run_models(&services, "initializeDefaultModel", &json!({})));
-    assert_eq!(selected["selected"]["provider"], "alpha");
-    assert_eq!(selected["selected"]["model"], "a-1");
+    let failure = failure_of(run_models(&services, "initializeDefaultModel", &json!({})));
+    assert_eq!(failure.error.code, "models/provider-models-unavailable");
+    assert_eq!(
+        failure.error.message,
+        "provider \"deepseek-account\" has no available models"
+    );
+    assert_eq!(
+        failure.error.details,
+        json!({ "provider": "deepseek-account" })
+    );
+}
+
+#[test]
+fn initialize_default_model_keeps_a_listed_account_default() {
+    let services = no_configurable_providers(Scripted::default())
+        .with(
+            agent_default_model::SERVICE_NAME,
+            agent_default_model::METHOD_CURRENT_SELECTION,
+            Ok(json!({
+                "provider": "deepseek-account",
+                "model": "second-model",
+                "reasoningEffort": "max",
+            })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_PROVIDERS,
+            Ok(json!({ "providers": [
+                { "id": "deepseek-account", "name": "Account" },
+            ] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_MODELS,
+            Ok(json!({ "models": [
+                { "id": "first-model", "name": "First" },
+                { "id": "second-model", "name": "Second" },
+            ] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_RESOLVE_MODEL_INFO,
+            Ok(json!({})),
+        );
+    assert_eq!(
+        run_models(&services, "initializeDefaultModel", &json!({})),
+        RpcResult::void()
+    );
+}
+
+#[test]
+fn initialize_default_model_reports_provider_credentials_unavailable() {
+    let services = Scripted::default()
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_CONFIGURABLE,
+            Ok(json!({ "providers": [{
+                "provider": "alpha",
+                "displayName": "Alpha",
+                "settingsNs": "profiles",
+                "settingsPath": [],
+            }] })),
+        )
+        .with(
+            settings::SERVICE_NAME,
+            settings::METHOD_LIST_NAMESPACES,
+            Err("settings is unavailable".to_owned()),
+        );
+    let failure = failure_of(run_models(&services, "initializeDefaultModel", &json!({})));
+    assert_eq!(
+        failure.error.code,
+        "models/provider-credentials-unavailable"
+    );
+    assert_eq!(
+        failure.error.message,
+        "provider credentials are unavailable"
+    );
+    assert_eq!(failure.error.details, json!({}));
+}
+
+#[test]
+fn initialize_default_model_surfaces_credential_read_failure() {
+    let services = no_configurable_providers(Scripted::default())
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_CONFIGURABLE,
+            Ok(json!({ "providers": [{
+                "provider": "alpha",
+                "displayName": "Alpha",
+                "settingsNs": "profiles",
+                "settingsPath": [],
+            }] })),
+        )
+        .with(
+            settings::SERVICE_NAME,
+            settings::METHOD_LIST_NAMESPACES,
+            Ok(json!({ "namespaces": [{
+                "ns": "profiles",
+                "value": { "api-key-env": "ALPHA_KEY" },
+            }] })),
+        )
+        .with(
+            credentials::SERVICE_NAME,
+            credentials::METHOD_DESCRIBE,
+            Err("credential read failed".to_owned()),
+        );
+    let failure = failure_of(run_models(&services, "initializeDefaultModel", &json!({})));
+    assert_eq!(failure.error.code, "gateway/internal");
+    assert!(
+        failure.error.message.contains("credential read failed"),
+        "{}",
+        failure.error.message
+    );
+}
+
+#[test]
+fn initialize_default_model_fails_closed_without_save_selection() {
+    let services = no_configurable_providers(Scripted::default())
+        .with(
+            agent_default_model::SERVICE_NAME,
+            agent_default_model::METHOD_CURRENT_SELECTION,
+            Ok(json!({ "provider": "alpha", "model": "other" })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_PROVIDERS,
+            Ok(json!({ "providers": [
+                { "id": "deepseek-account", "name": "Account" },
+            ] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_MODELS,
+            Ok(json!({ "models": [{ "id": "first-model", "name": "First" }] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_RESOLVE_MODEL_INFO,
+            Ok(json!({})),
+        );
+    let failure = failure_of(run_models(&services, "initializeDefaultModel", &json!({})));
+    assert_eq!(failure.error.code, "gateway/internal");
+    assert!(
+        failure
+            .error
+            .message
+            .contains("cannot save the default selection"),
+        "{}",
+        failure.error.message
+    );
+    assert_eq!(
+        failure.error.details,
+        json!({ "provider": "deepseek-account", "model": "first-model" })
+    );
 }
 
 #[test]

@@ -186,7 +186,11 @@ mod tests {
     fn dead_source_events_are_never_listened_or_forwarded() {
         // `llm/adapters-updated` flipped to NewEmit (W3-b; fr-llm emits
         // it), so the dead list keeps only the still-dead sources.
-        for dead in ["cordis/request-run", "plugin-manager/changed"] {
+        for dead in [
+            "cordis/request-run",
+            "plugin-manager/changed",
+            "plugin-manager/update-state",
+        ] {
             assert_eq!(bridge_action(dead, &json!({})), None, "{dead}");
         }
         // The flipped entry now forwards.
@@ -201,6 +205,30 @@ mod tests {
         assert_eq!(bridge_action("plugin-market/changed", &json!({})), None);
         // A waterfall entry is not an emit forward.
         assert_eq!(bridge_action("approval/request", &json!({})), None);
+    }
+
+    #[test]
+    fn new_forwarded_events_forward_with_dsh_argument_shapes() {
+        // The two 0.4 producers carry dsh's argument vectors through the
+        // `{args:[...]}` envelope: `llm/models-updated(provider)` and the
+        // payload-free `web/providers-changed()`.
+        assert_eq!(
+            bridge_action(
+                "llm/models-updated",
+                &json!({ "args": ["deepseek-official"] })
+            ),
+            Some(BridgeAction::Forward {
+                event: "llm/models-updated".to_owned(),
+                args: vec![json!("deepseek-official")],
+            })
+        );
+        assert_eq!(
+            bridge_action("web/providers-changed", &json!({ "args": [] })),
+            Some(BridgeAction::Forward {
+                event: "web/providers-changed".to_owned(),
+                args: Vec::new(),
+            })
+        );
     }
 
     #[test]

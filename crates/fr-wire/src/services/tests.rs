@@ -94,7 +94,7 @@ fn lsp_capability_gate_reads_the_three_present_forms() {
 #[test]
 fn the_forwarded_event_whitelist_matches_the_dsh_source() {
     // The dsh `API_REMOTE_FORWARDED_EVENTS` white list plus the 0.4
-    // `auxiliary-model/changed` notification (29 entries: 2 waterfall + 27
+    // `auxiliary-model/changed` notification (32 entries: 2 waterfall + 30
     // emit; source packages/api/remotes/src/remote-events.ts). A hand audit of
     // the dsh file pins the names, modes and the five session-scoped
     // `api-session/*` notifications; any drift here is a defect the dsh file
@@ -145,14 +145,17 @@ fn the_forwarded_event_whitelist_matches_the_dsh_source() {
         ("cordis/inspect-query", EventMode::Emit, None),
         ("cordis/inspect-query-resolved", EventMode::Emit, None),
         ("llm/adapters-updated", EventMode::Emit, None),
+        ("llm/models-updated", EventMode::Emit, None),
         ("permission-presets/catalog-changed", EventMode::Emit, None),
         ("plugin-manager/changed", EventMode::Emit, None),
         ("plugin-manager/install-log", EventMode::Emit, None),
         ("plugin-manager/install-state", EventMode::Emit, None),
+        ("plugin-manager/update-state", EventMode::Emit, None),
         ("plugin-market/changed", EventMode::Emit, None),
         ("settings/document-updated", EventMode::Emit, None),
         ("schedule/changed", EventMode::Emit, None),
         ("user-questions/request", EventMode::Waterfall, None),
+        ("web/providers-changed", EventMode::Emit, None),
     ];
     assert_eq!(FORWARDED_EVENTS.len(), expected.len(), "entry count");
     for (row, (event, mode, session_arg)) in FORWARDED_EVENTS.iter().zip(expected) {
@@ -199,9 +202,38 @@ fn each_forwarded_event_provision_is_one_of_the_four_kinds() {
         .iter()
         .filter(|row| row.provision.is_forwarded_emit(row.mode))
         .count();
-    // The audited figure: seven live emitters (commands/change, both
+    // The audited figure: nine live emitters (commands/change, both
     // credentials edges, goal/activation-changed, agent-preset/selected,
-    // schedule/changed, auxiliary-model/changed) + seven new notifications
-    // (five `api-session` + settings + llm/adapters-updated).
-    assert_eq!(forwarded, 14, "forwarded emit entries (7 live + 7 new)");
+    // schedule/changed, auxiliary-model/changed, llm/models-updated,
+    // web/providers-changed) + seven new notifications (five `api-session`
+    // + settings + llm/adapters-updated).
+    assert_eq!(forwarded, 16, "forwarded emit entries (9 live + 7 new)");
+    assert_eq!(
+        forwarded_events::lookup("llm/models-updated").map(|row| row.provision),
+        Some(EventProvision::Live),
+        "the model listing change edge is live (fr-llm-deepseek emits it)"
+    );
+    assert_eq!(
+        forwarded_events::lookup("web/providers-changed").map(|row| row.provision),
+        Some(EventProvision::Live),
+        "the web provider change edge is live (fr-tools-builtin emits it)"
+    );
+    assert_eq!(
+        forwarded_events::lookup("plugin-manager/update-state").map(|row| row.provision),
+        Some(EventProvision::Dead),
+        "plugin update progress has no fr producer (no updateBundle capability)"
+    );
+}
+
+#[test]
+fn mcp_manager_status_is_not_a_forwarded_event() {
+    // dsh 0.4 `API_REMOTE_FORWARDED_EVENTS` carries no mcp-manager/status:
+    // the management surface is read through watch/list; the host bus event
+    // stays host-only (Phase 10.1 audit).
+    assert!(forwarded_events::lookup("mcp-manager/status").is_none());
+    assert!(
+        FORWARDED_EVENTS
+            .iter()
+            .all(|row| row.event != "mcp-manager/status")
+    );
 }

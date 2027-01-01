@@ -96,8 +96,17 @@ pub mod requests {
 /// never renamed).
 pub const SERVER_INFO_NAME: &str = "fly-rafter-sdk-runtime";
 
-/// The usage text `fr sdk --help` prints (stdout only, no transport).
-pub const USAGE: &str = "Usage: fr sdk [--help]\n\nServe automation clients over the Fly Rafter SDK protocol (stdio JSON-RPC).\n";
+/// The usage text `fr <profile> --help` prints (stdout only, no transport).
+///
+/// The profile name comes from the row config (the dsh `sdk-app-startup`
+/// `profile` field): `sdk` keeps the historical `fr sdk` spelling and
+/// `sdk-preset` renders `fr sdk-preset`.
+#[must_use]
+pub fn usage(profile: &str) -> String {
+    format!(
+        "Usage: fr {profile} [--help]\n\nServe automation clients over the Fly Rafter SDK protocol (stdio JSON-RPC).\n"
+    )
+}
 
 /// The static descriptor the loader consumes (the listened events and
 /// the declared injection set, PRD decision 49).

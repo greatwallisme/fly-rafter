@@ -35,7 +35,7 @@ pub(super) const EVENT_ASSISTANT_STREAM: u32 = 5;
 /// the dsh `sessionProjections.onChanged`).
 pub(super) const EVENT_PROJECTION_CHANGED: u32 = 6;
 
-/// The first forwarded broadcast listener id (the nine whitelisted emits plus
+/// The first forwarded broadcast listener id (the whitelisted emits plus
 /// the five `api-session/*` notifications this row broadcasts itself).
 ///
 /// The broadcast ownership migrated here from `fr-web-api` (the W2-d lock-order
@@ -83,7 +83,7 @@ pub(super) fn descriptor_json() -> String {
         .as_object_mut()
         .expect("listen map is an inline JSON object");
     for (index, event) in broadcast_listened_events().into_iter().enumerate() {
-        // `EVENT_BROADCAST_BASE` is 7 and the whitelist has 9 entries; the id
+        // `EVENT_BROADCAST_BASE` is 7 and the whitelist has 16 entries; the id
         // space can never overflow u32 (a checked add for the same fact).
         let offset = u32::try_from(index).unwrap_or(u32::MAX);
         let id = EVENT_BROADCAST_BASE.saturating_add(offset);

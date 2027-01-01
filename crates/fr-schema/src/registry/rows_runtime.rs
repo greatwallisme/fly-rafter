@@ -78,6 +78,22 @@ pub(super) fn sandbox_row() -> Schema {
             "local",
             "Confinement backend: the host-local platform runner chain or the remote SSH helper's sandbox provider.",
         ),
+        Property {
+            name: "additional-writable-roots".to_owned(),
+            required: false,
+            schema: Schema::Array {
+                items: Box::new(Schema::String {
+                    candidates: Vec::new(),
+                    default: None,
+                    description: None,
+                }),
+                default: None,
+                description: Some(
+                    "Additional physical absolute directories workspace-write may also write under (the dsh additionalWritableRoots; headless --add-dir feeds it through the expression subset)."
+                        .to_owned(),
+                ),
+            },
+        },
     ])
 }
 

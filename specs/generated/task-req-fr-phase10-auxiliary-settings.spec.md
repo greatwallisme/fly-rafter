@@ -15,7 +15,7 @@ satisfies: [REQ-FR-WEB]
 - `fr-auxiliary-model` MUST：新增 `METHOD_PREVIEW_AUTOMATIC = 7`，请求 `{catalog: {provider: [modelId...] | null}}`，按配置候选顺序返回 `{automatic: {provider, model} | "primary" | null}`：缺失 provider 继续下一候选，`null` 列表立即返回 `null`（阻塞），命中返回对应路由，全部落空返回 `"primary"`；非法 catalog 形状拒绝。
 - `fr-session-title-first-prompt-llm` MUST：注册任务时携带 dsh `bindSessionTitleModel` 元数据（`notice: "sessionLog"` 与八语言 `label`）。
 - `fr-web-api` MUST：`models/catalog` 在 `auxiliaryModel` 可用时附加 `auxiliarySlots`（`list` 的 `tasks`）与 `auxiliaryAutomatic`（`previewAutomatic` 传入由已列举 provider 构成的 map；列举失败的 provider 以 `null` 进入 map）；服务不可用时省略两字段；provider 列举失败仍为 `gateway/internal`。
-- `fr-wire` MUST：转发白名单增加 `auxiliary-model/changed`（`Emit`、global、`Live`），web 前端事件表与订阅路由同步（29 行、14 条可转发 emit）。
+- `fr-wire` MUST：转发白名单增加 `auxiliary-model/changed`（`Emit`、global、`Live`），web 前端事件表与订阅路由同步（32 行、16 条可转发 emit）。
 - Web 客户端 MUST：`ModelCatalogValue` 携带 `auxiliarySlots?`/`auxiliaryAutomatic?` 与 `readModelCatalog`/`resolveLocalizedText`；`ModelsSettingsStore` 在 `auxiliary-model` 命名空间存在时读取 catalog，派生 `auxiliary` 状态（catalog 失败记录 `{error}`，无 slots 省略），提供 `slotLabel` 与 `reloadAuxiliary`；Models 页面渲染共享默认行，Plugins 页面对内建任务渲染 `AuxiliaryModels` 任务页；写操作走 `settings.mutate` 修订校验并刷新 store。
 - Web 设置页 MUST：失效订阅包含 `auxiliary-model/changed`（转发路由使订阅可用）。
 - 已知偏差（记录）：fr 无可选注入，无法调用 dsh `settings.configure({auto:false})`；fr 设置页不按 namespace 自动生成表单且 `autoGenerate` 恒为 true，行为上辅助模型行只由自定义页面渲染；`auxiliary-model` 首次渲染/重载仍按 fr 现有 store 流程读取 catalog。
@@ -106,7 +106,7 @@ Scenario: 转发白名单包含 auxiliary-model/changed
   Test:
     Package: fr-wire
     Filter: the_forwarded_event_whitelist_matches_the_dsh_source
-  假设 检查 29 行白名单与 14 条可转发 emit
+  假设 检查 32 行白名单与 16 条可转发 emit
   当 比对事件名、模式与资源声明
   那么 auxiliary-model/changed 为 global Emit 且计入可转发行
 

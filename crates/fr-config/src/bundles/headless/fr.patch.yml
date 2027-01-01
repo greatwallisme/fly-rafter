@@ -35,6 +35,7 @@
       name: fr-sandbox
       config:
         mode: !!js "env.FR_PERMISSION_MODE ?? 'workspace-write'"
+        additional-writable-roots: !!js ctx.headlessStartup.additionalWritableRoots
     - id: permission-presets
       name: fr-permission-presets
       config:

@@ -176,8 +176,14 @@ pub mod forwarded_events {
     }
 
     /// The dsh `API_REMOTE_FORWARDED_EVENTS` table plus the 0.4
-    /// `auxiliary-model/changed` notification (29 entries: 2 waterfall + 27
+    /// `auxiliary-model/changed` notification (32 entries: 2 waterfall + 30
     /// emit; appendix v3 §11.8).
+    ///
+    /// Three 0.4 rows are `Dead` or exposed by a live producer:
+    /// `llm/models-updated` (fr-llm-deepseek listing change),
+    /// `web/providers-changed` (fr-tools-builtin provider registration), and
+    /// `plugin-manager/update-state` (no fr producer: no updateBundle / plugin
+    /// market capability).
     pub const FORWARDED_EVENTS: &[ForwardedEvent] = &[
         entry(
             "agent-preset/selected",
@@ -306,6 +312,12 @@ pub mod forwarded_events {
             EventProvision::NewEmit,
         ),
         entry(
+            "llm/models-updated",
+            EventMode::Emit,
+            None,
+            EventProvision::Live,
+        ),
+        entry(
             "permission-presets/catalog-changed",
             EventMode::Emit,
             None,
@@ -325,6 +337,12 @@ pub mod forwarded_events {
         ),
         entry(
             "plugin-manager/install-state",
+            EventMode::Emit,
+            None,
+            EventProvision::Dead,
+        ),
+        entry(
+            "plugin-manager/update-state",
             EventMode::Emit,
             None,
             EventProvision::Dead,
@@ -350,6 +368,12 @@ pub mod forwarded_events {
         entry(
             "user-questions/request",
             EventMode::Waterfall,
+            None,
+            EventProvision::Live,
+        ),
+        entry(
+            "web/providers-changed",
+            EventMode::Emit,
             None,
             EventProvision::Live,
         ),

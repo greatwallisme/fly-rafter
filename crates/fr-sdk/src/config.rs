@@ -14,8 +14,11 @@ use serde_json::Value;
 /// The `startup-wait-ms` ceiling (the dsh `MAX_TIMER_DELAY_MS`).
 pub const MAX_STARTUP_WAIT_MS: u64 = 2_147_483_647;
 
+/// The default SDK profile name rendered in help and diagnostics.
+pub const DEFAULT_PROFILE: &str = "sdk";
+
 /// The SDK row configuration.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// Report max-token turn/subagent termination as an accepted result.
     pub max_tokens_as_success: bool,
@@ -25,6 +28,21 @@ pub struct Config {
     /// Compose sessions from the agent preset registry (the `sdk-preset`
     /// profile sets it; the plain `sdk` profile leaves the host plane).
     pub agent_presets: bool,
+    /// Profile name rendered in the SDK help and diagnostics (the dsh
+    /// `sdk-app-startup` `profile` config; the sdk-preset bundle sets
+    /// `sdk-preset`).
+    pub profile: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            max_tokens_as_success: false,
+            startup_wait_ms: 0,
+            agent_presets: false,
+            profile: DEFAULT_PROFILE.to_owned(),
+        }
+    }
 }
 
 /// The row-config section of one setup document.
@@ -79,10 +97,16 @@ impl Config {
                 .as_bool()
                 .ok_or_else(|| "fr-sdk agent-presets must be a boolean".to_owned())?,
         };
+        let profile = match section.get("profile") {
+            None | Some(Value::Null) => DEFAULT_PROFILE.to_owned(),
+            Some(Value::String(value)) => value.clone(),
+            Some(_) => return Err("fr-sdk profile must be a string".to_owned()),
+        };
         Ok(Self {
             max_tokens_as_success,
             startup_wait_ms,
             agent_presets,
+            profile,
         })
     }
 }
@@ -154,6 +178,18 @@ mod tests {
         for bad in [json!("yes"), json!(1), json!(0.0)] {
             let error = Config::parse(&json!({ "agent-presets": bad })).expect_err("refused type");
             assert!(error.contains("agent-presets must be a boolean"), "{error}");
+        }
+    }
+
+    #[test]
+    fn profile_defaults_to_sdk_and_parses_the_declared_profile() {
+        let config = Config::parse(&json!({})).expect("empty config");
+        assert_eq!(config.profile, "sdk");
+        let config = Config::parse(&json!({ "profile": "sdk-preset" })).expect("profile");
+        assert_eq!(config.profile, "sdk-preset");
+        for bad in [json!(true), json!(1), json!(["sdk"])] {
+            let error = Config::parse(&json!({ "profile": bad })).expect_err("refused profile");
+            assert_eq!(error, "fr-sdk profile must be a string");
         }
     }
 }

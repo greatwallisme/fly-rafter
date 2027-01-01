@@ -63,6 +63,7 @@ fn standard_allow_is_the_row_driven_31() {
         "skill",
         "present",
         "list_subagent_models",
+        "cordis_inspect",
         "workflow",
         "document_render",
         "document_convert",
@@ -85,13 +86,15 @@ fn ptc_declares_the_ptc_mode_and_same_allow_minus_workflow() {
     let plan = tool_plan(&plugins_of("ptc"));
     assert_eq!(plan.mode, Some("ptc"), "the ptc preset's whole payload");
     assert_eq!(plan.sample_over_cap, Some(false));
-    // The dsh ptc preset disables workflow-ptc and tool-workflow, so
-    // its allow set is standard's minus the workflow tool.
+    // The dsh ptc preset disables workflow-ptc and tool-workflow and does
+    // not declare tool-cordis, so its allow set is standard's minus the
+    // workflow tool and cordis_inspect.
     let standard = tool_plan(&plugins_of("standard"));
     let mut expected = standard.allow;
-    expected.retain(|name| name != "workflow");
+    expected.retain(|name| name != "workflow" && name != "cordis_inspect");
     assert_eq!(plan.allow, expected);
     assert!(!plan.allow.contains(&"workflow".to_owned()));
+    assert!(!plan.allow.contains(&"cordis_inspect".to_owned()));
 }
 
 #[test]
@@ -226,29 +229,38 @@ fn standard_and_cordis_expose_workflow_and_ptc_masks_it() {
 }
 
 #[test]
-fn cordis_adds_the_inspect_pair() {
-    let plan = tool_plan(&plugins_of("cordis"));
+fn standard_and_cordis_share_cordis_inspect_without_the_office_rows() {
     let standard = tool_plan(&plugins_of("standard"));
-    // The dsh Creator preset carries no `tool-document` row: its allow
-    // set is standard minus the three Office tools plus cordis_inspect.
+    let cordis = tool_plan(&plugins_of("cordis"));
+    // dsh 0.4 `standard` and `cordis` both declare `tool-cordis`; the two
+    // presets differ only by the Office tools (`tool-document`).
+    for plan in [&standard, &cordis] {
+        let inspect: Vec<&String> = plan
+            .allow
+            .iter()
+            .filter(|name| name.starts_with("cordis_inspect"))
+            .collect();
+        assert_eq!(
+            inspect,
+            vec![&"cordis_inspect".to_owned()],
+            "the tool-cordis row adds cordis_inspect"
+        );
+    }
     assert_eq!(
-        plan.allow.len(),
-        standard.allow.len() - 3 + 1,
-        "cordis differs from standard by the Office tools and cordis_inspect"
+        cordis.allow.len(),
+        standard.allow.len() - 3,
+        "cordis differs from standard by the three Office tools"
     );
-    assert!(plan.allow.iter().all(|name| {
+    assert!(cordis.allow.iter().all(|name| {
         (standard.allow.contains(name) && !name.starts_with("document_"))
             || name == "cordis_inspect"
     }));
-    let inspect: Vec<&String> = plan
-        .allow
-        .iter()
-        .filter(|name| name.starts_with("cordis_inspect"))
-        .collect();
-    assert_eq!(
-        inspect,
-        vec![&"cordis_inspect".to_owned()],
-        "the tool-cordis row adds cordis_inspect"
+    assert!(
+        standard
+            .allow
+            .iter()
+            .any(|name| name.starts_with("document_")),
+        "standard keeps the Office tools"
     );
 }
 

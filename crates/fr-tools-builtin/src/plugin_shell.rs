@@ -71,9 +71,10 @@ pub use activation::{
     EVENT_SESSION_DISPOSED, EVENT_SESSION_EVENT, PLUGIN_NAME,
 };
 use activation::{
-    RegistrationRow, build_web_runtime, declare_change_event, read_default_mode,
-    register_finalize_listeners, register_plan_policy_section, register_sections,
-    register_sidechat_policy_section, register_spill_listeners, step, watch_release_targets,
+    RegistrationRow, build_web_runtime, declare_change_event, emit_web_providers_changed,
+    read_default_mode, register_finalize_listeners, register_plan_policy_section,
+    register_sections, register_sidechat_policy_section, register_spill_listeners, step,
+    watch_release_targets,
 };
 
 /// Refreshes the `schedule_create` registration's `target` description.

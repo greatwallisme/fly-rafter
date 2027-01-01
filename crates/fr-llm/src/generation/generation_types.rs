@@ -151,6 +151,30 @@ impl EmitVtable {
         })
     }
 
+    /// Publishes one event with a caller-encoded JSON payload through the
+    /// copied vtable and returns the raw host status.
+    ///
+    /// Failure is advisory (the emit is fire-and-forget); callers that care
+    /// log the status. The vtable copy stays valid until the activation's
+    /// `teardown` returns, so callers must finish joining any plugin-owned
+    /// thread that may emit before then.
+    #[must_use]
+    pub fn emit_event(&self, event: &str, payload: &[u8]) -> i32 {
+        let event = event.as_bytes();
+        // SAFETY: the copied vtable is live until this activation's
+        // `teardown` returns (the emit seam contract); both byte ranges are
+        // caller-owned and readable for their stated lengths.
+        unsafe {
+            (self.host.emit)(
+                self.host.host_handle,
+                event.as_ptr(),
+                event.len(),
+                payload.as_ptr(),
+                payload.len(),
+            )
+        }
+    }
+
     pub(super) fn publish(
         &self,
         event: &'static str,

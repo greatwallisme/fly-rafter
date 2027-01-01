@@ -168,7 +168,7 @@ impl Server {
         Self {
             link,
             connection,
-            config: *config,
+            config: config.clone(),
             state: Mutex::new(State {
                 provider: Some(FALLBACK_PROVIDER.to_owned()),
                 model: Some(FALLBACK_MODEL.to_owned()),

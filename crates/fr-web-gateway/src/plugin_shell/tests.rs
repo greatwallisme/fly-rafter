@@ -1855,18 +1855,25 @@ fn a_socket_close_settles_a_pending_waterfall_as_a_null_outcome() {
 #[test]
 fn broadcast_listened_events_carries_the_schedule_edge() {
     // The W4-b edge: the schedule/changed row flipped Live (the
-    // fr-schedule producer), so the whitelist carries 14 entries and
-    // the schedule and auxiliary-model change edges sit in the forwarded
-    // set (the same truth the fr-wire provision audit pins).
+    // fr-schedule producer); Phase 10.1 adds the llm/models-updated and
+    // web/providers-changed live emitters, so the whitelist carries 16
+    // entries (the same truth the fr-wire provision audit pins).
     let events = broadcast_listened_events();
-    assert_eq!(events.len(), 14, "the whitelist has 14 entries");
+    assert_eq!(events.len(), 16, "the whitelist has 16 entries");
+    for event in [
+        "schedule/changed",
+        "auxiliary-model/changed",
+        "llm/models-updated",
+        "web/providers-changed",
+    ] {
+        assert!(
+            events.contains(&event),
+            "the {event} edge is forwarded: {events:?}"
+        );
+    }
     assert!(
-        events.contains(&"schedule/changed"),
-        "the schedule change edge is forwarded: {events:?}"
-    );
-    assert!(
-        events.contains(&"auxiliary-model/changed"),
-        "the auxiliary model change edge is forwarded: {events:?}"
+        !events.contains(&"plugin-manager/update-state"),
+        "the dead plugin update edge is not listened: {events:?}"
     );
 }
 
@@ -1882,8 +1889,8 @@ fn the_descriptor_listen_map_covers_every_broadcast_id() {
     let events = super::broadcast_listened_events();
     assert_eq!(
         events.len(),
-        14,
-        "the live emit whitelist has 14 entries (7 live + 5 api-session + 2 new-emit notifications)"
+        16,
+        "the live emit whitelist has 16 entries (9 live + 5 api-session + 2 new-emit notifications)"
     );
     for (index, event) in events.iter().enumerate() {
         let id = super::EVENT_BROADCAST_BASE + u32::try_from(index).expect("index fits u32");

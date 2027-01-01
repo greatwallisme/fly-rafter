@@ -669,4 +669,41 @@ file modifications by available operations."
             "{error}"
         );
     }
+
+    #[test]
+    fn configured_additional_writable_roots_are_shared_by_every_session() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let shared_dir = std::env::temp_dir().join(format!("fr-sandbox-config-shared-{stamp}"));
+        std::fs::create_dir_all(&shared_dir).expect("shared");
+        let shared = std::fs::canonicalize(&shared_dir)
+            .expect("shared canonical")
+            .to_string_lossy()
+            .into_owned();
+        let home = PolicyHome::new(&PolicyConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            workspace_root: Some("/ws".to_owned()),
+            additional_writable_roots: Some(vec![shared.clone()]),
+        })
+        .expect("home");
+        let resolve = |session: &str| {
+            home.resolve(&ResolveRequest {
+                session: Some((
+                    session.to_owned(),
+                    SessionFacts {
+                        cwd: Some("/ws".to_owned()),
+                        override_mode: None,
+                    },
+                )),
+                mode: None,
+            })
+            .expect("resolve")
+        };
+        let first = resolve("parent");
+        let second = resolve("child");
+        assert_eq!(first.additional_writable_roots, Some(vec![shared.clone()]));
+        assert_eq!(second.additional_writable_roots, Some(vec![shared]));
+        let _ = std::fs::remove_dir_all(&shared_dir);
+    }
 }

@@ -638,9 +638,9 @@ describe('component rendering (renderToStaticMarkup)', () => {
 })
 
 describe('forwarded-event registry', () => {
-  it('covers the 29 dsh names exactly once', () => {
+  it('covers the 32 dsh names exactly once', () => {
     expect(registryCoversDshWhitelist()).toBe(true)
-    expect(FORWARDED_EVENT_TABLE.length).toBe(29)
+    expect(FORWARDED_EVENT_TABLE.length).toBe(32)
   })
 
   it('routes the five list rows, two waterfalls, and ignores dead names', () => {
@@ -660,6 +660,9 @@ describe('forwarded-event registry', () => {
     // notification went new-emit; both ride the timeline route.
     expect(routeOf('agent-preset/selected')).toBe(EventRoute.Timeline)
     expect(routeOf('llm/adapters-updated')).toBe(EventRoute.Timeline)
+    expect(routeOf('llm/models-updated')).toBe(EventRoute.Timeline)
+    expect(routeOf('web/providers-changed')).toBe(EventRoute.Timeline)
+    expect(routeOf('plugin-manager/update-state')).toBe(EventRoute.Dead)
   })
 
   it('subscribes only live rows and never the dead or waterfall names', () => {
@@ -681,12 +684,14 @@ describe('forwarded-event registry', () => {
     // change edge subscribes too.
     expect(subscribed).toContain('agent-preset/selected')
     expect(subscribed).toContain('llm/adapters-updated')
+    expect(subscribed).toContain('llm/models-updated')
+    expect(subscribed).toContain('web/providers-changed')
     expect(subscribed).toContain('schedule/changed')
     expect(subscribed).not.toContain('approval/request')
     expect(subscribed).not.toContain('user-questions/request')
     expect(subscribed).not.toContain('deepseek-account/session-expired')
     expect(subscribed).not.toContain('plugin-market/changed')
-    expect(subscribed.length).toBe(14)
+    expect(subscribed.length).toBe(16)
     registry.dispose()
   })
 })

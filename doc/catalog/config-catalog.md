@@ -444,6 +444,7 @@ Plugins: 72.
 | `mode` | string 或 null 或 表达式（!!js） | 否 | read-only | — | File-sandbox mode a session starts from (the fail-safe default). |
 | `workspace-root` | string 或 null 或 表达式（!!js） | 否 | — | — | Absolute fallback root for agentless calls and sessions without a cwd. |
 | `backend` | string 或 null 或 表达式（!!js） | 否 | local | — | Confinement backend: the host-local platform runner chain or the remote SSH helper's sandbox provider. |
+| `additional-writable-roots` | array 或 null 或 表达式（!!js） | 否 | — | — | Additional physical absolute directories workspace-write may also write under (the dsh additionalWritableRoots; headless --add-dir feeds it through the expression subset). |
 
 ## `fr-sandbox-ssh`
 
@@ -476,6 +477,7 @@ Plugins: 72.
 | `max-tokens-as-success` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Report max-token turn/subagent termination as a successful SDK result. |
 | `startup-wait-ms` | integer 或 null 或 表达式（!!js） | 否 | 0 | — | Longest initialize wait, in milliseconds, for startup work (MCP first connections) that finishes after Loader settlement; 0 skips it. |
 | `agent-presets` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Compose SDK Sessions from the agent preset registry (the sdk-preset profile enables it). |
+| `profile` | string 或 null 或 表达式（!!js） | 否 | sdk | — | Profile name rendered in the SDK help and diagnostics (the sdk-preset bundle sets sdk-preset). |
 
 ## `fr-session-auto-resume`
 

@@ -234,13 +234,14 @@ export function PluginsMainPanel(props: PluginsMainPanelProps): JSX.Element {
   )
 }
 
-/** The four notifications that refresh the describe mirror (the same set the
+/** The notifications that refresh the describe mirror (the same set the
  * settings page subscribes to). */
 const SETTINGS_REFRESH: readonly string[] = [
   'settings/document-updated',
   'credentials/record-updated',
   'credentials/reference-updated',
   'llm/adapters-updated',
+  'llm/models-updated',
   'auxiliary-model/changed',
 ]
 

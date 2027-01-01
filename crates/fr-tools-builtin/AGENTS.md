@@ -20,7 +20,7 @@
 - `src/goal*.rs` / `src/plan_*.rs` / `src/todo.rs` / `src/todo_reminder.rs` / `src/user_questions.rs` — 状态与交互域（含 todo advisory reminder 与 `todo-reminder` source）；`user-questions` wire 端点链载荷携带调用 `agent` 并支持端点 `{"error":{code,message}}` 已认领错误传播（SDK 应答桥）。
 - `src/skill_runtime.rs` / `src/skill_filesystem.rs` / `src/skill_tools.rs` — skill 能力、文件系统 provider 与加载工具。
 - `src/session_query*.rs` — session-query 引擎与五个模型工具；`src/session_search_tools.rs` — 两个搜索工具体（消费 `session-search` 服务、命中授权与渲染）；`src/session_search_v4.rs` — dsh 0.4.0 `session_search`/`session_event_search` 参数表与描述（`fields` 语义字段）。
-- `src/web_*.rs` — web seam 与各 search/fetch provider。
+- `src/web_*.rs` — web seam 与各 search/fetch provider；激活期 `build_web_runtime` 注册完 provider 后经 `HostLink.emit` 发射 `web/providers-changed`（payload `{args:[]}`，dsh 无参数通知；发送失败仅 stderr）。
 - `src/terminal_*.rs` — PTY 工具与渲染。
 - `src/shell_env.rs` — `ShellEnvRegistry`：五内置键（`with_launch_profile()` 读取 `FR_PROFILE`/`FR_PROFILE_DIR` 成对注入）、dsh contributor 拒绝族、`StaticContributor` wire 信封解码。
 - `src/catalog_gen.rs` / `src/verify.rs` — 工具目录常量（生成物，禁止手改）与冻结校验。

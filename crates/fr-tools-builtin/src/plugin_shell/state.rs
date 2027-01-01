@@ -1,9 +1,9 @@
 use super::{
     HostLink, WireGoalSeams, WirePlanSeams, WirePresentSeams, WireRemoteFs, WireSeams,
     WireSessionAppend, WireSessionQuery, WireStandingPolicy, answer_via_endpoints,
-    build_web_runtime, declare_change_event, read_default_mode, register_plan_policy_section,
-    register_projection, register_sections, register_sidechat_policy_section, register_tools,
-    watch_release_targets,
+    build_web_runtime, declare_change_event, emit_web_providers_changed, read_default_mode,
+    register_plan_policy_section, register_projection, register_sections,
+    register_sidechat_policy_section, register_tools, watch_release_targets,
 };
 use crate::service::BuiltinTools;
 use crate::shell_env::ShellEnvRegistry;
@@ -583,6 +583,11 @@ impl BuiltinState {
         // Plugin-owned workers spawn only after every fallible step: a
         // failed activation cannot leak a thread.
         let worker = crate::job_notice::spawn_notice_worker(Arc::clone(&notices), receiver, link);
+        // The dsh `web` service emits `web/providers-changed` after each
+        // provider registration; fr registers its configured providers once
+        // during activation, so the announcement fires once after the
+        // activation succeeds (payload-free, `{args:[]}` wire shape).
+        emit_web_providers_changed(&link);
 
         Some(Self {
             tools,

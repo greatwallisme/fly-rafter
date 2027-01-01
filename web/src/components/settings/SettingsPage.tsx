@@ -53,12 +53,13 @@ export interface SettingsInvalidations {
   subscribe(event: string, listener: () => void): () => void
 }
 
-/** The four forwarded notifications that refresh the describe mirror. */
+/** The forwarded notifications that refresh the describe mirror. */
 export const SETTINGS_INVALIDATION_EVENTS: readonly string[] = [
   'settings/document-updated',
   'credentials/record-updated',
   'credentials/reference-updated',
   'llm/adapters-updated',
+  'llm/models-updated',
   'auxiliary-model/changed',
 ]
 

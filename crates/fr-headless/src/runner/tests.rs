@@ -2060,9 +2060,13 @@ fn record_permission_calls(host: &ScriptedHost, log: &CallLog) {
     record_handler(
         host,
         sandbox_policy::SERVICE_NAME,
-        sandbox_policy::METHOD_REGISTER_WRITABLE_ROOT,
+        sandbox_policy::METHOD_RESOLVE,
         log,
-        serde_json::json!({ "token": 1 }),
+        serde_json::json!({
+            "mode": "read-only",
+            "workspace_root": "/work",
+            "additional_writable_roots": ["/tmp/extra"],
+        }),
     );
     record_handler(
         host,
@@ -2074,8 +2078,10 @@ fn record_permission_calls(host: &ScriptedHost, log: &CallLog) {
 }
 
 /// The args record the headless permission/approval/add-dir flags as
-/// durable state before the run interval starts: resolve before create,
-/// then the session registration and policy writes after the first idle.
+/// durable state before the run interval starts: the permission and
+/// sandbox-policy resolve checks run before create, then the policy writes
+/// after the first idle; `--add-dir` is config-level (never registered on
+/// the session).
 #[test]
 fn headless_permission_flags_apply_before_the_run_interval() {
     let host = Arc::new(ScriptedHost::new());
@@ -2112,10 +2118,10 @@ fn headless_permission_flags_apply_before_the_run_interval() {
         permission_presets::METHOD_RESOLVE,
     );
     let create = call_position(&calls, agent::SERVICE_NAME, agent::METHOD_CREATE);
-    let register = call_position(
+    let sandbox_resolve = call_position(
         &calls,
         sandbox_policy::SERVICE_NAME,
-        sandbox_policy::METHOD_REGISTER_WRITABLE_ROOT,
+        sandbox_policy::METHOD_RESOLVE,
     );
     let set = call_position(
         &calls,
@@ -2129,16 +2135,28 @@ fn headless_permission_flags_apply_before_the_run_interval() {
         persistence::METHOD_SESSION_APPEND,
     );
     assert!(resolve < create, "resolve precedes create");
-    assert!(create < register && create < set && create < override_of);
+    assert!(
+        sandbox_resolve < create,
+        "the add-dir config check precedes create"
+    );
+    assert!(create < set && create < override_of);
     assert!(set < override_of && override_of < append);
+    assert!(
+        !calls.iter().any(
+            |(service, method, _)| service == sandbox_policy::SERVICE_NAME
+                && *method == sandbox_policy::METHOD_REGISTER_WRITABLE_ROOT
+        ),
+        "add-dir is config-level, not a session runtime registration: {calls:?}"
+    );
     let session = calls[create].2["sessionId"]
         .as_str()
         .expect("create sessionId")
         .to_owned();
     assert_eq!(calls[resolve].2, serde_json::json!({ "name": "read-only" }));
     assert_eq!(
-        calls[register].2,
-        serde_json::json!({ "session": session, "directory": "/tmp/extra" })
+        calls[sandbox_resolve].2,
+        serde_json::json!({}),
+        "the config-level root check resolves without a session"
     );
     assert_eq!(
         calls[set].2,
@@ -2223,10 +2241,10 @@ fn headless_unknown_permission_preset_fails_before_agent_creation() {
     assert!(error.contains("unknown preset \"nope\""), "{error}");
 }
 
-/// A refused `--add-dir` runtime registration fails the run before the
-/// followup is submitted.
+/// A malformed sandbox-policy resolve reply fails loud with the decode
+/// diagnostic instead of collapsing to the generic missing-root overlay text.
 #[test]
-fn headless_add_dir_registration_failure_fails_the_run() {
+fn headless_add_dir_rejects_a_malformed_policy_reply() {
     let host = Arc::new(ScriptedHost::new());
     let (deps, bus) = rig(&host);
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -2234,8 +2252,15 @@ fn headless_add_dir_registration_failure_fails_the_run() {
     script_default_model(&host);
     host.on(
         sandbox_policy::SERVICE_NAME,
-        sandbox_policy::METHOD_REGISTER_WRITABLE_ROOT,
-        |_| Err("sandbox-policy: directory refused".to_owned()),
+        sandbox_policy::METHOD_RESOLVE,
+        |_| {
+            Ok(serde_json::to_vec(&serde_json::json!({
+                "mode": "workspace-write",
+                "workspace_root": "/work",
+                "additional_writable_roots": "/tmp/extra",
+            }))
+            .expect("reply"))
+        },
     );
     let values = values_of(&[
         "--add-dir".to_owned(),
@@ -2247,9 +2272,61 @@ fn headless_add_dir_registration_failure_fails_the_run() {
         &deps,
         &values,
         &ModelSelection::default(),
-        || Ok(String::new()),
+        || panic!("stdin must not be read after a failed preflight"),
         &mut io,
     )
-    .expect_err("the registration refusal fails the run");
-    assert!(error.contains("directory refused"), "{error}");
+    .expect_err("the malformed reply fails the run");
+    assert!(
+        error.contains("additional_writable_roots must be an array of strings"),
+        "{error}"
+    );
+}
+
+/// A requested `--add-dir` directory missing from the sandbox-policy row's
+/// configured additional writable roots fails the run with the dsh overlay
+/// text before stdin is read, an Agent is created, or a followup is sent.
+#[test]
+fn headless_add_dir_missing_from_sandbox_config_fails_the_run() {
+    let host = Arc::new(ScriptedHost::new());
+    let (deps, bus) = rig(&host);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    script_happy_turn(&host, &bus, &events, None, true);
+    script_default_model(&host);
+    let log: CallLog = Arc::new(Mutex::new(Vec::new()));
+    record_handler(
+        &host,
+        sandbox_policy::SERVICE_NAME,
+        sandbox_policy::METHOD_RESOLVE,
+        &log,
+        serde_json::json!({
+            "mode": "workspace-write",
+            "workspace_root": "/work",
+            "additional_writable_roots": [],
+        }),
+    );
+    let values = values_of(&[
+        "--add-dir".to_owned(),
+        "/tmp/extra".to_owned(),
+        "run the tests".to_owned(),
+    ]);
+    let mut io = capture_faces();
+    let error = run_values(
+        &deps,
+        &values,
+        &ModelSelection::default(),
+        || panic!("stdin must not be read after a failed preflight"),
+        &mut io,
+    )
+    .expect_err("the missing configured root fails the run");
+    assert_eq!(
+        error,
+        "headless --add-dir requires the sandbox-policy row to include headlessStartup.additionalWritableRoots; check the profile overlays"
+    );
+    let calls = log.lock().expect("call log").clone();
+    assert_eq!(
+        calls.len(),
+        1,
+        "only the sandbox policy resolve ran: {calls:?}"
+    );
+    assert_eq!(calls[0].1, sandbox_policy::METHOD_RESOLVE);
 }

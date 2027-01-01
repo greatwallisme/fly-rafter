@@ -11,7 +11,7 @@
 
 use serde_json::{Value, json};
 
-use fr_wire::services::{auxiliary_model, llm};
+use fr_wire::services::{auxiliary_model, credentials, llm, settings};
 use fr_wire::web_rpc::{RpcError, RpcResult};
 
 use crate::services::Services;
@@ -185,12 +185,21 @@ fn catalog_models(services: &dyn Services, provider: &str, models: Option<&Value
 }
 
 /// Initializes the deployment default model (the dsh
-/// `ModelController.initializeDefaultModel` command). fr's
-/// `agent-default-model` has no profile write path (PRD 19.2 item 79), so
-/// this build answers the selected first routable model instead of persisting
-/// it; a build with no configured provider answers
-/// `models/provider-models-unavailable`.
+/// `ModelController.initializeDefaultModel` command).
+///
+/// dsh only initializes a `deepseek-account` model after login when no
+/// provider API key is configured; fr excludes the account provider (Q3), so
+/// in the shipped compositions this path answers
+/// `models/provider-models-unavailable` unless a saved listed account model
+/// already exists. `saveSelection` has no profile write path in this build
+/// (PRD 19.2 item 79), so a required rewrite fails closed instead of
+/// reporting success without saving.
 fn initialize_default_model(services: &dyn Services) -> RpcResult {
+    match has_provider_api_key(services) {
+        Ok(true) => return RpcResult::void(),
+        Ok(false) => {}
+        Err(error) => return RpcResult::failure(error),
+    }
     let catalog = catalog(services);
     let RpcResult::Ok(success) = &catalog else {
         return catalog;
@@ -198,27 +207,219 @@ fn initialize_default_model(services: &dyn Services) -> RpcResult {
     let Some(value) = &success.value else {
         return RpcResult::void();
     };
-    let first = value
+    let account_models = value
         .get("groups")
         .and_then(Value::as_array)
         .and_then(|groups| {
-            groups.iter().find_map(|group| {
-                let provider = group.get("id")?.as_str()?;
-                let model = group
-                    .get("models")?
-                    .as_array()?
-                    .first()?
-                    .get("id")?
-                    .as_str()?;
-                Some((provider.to_owned(), model.to_owned()))
+            groups
+                .iter()
+                .find(|group| group.get("id").and_then(Value::as_str) == Some(ACCOUNT_PROVIDER))
+        })
+        .and_then(|group| group.get("models"))
+        .and_then(Value::as_array);
+    let Some(models) = account_models.filter(|models| !models.is_empty()) else {
+        return account_models_unavailable();
+    };
+    let Some(first_model) = models
+        .first()
+        .and_then(|model| model.get("id"))
+        .and_then(Value::as_str)
+    else {
+        return account_models_unavailable();
+    };
+    let saved = crate::session::default_selection(services);
+    let saved_listed = saved.as_ref().is_some_and(|selection| {
+        let provider = selection.get("provider").and_then(Value::as_str);
+        let model = selection.get("model").and_then(Value::as_str);
+        provider == Some(ACCOUNT_PROVIDER)
+            && model.is_some_and(|model| {
+                models
+                    .iter()
+                    .any(|listed| listed.get("id").and_then(Value::as_str) == Some(model))
             })
-        });
-    let Some((provider, model)) = first else {
-        return RpcResult::failure(RpcError::new(
-            "models/provider-models-unavailable",
-            "no provider advertises an available model",
+    });
+    if saved_listed {
+        return RpcResult::void();
+    }
+    RpcResult::failure(RpcError::new(
+        fr_wire::web_rpc::CODE_INTERNAL,
+        format!(
+            "models/initializeDefaultModel cannot save the default selection ({ACCOUNT_PROVIDER}/{first_model}) in this build"
+        ),
+        json!({ "provider": ACCOUNT_PROVIDER, "model": first_model }),
+    ))
+}
+
+/// The dsh provider name whose models `initializeDefaultModel` initializes.
+const ACCOUNT_PROVIDER: &str = "deepseek-account";
+
+/// The dsh refusal when the account provider lists no model.
+fn account_models_unavailable() -> RpcResult {
+    RpcResult::failure(RpcError::new(
+        "models/provider-models-unavailable",
+        format!("provider \"{ACCOUNT_PROVIDER}\" has no available models"),
+        json!({ "provider": ACCOUNT_PROVIDER }),
+    ))
+}
+
+/// Whether any configurable provider other than `deepseek-account` has a
+/// configured API-key credential (the dsh `hasProviderApiKey` check). The
+/// answer is independent of model availability: an empty catalog can still
+/// have a configured key, and profiles without a key are skipped.
+fn has_provider_api_key(services: &dyn Services) -> Result<bool, RpcError> {
+    let configurable = services
+        .call(llm::SERVICE_NAME, llm::METHOD_LIST_CONFIGURABLE, &json!({}))
+        .map_err(|error| {
+            RpcError::new(
+                fr_wire::web_rpc::CODE_INTERNAL,
+                format!("configurable provider listing failed: {error}"),
+                json!({}),
+            )
+        })?;
+    let Some(providers) = configurable.get("providers").and_then(Value::as_array) else {
+        return Err(RpcError::new(
+            fr_wire::web_rpc::CODE_INTERNAL,
+            "configurable provider listing carries no providers array",
             json!({}),
         ));
     };
-    RpcResult::value(json!({ "selected": { "provider": provider, "model": model } }))
+    // dsh inspects settings before walking providers: a missing settings
+    // service refuses even when no configurable provider is declared.
+    let namespaces = services
+        .call(
+            settings::SERVICE_NAME,
+            settings::METHOD_LIST_NAMESPACES,
+            &json!({}),
+        )
+        .map_err(|_error| {
+            RpcError::new(
+                "models/provider-credentials-unavailable",
+                "provider credentials are unavailable",
+                json!({}),
+            )
+        })?;
+    let Some(namespace_rows) = namespaces.get("namespaces").and_then(Value::as_array) else {
+        return Err(RpcError::new(
+            fr_wire::web_rpc::CODE_INTERNAL,
+            "settings listing carries no namespaces array",
+            json!({}),
+        ));
+    };
+    for provider in providers {
+        if provider.get("provider").and_then(Value::as_str) == Some(ACCOUNT_PROVIDER) {
+            continue;
+        }
+        let Some(settings_ns) = provider.get("settingsNs").and_then(Value::as_str) else {
+            continue;
+        };
+        let settings_path: Vec<&str> = provider
+            .get("settingsPath")
+            .and_then(Value::as_array)
+            .map(|rows| rows.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let Some(namespace) = namespace_rows
+            .iter()
+            .find(|row| row.get("ns").and_then(Value::as_str) == Some(settings_ns))
+        else {
+            continue;
+        };
+        // fr's namespace values are kebab-case row configs (the fr-schema
+        // key is `api-key-env`; the dsh camelCase field is the same fact).
+        // An omitted profile key takes the row schema's default, the dsh
+        // `effectiveConfig` projection (e.g. DeepSeek's `DEEPSEEK_API_KEY`).
+        let profile = provider_profile(namespace.get("value"), &settings_path);
+        let api_key_env = profile
+            .and_then(|profile| profile.get("api-key-env"))
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                schema_default_for(
+                    namespace.get("schema").unwrap_or(&Value::Null),
+                    &settings_path,
+                    "api-key-env",
+                )
+            });
+        let Some(api_key_env) = api_key_env else {
+            continue;
+        };
+        // `credentials` is a static inject of `fr-web-api`, so an absent
+        // service refuses activation (Phase 10.3 optional-dependency
+        // deviation); a live describe failure is surfaced as the dsh thrown
+        // read-error text would be.
+        let described = services
+            .call(
+                credentials::SERVICE_NAME,
+                credentials::METHOD_DESCRIBE,
+                &json!({ "ref": api_key_env }),
+            )
+            .map_err(|error| RpcError::new(fr_wire::web_rpc::CODE_INTERNAL, error, json!({})))?;
+        if described.get("configured").and_then(Value::as_bool) == Some(true) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Resolves one configurable provider's profile object from a settings
+/// namespace's value (the dsh `settingsPath` walk; non-object steps answer
+/// no profile).
+fn provider_profile<'a>(value: Option<&'a Value>, settings_path: &[&str]) -> Option<&'a Value> {
+    let mut profile = value?;
+    if !profile.is_object() {
+        return None;
+    }
+    for segment in settings_path {
+        profile = profile.get(*segment)?;
+        if !profile.is_object() {
+            return None;
+        }
+    }
+    Some(profile)
+}
+
+/// Resolves the schema default of `field` at `settings_path` inside one
+/// settings namespace's JSON schema (the dsh effective-config defaults that
+/// fr's composed row values do not materialize). Unwraps `anyOf`/`oneOf`/
+/// `allOf` branches and arbitrary dictionary keys (`additionalProperties`).
+fn schema_default_for(schema: &Value, settings_path: &[&str], field: &str) -> Option<String> {
+    let mut node = schema;
+    for segment in settings_path.iter().chain(std::iter::once(&field)) {
+        node = schema_property(node, segment)?;
+        if *segment == field {
+            return node
+                .get("default")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+        }
+    }
+    None
+}
+
+/// One schema property lookup: declared properties first, then the
+/// dictionary `additionalProperties` schema, then union branches.
+fn schema_property<'a>(schema: &'a Value, segment: &str) -> Option<&'a Value> {
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        if let Some(property) = properties.get(segment) {
+            return Some(property);
+        }
+        if properties.is_empty()
+            && let Some(additional) = schema.get("additionalProperties").filter(|v| v.is_object())
+        {
+            return Some(additional);
+        }
+    } else if let Some(additional) = schema.get("additionalProperties").filter(|v| v.is_object()) {
+        return Some(additional);
+    }
+    for key in ["anyOf", "oneOf", "allOf"] {
+        if let Some(branches) = schema.get(key).and_then(Value::as_array) {
+            for branch in branches {
+                if let Some(property) = schema_property(branch, segment) {
+                    return Some(property);
+                }
+            }
+        }
+    }
+    None
 }

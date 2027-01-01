@@ -7,6 +7,7 @@
   config:
     max-tokens-as-success: !!js "jsonParse(env.FR_MAX_TOKENS_AS_SUCCESS ?? 'true')"
     agent-presets: true
+    profile: sdk-preset
 
 # The standard/ptc/cordis preset rows advertise the subagent model list
 # (`modelSelection: true`), so the host subagent row must register that

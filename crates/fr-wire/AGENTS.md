@@ -44,4 +44,4 @@
 
 ## 事件（Phase 10 auxiliary）
 
-- forwarded_events 白名单含 `auxiliary-model/changed`（0.4 新增，Live/global emit）；其余 0.4 新增转发事件（`llm/models-updated`/`plugin-manager/update-state`/`web/providers-changed`）尚未加入。
+- forwarded_events 白名单对齐 dsh 0.4 `API_REMOTE_FORWARDED_EVENTS` 32 行（2 waterfall + 30 emit）：`llm/models-updated`（Live，fr-llm-deepseek listing change）、`web/providers-changed`（Live，fr-tools-builtin 激活期）、`plugin-manager/update-state`（Dead，无 fr 生产者）；`mcp-manager/status` 不在白名单。

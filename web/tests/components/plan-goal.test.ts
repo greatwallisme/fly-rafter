@@ -261,16 +261,16 @@ describe('session export helper (the W1-d route consumption)', () => {
 })
 
 describe('the goal activation subscription (the registry route)', () => {
-  it('routes_the_row_through_the_timeline_sink_and_still_covers_29_names', () => {
+  it('routes_the_row_through_the_timeline_sink_and_still_covers_32_names', () => {
     expect(routeOf('goal/activation-changed')).toBe(EventRoute.Timeline)
-    expect(FORWARDED_EVENT_TABLE.length).toBe(29)
+    expect(FORWARDED_EVENT_TABLE.length).toBe(32)
     const subscribed: string[] = []
     const registry = new ForwardedEventRegistry(
       (event) => { subscribed.push(event); return () => {} },
       () => {}, () => {}, () => {},
     )
     expect(subscribed.filter((event) => event === 'goal/activation-changed')).toHaveLength(1)
-    expect(subscribed.length).toBe(14)
+    expect(subscribed.length).toBe(16)
     registry.dispose()
   })
 })

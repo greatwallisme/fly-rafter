@@ -82,3 +82,48 @@ fn descriptor_declares_the_notice_events() {
         ])
     );
 }
+
+/// The web runtime announces its provider registration through the dsh
+/// `web/providers-changed` notification (payload-free args array).
+#[test]
+fn setup_announces_the_web_providers_change() {
+    struct EmitLog {
+        events: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    }
+    unsafe extern "C" fn recording_emit(
+        host: *mut std::ffi::c_void,
+        event: *const u8,
+        event_len: usize,
+        payload: *const u8,
+        payload_len: usize,
+    ) -> i32 {
+        // SAFETY: the handle is the leaked EmitLog the test owns.
+        let log = unsafe { &*host.cast::<EmitLog>() };
+        // SAFETY: the host contract keeps both byte ranges readable.
+        let event = unsafe { fr_host_link::read_host_slice(event, event_len) };
+        // SAFETY: the host contract keeps both byte ranges readable.
+        let payload = unsafe { fr_host_link::read_host_slice(payload, payload_len) };
+        let event = String::from_utf8_lossy(event).into_owned();
+        let payload: serde_json::Value =
+            serde_json::from_slice(payload).unwrap_or(serde_json::Value::Null);
+        log.events.lock().expect("emits").push((event, payload));
+        dougong_abi::STATUS_OK
+    }
+    let log: &'static EmitLog = Box::leak(Box::new(EmitLog {
+        events: std::sync::Mutex::new(Vec::new()),
+    }));
+    let exports = dougong_abi::HostExports {
+        host_handle: std::ptr::from_ref(log)
+            .cast::<std::ffi::c_void>()
+            .cast_mut(),
+        emit: recording_emit,
+        ..fr_wire::vtable::inert_host_exports()
+    };
+    super::emit_web_providers_changed(&fr_host_link::HostLink::new(exports));
+    let events = log.events.lock().expect("emits").clone();
+    let web = events
+        .iter()
+        .find(|(event, _)| event == "web/providers-changed")
+        .expect("web/providers-changed emitted");
+    assert_eq!(web.1, serde_json::json!({ "args": [] }));
+}

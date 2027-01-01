@@ -26,15 +26,15 @@ fn scripted(
 
 /// One initialized server over the scripted link.
 fn server_with(link: Arc<ScriptedLink>) -> Arc<Server> {
-    server_with_config(link, Config::default())
+    server_with_config(link, &Config::default())
 }
 
 /// One server over the scripted link and a row config (a sink writer
 /// keeps unit-test notifications off the process stdout).
-fn server_with_config(link: Arc<ScriptedLink>, config: Config) -> Arc<Server> {
+fn server_with_config(link: Arc<ScriptedLink>, config: &Config) -> Arc<Server> {
     let writer: Arc<dyn crate::engine::LineWriter> = Arc::new(SinkWriter);
     let connection = Arc::new(Connection::new(writer));
-    Arc::new(Server::new(link, connection, &config))
+    Arc::new(Server::new(link, connection, config))
 }
 
 #[derive(Debug)]
@@ -644,10 +644,11 @@ fn initialize_validates_approval_flags_and_waits_for_mcp_settlement() {
     });
     let server = server_with_config(
         link,
-        Config {
+        &Config {
             max_tokens_as_success: false,
             startup_wait_ms: 5_000,
             agent_presets: false,
+            profile: "sdk".to_owned(),
         },
     );
     for bad in [json!("yes"), json!(1), json!([]), json!(null)] {
@@ -685,10 +686,11 @@ fn initialize_validates_approval_flags_and_waits_for_mcp_settlement() {
     });
     let server = server_with_config(
         stubborn,
-        Config {
+        &Config {
             max_tokens_as_success: false,
             startup_wait_ms: 20,
             agent_presets: false,
+            profile: "sdk".to_owned(),
         },
     );
     initialize(&server, &json!({})).expect("the handshake still answers");
@@ -998,6 +1000,7 @@ fn preset_config(agent_presets: bool) -> Config {
         max_tokens_as_success: false,
         startup_wait_ms: 0,
         agent_presets,
+        profile: "sdk".to_owned(),
     }
 }
 
@@ -1037,7 +1040,7 @@ fn preset_profile_create_resolves_and_mounts_the_default() {
         }
         Ok(json!({}))
     });
-    let server = server_with_config(link, preset_config(true));
+    let server = server_with_config(link, &preset_config(true));
     initialize(&server, &json!({})).expect("initialized");
     server
         .handle_request(
@@ -1122,7 +1125,7 @@ fn resume_preset_server(
         }
         Ok(json!({}))
     });
-    let server = server_with_config(link, preset_config(true));
+    let server = server_with_config(link, &preset_config(true));
     initialize(&server, &json!({})).expect("initialized");
     (server, calls)
 }
@@ -1256,7 +1259,7 @@ fn preset_profile_create_refuses_a_missing_default_before_create() {
         }
         Ok(json!({}))
     });
-    let server = server_with_config(link, preset_config(true));
+    let server = server_with_config(link, &preset_config(true));
     initialize(&server, &json!({})).expect("initialized");
     let error = server
         .handle_request(
@@ -1298,7 +1301,7 @@ fn sdk_profile_without_presets_keeps_the_host_plane_composition() {
         }
         Ok(json!({}))
     });
-    let server = server_with_config(link, preset_config(false));
+    let server = server_with_config(link, &preset_config(false));
     initialize(&server, &json!({})).expect("initialized");
     server
         .handle_request(

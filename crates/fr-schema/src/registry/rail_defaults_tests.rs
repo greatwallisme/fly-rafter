@@ -326,7 +326,15 @@ fn permission_presets_config_pins_the_table() {
 #[test]
 fn sandbox_config_pins_the_default_mode() {
     let schema = lookup("fr-sandbox").expect("the sandbox declaration");
-    assert_eq!(names(schema), vec!["mode", "workspace-root", "backend"]);
+    assert_eq!(
+        names(schema),
+        vec![
+            "mode",
+            "workspace-root",
+            "backend",
+            "additional-writable-roots"
+        ]
+    );
     assert_eq!(default_of(schema, "mode"), serde_json::json!("read-only"));
     assert_eq!(
         violations(

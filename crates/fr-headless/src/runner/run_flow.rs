@@ -306,11 +306,12 @@ pub(super) fn run_values<O: JsonSink + Clone, E: JsonSink>(
 /// Validates the permission options before the task is read (the dsh
 /// headless runner order): `--permission-mode` resolves through the
 /// permission-presets service, so an unknown preset fails before stdin is
-/// consumed or an Agent is created. The approval and sandbox-policy
-/// services are static inject edges in fr, so their absence refuses the
-/// plugin activation rather than this run; `--add-dir` path validation ran
-/// at startup and its session registration happens in
-/// [`apply_permission_flags`].
+/// consumed or an Agent is created; `--add-dir` checks that the
+/// `sandbox-policy` row's configured `additional_writable_roots` contains
+/// every requested directory (the dsh overlay check; the configured roots
+/// are process-wide, so subagent child sessions inherit them). The approval
+/// and sandbox-policy services are static inject edges in fr, so their
+/// absence refuses the plugin activation rather than this run.
 fn preflight_permission_flags(deps: &RunnerDeps, values: &StartupValues) -> Result<(), String> {
     if let Some(name) = &values.permission_mode {
         let payload = encode(&serde_json::json!({ "name": name }), "permission resolve")?;
@@ -321,34 +322,75 @@ fn preflight_permission_flags(deps: &RunnerDeps, values: &StartupValues) -> Resu
             &payload,
         )?;
     }
+    if let Some(roots) = &values.additional_writable_roots {
+        ensure_configured_writable_roots(deps, roots)?;
+    }
+    Ok(())
+}
+
+/// The dsh overlay refusal when a requested `--add-dir` root is not in the
+/// sandbox-policy row's configured `additionalWritableRoots`.
+const ADD_DIR_CONFIG_MISSING: &str = "headless --add-dir requires the sandbox-policy row to include headlessStartup.additionalWritableRoots; check the profile overlays";
+
+/// Verifies every requested `--add-dir` directory is present in the
+/// deployment's configured writable roots (the dsh runner's direct check of
+/// the resolved sandbox policy, before any model work).
+fn ensure_configured_writable_roots(deps: &RunnerDeps, roots: &[String]) -> Result<(), String> {
+    let reply = require(
+        deps,
+        sandbox_policy::SERVICE_NAME,
+        sandbox_policy::METHOD_RESOLVE,
+        b"{}",
+    )?;
+    let policy: serde_json::Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("sandbox-policy resolve reply decode: {error}"))?;
+    let Some(object) = policy.as_object() else {
+        return Err("sandbox-policy resolve reply must be a JSON object".to_owned());
+    };
+    let configured: Vec<&str> = match object.get("additional_writable_roots") {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(serde_json::Value::Array(rows)) => {
+            let mut roots = Vec::with_capacity(rows.len());
+            for row in rows {
+                let Some(root) = row.as_str() else {
+                    return Err(
+                        "sandbox-policy resolve reply additional_writable_roots must be an array of strings"
+                            .to_owned(),
+                    );
+                };
+                roots.push(root);
+            }
+            roots
+        }
+        Some(_) => {
+            return Err(
+                "sandbox-policy resolve reply additional_writable_roots must be an array of strings"
+                    .to_owned(),
+            );
+        }
+    };
+    if roots
+        .iter()
+        .any(|root| !configured.iter().any(|candidate| candidate == root))
+    {
+        return Err(ADD_DIR_CONFIG_MISSING.to_owned());
+    }
     Ok(())
 }
 
 /// Applies the permission options after the Agent is created/adopted and
-/// idle, before the run interval starts (the dsh order): `--add-dir`
-/// grants become runtime writable roots for the session, `--permission-mode`
+/// idle, before the run interval starts (the dsh order): `--permission-mode`
 /// writes the durable preset through the permission-presets service, and
 /// `--approval-policy` appends `approval/policy` without a user notice
-/// only when the session override differs.
+/// only when the session override differs. `--add-dir` was already applied
+/// at config compile time through the sandbox-policy row's
+/// `additional-writable-roots` and validated in
+/// [`preflight_permission_flags`].
 fn apply_permission_flags(
     deps: &RunnerDeps,
     values: &StartupValues,
     session_id: &str,
 ) -> Result<(), String> {
-    if let Some(roots) = &values.additional_writable_roots {
-        for directory in roots {
-            let payload = encode(
-                &serde_json::json!({ "session": session_id, "directory": directory }),
-                "writable root",
-            )?;
-            require(
-                deps,
-                sandbox_policy::SERVICE_NAME,
-                sandbox_policy::METHOD_REGISTER_WRITABLE_ROOT,
-                &payload,
-            )?;
-        }
-    }
     if let Some(name) = &values.permission_mode {
         let payload = encode(
             &serde_json::json!({ "session": session_id, "name": name }),

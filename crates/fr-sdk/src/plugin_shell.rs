@@ -22,8 +22,7 @@ use crate::notify;
 use crate::server::Server;
 use crate::wire::{
     ANSWERER_METHOD_APPROVAL, ANSWERER_METHOD_QUESTION, EVENT_EXIT, PLUGIN_NAME, PROVIDED_STARTUP,
-    STARTUP_METHOD_ADOPT_FACTS, STARTUP_METHOD_DESCRIBE, STARTUP_METHOD_FACTS, USAGE,
-    descriptor_bytes,
+    STARTUP_METHOD_ADOPT_FACTS, STARTUP_METHOD_DESCRIBE, STARTUP_METHOD_FACTS, descriptor_bytes,
 };
 
 /// The ABI version the artifact was built against.
@@ -135,7 +134,7 @@ impl ShellState {
             return;
         }
         let link = self.link;
-        let config = self.config;
+        let config = self.config.clone();
         let stop = Arc::clone(&self.stop);
         let server_slot = Arc::clone(&self.server);
         let connection_slot = Arc::clone(&self.connection);
@@ -146,7 +145,7 @@ impl ShellState {
             .spawn(move || {
                 run_main(
                     link,
-                    config,
+                    &config,
                     &facts,
                     stop,
                     &server_slot,
@@ -167,7 +166,7 @@ impl ShellState {
 /// The entry thread body: argv, transport, and the reading engine.
 fn run_main(
     link: HostLink,
-    config: Config,
+    config: &Config,
     facts: &Value,
     stop: Arc<AtomicBool>,
     server_slot: &ServerSlot,
@@ -185,19 +184,20 @@ fn run_main(
                 .collect()
         })
         .unwrap_or_default();
+    let usage = crate::wire::usage(&config.profile);
     let invocation = match parse_args(&tokens) {
         Ok(invocation) => invocation,
         Err(message) => {
             warn(&message);
             let mut err = std::io::stderr().lock();
-            let _ = writeln!(err, "{USAGE}");
+            let _ = writeln!(err, "{usage}");
             Link::emit(&link, EVENT_EXIT, &json!({ "code": 1 }));
             return;
         }
     };
     if invocation.help {
         let mut out = std::io::stdout().lock();
-        let _ = out.write_all(USAGE.as_bytes());
+        let _ = out.write_all(usage.as_bytes());
         let _ = out.flush();
         Link::emit(&link, EVENT_EXIT, &json!({ "code": 0 }));
         return;
@@ -206,7 +206,7 @@ fn run_main(
     let server = Arc::new(Server::new(
         Arc::new(link) as Arc<dyn Link>,
         Arc::clone(&connection),
-        &config,
+        config,
     ));
     if let Err(error) = answerer::register_answerers(&link, &server) {
         warn(&format!(

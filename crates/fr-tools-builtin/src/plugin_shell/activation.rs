@@ -978,6 +978,16 @@ pub(super) fn web_env(name: &str) -> Option<String> {
     fr_config::process::var(name).ok()
 }
 
+/// Announces the web provider registration (`web/providers-changed`, the dsh
+/// payload-free notification; payload `{args:[]}`). A failed emit only
+/// warns: the tool surface stays usable and the next catalog read observes
+/// the same providers.
+pub(super) fn emit_web_providers_changed(link: &HostLink) {
+    if let Err(error) = link.emit_checked("web/providers-changed", b"{\"args\":[]}") {
+        eprintln!("fr-tools-builtin: web/providers-changed emit failed: {error}");
+    }
+}
+
 /// The web runtime over the row config's provider sections: each
 /// provider resolver applies its own defaults and environment fallbacks
 /// to its section, exactly as the dsh plugin config did.

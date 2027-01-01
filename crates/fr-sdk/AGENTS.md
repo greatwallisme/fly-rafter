@@ -22,6 +22,7 @@ SDK 服务器入口（M4）：ndjson JSON-RPC 2.0 over stdio，会话生命周�
 - `src/link.rs` — 跨插件 seam：require 仅在插件自有线程执行。
 - `src/config.rs` — `max-tokens-as-success`、`startup-wait-ms` 与 `agent-presets` 部署键。
 - `src/presets.rs` — `sdk-preset` profile 的 preset 组合面：registry resolve/mount、resume 读取会话头与 `agent-preset/selected`、结构化错误文案解包。
+- `fr-sdk` 行配置含 `profile`（默认 `sdk`；sdk-preset bundle 设 `sdk-preset`），`--help`/usage 以 `Usage: fr <profile> [--help]` 渲染（dsh `sdk-app-startup.profile`）。
 - `fr_wire::sync`（`src/lib.rs` re-export）— 毒性容忍锁。
 - `src/wire.rs` — 插件身份、`sdk-startup`、退出事件与 descriptor。
 

@@ -11,6 +11,8 @@
 
 use serde_json::Value;
 
+use crate::startup::HeadlessStartupFacts;
+
 /// Boxed environment lookup shared by all evaluation contexts.
 pub type EnvLookup = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
@@ -26,6 +28,9 @@ pub struct EvalContext {
     pub has_profile_context: bool,
     /// Platform identifier used by `platform` operands.
     pub platform: &'static str,
+    /// The headless startup facts `ctx.headlessStartup.*` operands read
+    /// (empty outside a headless profile compile).
+    pub headless_startup: HeadlessStartupFacts,
 }
 
 impl std::fmt::Debug for EvalContext {
@@ -45,6 +50,7 @@ impl EvalContext {
             env: Box::new(process_env),
             has_profile_context,
             platform: host_platform(),
+            headless_startup: HeadlessStartupFacts::default(),
         }
     }
 
@@ -56,7 +62,16 @@ impl EvalContext {
             env: Box::new(|_name| None),
             has_profile_context: true,
             platform: "linux",
+            headless_startup: HeadlessStartupFacts::default(),
         }
+    }
+
+    /// Binds the headless startup facts for `ctx.headlessStartup.*`
+    /// operands (the host's pre-compile argv scan of a headless profile).
+    #[must_use]
+    pub fn with_headless_startup(mut self, facts: HeadlessStartupFacts) -> Self {
+        self.headless_startup = facts;
+        self
     }
 }
 
@@ -94,6 +109,7 @@ enum Expr {
     ProfileContext,
     NegatedProfileContext,
     Platform,
+    HeadlessStartupAdditionalWritableRoots,
     JsonParse(Box<Self>),
     Ternary {
         cond: Box<Self>,
@@ -119,6 +135,14 @@ impl Expr {
             Self::ProfileContext => Ok(Value::Bool(ctx.has_profile_context)),
             Self::NegatedProfileContext => Ok(Value::Bool(!ctx.has_profile_context)),
             Self::Platform => Ok(Value::String(ctx.platform.to_owned())),
+            Self::HeadlessStartupAdditionalWritableRoots => Ok(ctx
+                .headless_startup
+                .additional_writable_roots
+                .as_ref()
+                .map_or_else(
+                    || Value::Null,
+                    |roots| Value::Array(roots.iter().cloned().map(Value::String).collect()),
+                )),
             Self::JsonParse(inner) => {
                 let Value::String(text) = inner.evaluate(ctx)? else {
                     return Err("jsonParse requires a string argument".to_owned());
@@ -348,6 +372,9 @@ impl Parser {
         if self.eat("platform") {
             return Ok(Expr::Platform);
         }
+        if self.eat("ctx.headlessStartup.additionalWritableRoots") {
+            return Ok(Expr::HeadlessStartupAdditionalWritableRoots);
+        }
         if self.eat("env.") {
             let name = self.parse_ident("env variable name")?;
             return Ok(Expr::Env(name));
@@ -533,6 +560,7 @@ mod tests {
             env: Box::new(move |name: &str| map.get(name).cloned()),
             has_profile_context: true,
             platform: "linux",
+            headless_startup: HeadlessStartupFacts::default(),
         }
     }
 
@@ -740,11 +768,13 @@ mod tests {
             env: Box::new(|_n| None),
             has_profile_context: true,
             platform: "linux",
+            headless_startup: HeadlessStartupFacts::default(),
         };
         let macos = EvalContext {
             env: Box::new(|_n| None),
             has_profile_context: true,
             platform: "macos",
+            headless_startup: HeadlessStartupFacts::default(),
         };
         let expr = "platform === 'linux' ? '/usr/bin' : null";
         assert_eq!(
@@ -763,11 +793,13 @@ mod tests {
             env: Box::new(|_n| None),
             has_profile_context: true,
             platform: "linux",
+            headless_startup: HeadlessStartupFacts::default(),
         };
         let no = EvalContext {
             env: Box::new(|_n| None),
             has_profile_context: false,
             platform: "linux",
+            headless_startup: HeadlessStartupFacts::default(),
         };
         assert_eq!(
             eval("profile-context", &yes).unwrap_or_else(|e| panic!("{e}")),
@@ -932,5 +964,27 @@ mod tests {
         let error = eval("env.FR_X ?? jsonParse(env.FR_BAD)", &absent)
             .expect_err("the taken branch's failure still fails closed");
         assert!(error.contains("not valid JSON"), "{error}");
+    }
+
+    #[test]
+    fn headless_startup_additional_writable_roots_expression() {
+        let facts = crate::startup::HeadlessStartupFacts {
+            additional_writable_roots: Some(vec!["/tmp/one".to_owned(), "/tmp/two".to_owned()]),
+        };
+        let ctx = EvalContext::neutral().with_headless_startup(facts);
+        assert_eq!(
+            eval("ctx.headlessStartup.additionalWritableRoots", &ctx)
+                .unwrap_or_else(|e| panic!("{e}")),
+            json!(["/tmp/one", "/tmp/two"])
+        );
+        assert_eq!(
+            eval(
+                "ctx.headlessStartup.additionalWritableRoots",
+                &EvalContext::neutral()
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+            Value::Null
+        );
+        eval("ctx.other.field", &ctx).unwrap_err();
     }
 }

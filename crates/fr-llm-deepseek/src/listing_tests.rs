@@ -448,3 +448,166 @@ fn a_failed_load_keeps_the_last_successful_listing() {
     failing.dispose();
     cache.dispose();
 }
+#[test]
+fn dispose_waits_for_an_in_flight_load_and_its_change_callback() {
+    use std::sync::mpsc;
+    let (load_started_tx, load_started_rx) = mpsc::channel::<()>();
+    let (release_load_tx, release_load_rx) = mpsc::channel::<()>();
+    let (changed_started_tx, changed_started_rx) = mpsc::channel::<()>();
+    let (release_changed_tx, release_changed_rx) = mpsc::channel::<()>();
+    let (disposed_tx, disposed_rx) = mpsc::channel::<()>();
+    let load_started_tx = Mutex::new(load_started_tx);
+    let release_load_rx = Mutex::new(release_load_rx);
+    let changed_started_tx = Mutex::new(changed_started_tx);
+    let release_changed_rx = Mutex::new(release_changed_rx);
+    let cache = ModelListingCache::new(ListingDependencies {
+        settings: Arc::new(|| {
+            Some(ListingSettings {
+                url: "https://gw.example/models".to_owned(),
+                timeout_ms: 100,
+                max_age_ms: 0,
+            })
+        }),
+        credential: Arc::new(|_url| Some(vec![("x-api-key".to_owned(), "k".to_owned())])),
+        load: Arc::new(move |_url, _headers, _timeout| {
+            let _ = load_started_tx.lock().expect("load started").send(());
+            let _ = release_load_rx.lock().expect("release load").recv();
+            Ok(listing("first"))
+        }),
+        now_ms: Arc::new(|| 1_000),
+        info: Arc::new(|_message| {}),
+        warn: Arc::new(|_message| {}),
+        changed: Arc::new(move || {
+            let _ = changed_started_tx.lock().expect("changed started").send(());
+            let _ = release_changed_rx.lock().expect("release changed").recv();
+        }),
+    });
+    let viewer_cache = Arc::clone(&cache);
+    let viewer = std::thread::spawn(move || {
+        let _ = viewer_cache.view();
+    });
+    load_started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("load starts");
+    release_load_tx.send(()).expect("release load");
+    changed_started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("changed callback starts");
+    let dispose_cache = Arc::clone(&cache);
+    let disposer = std::thread::spawn(move || {
+        dispose_cache.dispose();
+        let _ = disposed_tx.send(());
+    });
+    assert!(
+        disposed_rx
+            .recv_timeout(Duration::from_millis(100))
+            .is_err(),
+        "dispose must wait for the in-flight changed callback"
+    );
+    release_changed_tx.send(()).expect("release changed");
+    disposed_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("dispose returns after the callback");
+    viewer.join().expect("viewer joins");
+    disposer.join().expect("disposer joins");
+}
+
+#[test]
+fn dispose_during_an_in_flight_load_returns_after_the_load_settles() {
+    use std::sync::mpsc;
+    let (load_started_tx, load_started_rx) = mpsc::channel::<()>();
+    let (release_load_tx, release_load_rx) = mpsc::channel::<()>();
+    let (disposed_tx, disposed_rx) = mpsc::channel::<()>();
+    let load_started_tx = Mutex::new(load_started_tx);
+    let release_load_rx = Mutex::new(release_load_rx);
+    let cache = ModelListingCache::new(ListingDependencies {
+        settings: Arc::new(|| {
+            Some(ListingSettings {
+                url: "https://gw.example/models".to_owned(),
+                timeout_ms: 100,
+                max_age_ms: 0,
+            })
+        }),
+        credential: Arc::new(|_url| Some(vec![("x-api-key".to_owned(), "k".to_owned())])),
+        load: Arc::new(move |_url, _headers, _timeout| {
+            let _ = load_started_tx.lock().expect("load started").send(());
+            let _ = release_load_rx.lock().expect("release load").recv();
+            Ok(listing("first"))
+        }),
+        now_ms: Arc::new(|| 1_000),
+        info: Arc::new(|_message| {}),
+        warn: Arc::new(|_message| {}),
+        changed: Arc::new(|| {}),
+    });
+    let viewer_cache = Arc::clone(&cache);
+    let viewer = std::thread::spawn(move || {
+        let _ = viewer_cache.view();
+    });
+    load_started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("load starts");
+    let dispose_cache = Arc::clone(&cache);
+    let disposer = std::thread::spawn(move || {
+        dispose_cache.dispose();
+        let _ = disposed_tx.send(());
+    });
+    assert!(
+        disposed_rx
+            .recv_timeout(Duration::from_millis(100))
+            .is_err(),
+        "dispose must wait for the in-flight load to settle"
+    );
+    release_load_tx.send(()).expect("release load");
+    disposed_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("dispose returns after the load settles");
+    viewer.join().expect("viewer joins");
+    disposer.join().expect("disposer joins");
+}
+
+#[test]
+fn dispose_after_a_panicking_load_callback_returns() {
+    use std::sync::mpsc;
+    let (load_started_tx, load_started_rx) = mpsc::channel::<()>();
+    let (release_load_tx, release_load_rx) = mpsc::channel::<()>();
+    let (disposed_tx, disposed_rx) = mpsc::channel::<()>();
+    let load_started_tx = Mutex::new(load_started_tx);
+    let release_load_rx = Mutex::new(release_load_rx);
+    let cache = ModelListingCache::new(ListingDependencies {
+        settings: Arc::new(|| {
+            Some(ListingSettings {
+                url: "https://gw.example/models".to_owned(),
+                timeout_ms: 100,
+                max_age_ms: 0,
+            })
+        }),
+        credential: Arc::new(|_url| Some(vec![("x-api-key".to_owned(), "k".to_owned())])),
+        load: Arc::new(move |_url, _headers, _timeout| {
+            let _ = load_started_tx.lock().expect("load started").send(());
+            let _ = release_load_rx.lock().expect("release load").recv();
+            panic!("load callback panic");
+        }),
+        now_ms: Arc::new(|| 1_000),
+        info: Arc::new(|_message| {}),
+        warn: Arc::new(|_message| {}),
+        changed: Arc::new(|| {}),
+    });
+    let viewer_cache = Arc::clone(&cache);
+    let viewer = std::thread::spawn(move || {
+        let _ = viewer_cache.view();
+    });
+    load_started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("load starts");
+    release_load_tx.send(()).expect("release load");
+    let dispose_cache = Arc::clone(&cache);
+    let disposer = std::thread::spawn(move || {
+        dispose_cache.dispose();
+        let _ = disposed_tx.send(());
+    });
+    disposed_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("dispose returns after the panicking load unwinds");
+    viewer.join().expect("viewer joins");
+    disposer.join().expect("disposer joins");
+}

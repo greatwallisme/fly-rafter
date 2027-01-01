@@ -12,14 +12,14 @@ satisfies: [REQ-FR-HEADLESS, REQ-FR-SDK]
 
 - `fr-config` MUST 增加 `sdk-preset` profile：`EntryKind::SdkPreset`（入口插件/入口行/服务与 `sdk` 相同），条目 bundle 仍为 `sdk`，并以额外内置层 `sdk-preset` 覆盖 `sdk-entry` 行（保留 `max-tokens-as-success` 的环境映射并设 `agent-presets: true`）；`profile_template_bundles("sdk-preset")` 为 `Some(&[])`，`SHIPPED_PROFILE_NAMES` 含 `sdk-preset`。
 - `sdk-preset` 额外层 MUST 同时在宿主 `subagent` 行启用 `model-discovery: true`（保留 `provider: spawn` 与 `interrupt: false`）：fr 的 preset 执行器以「全局工具 + allow 掩码」实现，standard/ptc/cordis 行的 `tool-subagent{modelSelection:true}` 允许表含 `list_subagent_models`，宿主行须注册该工具（dsh 由预设子树声明）；偏差记录：工具全局注册、由 preset allow 掩码对外。
-- `fr-schema` 的 `fr-sdk` 行 MUST 声明 `agent-presets` 布尔键（默认 false）；`doc/catalog/config-catalog.md` 随之再生成。
-- `fr-sdk` 的 `Config` MUST 解析 `agent-presets`（缺省 false；非布尔拒绝）；`fr-sdk` descriptor MUST 静态 inject `agentPresets` 服务（随 shipped sdk/sdk-preset bundle 的 `agent-preset-registry` 行）。
+- `fr-schema` 的 `fr-sdk` 行 MUST 声明 `agent-presets` 布尔键（默认 false）与 `profile` 可选字符串键（默认 `sdk`）；`doc/catalog/config-catalog.md` 随之再生成。
+- `fr-sdk` 的 `Config` MUST 解析 `agent-presets`（缺省 false；非布尔拒绝）与 `profile`（缺省 `sdk`；非字符串拒绝）；`sdk-preset` bundle 设 `profile: sdk-preset`，`--help` 与实际 usage 文本 MUST 渲染 `Usage: fr <profile> [--help]`；`fr-sdk` descriptor MUST 静态 inject `agentPresets` 服务（随 shipped sdk/sdk-preset bundle 的 `agent-preset-registry` 行）。
 - `agent-presets: true` 时创建会话 MUST 在 `agent#create` 前经 `agentPresets#resolve {}` 解析默认 preset（错误主体 `{error:{code,message}}` 解包为 dsh 文案，如 `Unknown agent preset: <id>`），create 载荷携带 `meta: {cwd, agentPreset}`；create 成功后 MUST 经 `agentPresets#mount {sessionId, agentPreset}` 同步挂载同一 preset（失败时 dispose 已建 Agent 并拒绝创建，不登记会话记录）。
 - `agent-presets: true` 时 resume MUST 在 `agent#resume` 后经 `session-persistence#session-read {id, types:["agent-preset/selected"], includeSurface:false}` 读取会话头 `agentPreset` 与选择事件（畸形选择事件拒绝）：有记录则校验该 id、无记录则解析 registry 默认 id，然后显式挂载该 id；校验/挂载失败 MUST dispose 已恢复的 Agent 并拒绝恢复且不登记会话记录；resume 不追加 `agent-preset/selected`（由 fr-agent-preset 的 running 记录钩子在首个 turn 前写入）。
 - `agent-presets: false`（`sdk` profile）MUST 保持既有行为：create 载荷不携带 `meta.agentPreset`，不调用 agentPresets resolve/mount。
 - `fr-agent-preset` 的 `METHOD_MOUNT` MUST 接受可选 `agentPreset` 显式 id（dsh `presets.mount(agentCtx, id)`）：按 registry 解析并挂载该定义（未知/损坏返回与 select 同构的 `agent-preset/not-found`/`invalid` 错误 JSON），记录 composed 事实；缺省 payload 保持原「按投影/头读取，缺失时 mounted:false」语义。
-- 已知偏差（记录）：`fr sdk-preset --help` 仍打印 fr 既有 SDK usage 文本（`Usage: fr sdk [--help]`，dsh 为 `dsh --profile sdk-preset` 文案，属既有 sdk help 偏差延伸）；fr 的 preset 组合沿用 fr-agent-preset 的 per-session 工具限制执行器（不改动 dsh 的 preset 子树挂载模型，PRD 19.2 条 52(e)）；`sdk-minimal` profile 不在 fr 范围（`sdk-minimal-checkpoints` 记为 N/A）。
-- 已知偏差（记录）：fr 的 web presets `standard` 行未声明 `tool-cordis`（dsh 0.4 `standard` 声明；属既有 web presets 差异，非本切片引入），因此 `sdk-preset` 的 `standard` 会话不暴露 `cordis_inspect`；影响=小；弱化=是；代价=在 web presets standard 补 `tool-cordis` 行并同步 web 契约。
+- 已知偏差（记录）：fr 的 preset 组合沿用 fr-agent-preset 的 per-session 工具限制执行器（不改动 dsh 的 preset 子树挂载模型，PRD 19.2 条 52(e)）；`sdk-minimal` profile 不在 fr 范围（`sdk-minimal-checkpoints` 记为 N/A）。
+- Phase 10.1 更新：web presets `standard` 行已补 `tool-cordis`（`fr-tools-builtin/cordis`），`sdk-preset` 的 `standard` 会话与 `cordis` 一样暴露 `cordis_inspect`；`fr sdk-preset --help` 渲染 `Usage: fr sdk-preset [--help]`。
 
 ## Boundaries
 
@@ -149,4 +149,4 @@ Scenario: 真实入口下 sdk-preset help 与 dump 选择 preset 层
     Filter: sdk_preset_profile_help_and_dump
   假设 真实 fr 进程与临时 FR_HOME
   当 运行 `fr sdk-preset --help` 与 `fr dump-config --profile sdk-preset --default-only`
-  那么 help 退出 0 并打印 SDK usage，dump 含 `sdk-entry`、`fr-sdk` 与 `agent-presets: true` 且不含 headless/acp 入口行
+  那么 help 退出 0 并打印 `Usage: fr sdk-preset [--help]`，dump 含 `sdk-entry`、`fr-sdk`、`profile: sdk-preset` 与 `agent-presets: true` 且不含 headless/acp 入口行

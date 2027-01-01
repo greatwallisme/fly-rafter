@@ -39,3 +39,5 @@
 - `cargo test -p fr-sandbox`（policy/roots/escalation 单测）。
 - 集成：`cargo test -p fr-sandbox --test landlock_e2e`。
 - 主合约：`task-req-fr-sandbox-requirement.spec.md`（REQ-FR-SANDBOX）。
+
+- `fr-sandbox` 配置行含可选 `additional-writable-roots`（字符串数组，schema/config 同步）；配置级根由 `PolicyHome` 应用于每个会话（含子代理），`register-writable-root` 仍保留为运行时按会话叠加。

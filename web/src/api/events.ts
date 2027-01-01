@@ -1,8 +1,8 @@
 /** The forwarded-event registry: the fr-wire `FORWARDED_EVENTS` table's
  * frontend projection (W1-e-3, REQ-FR-WEB-COMPONENTS-4).
  *
- * The 29 forwarded names (the dsh `API_REMOTE_FORWARDED_EVENTS` table plus
- * the 0.4 `auxiliary-model/changed` notification) are pinned here verbatim
+ * The 32 forwarded names (the dsh 0.4 `API_REMOTE_FORWARDED_EVENTS` table
+ * plus the 0.4 `auxiliary-model/changed` notification) are pinned here verbatim
  * against the Rust table (`crates/fr-wire/src/services.rs`, equality-pinned
  * itself against the dsh source). This build registers exactly the rows the
  * host forwards: the two waterfall entries (the answerer bridge delivers
@@ -12,7 +12,10 @@
  * `agent-preset`) exist in the name table only as non-registering entries:
  * an emit frame carrying one is ignored, never subscribed. The
  * `schedule/changed` row flipped live in W4-b (`fr-schedule` emits it
- * after every durable task write) and moved to LIVE_EMIT_EVENTS.
+ * after every durable task write) and moved to LIVE_EMIT_EVENTS. The Phase
+ * 10.1 rows `llm/models-updated` (fr-llm-deepseek listing change) and
+ * `web/providers-changed` (fr-tools-builtin provider registration) are live
+ * emits; `plugin-manager/update-state` stays a dead name (no fr producer).
  */
 
 import type { RemoteEventListener, WaterfallDelivery } from '../transport/index.ts'
@@ -56,8 +59,10 @@ const LIVE_EMIT_EVENTS: readonly string[] = [
   'credentials/reference-updated',
   'goal/activation-changed',
   'llm/adapters-updated',
+  'llm/models-updated',
   'schedule/changed',
   'settings/document-updated',
+  'web/providers-changed',
 ]
 
 /** The two waterfall entries (the answerer bridge delivers both). */
@@ -83,6 +88,7 @@ const DEAD_EVENTS: readonly string[] = [
   'plugin-manager/changed',
   'plugin-manager/install-log',
   'plugin-manager/install-state',
+  'plugin-manager/update-state',
   'plugin-market/changed',
 ]
 
@@ -95,7 +101,7 @@ export function routeOf(event: string): EventRoute {
   return EventRoute.Dead
 }
 
-/** The full 29-row projection (the fr-wire table order, alphabetical within
+/** The full 32-row projection (the fr-wire table order, alphabetical within
  * the dsh source). Every dsh forwarded name appears exactly once. */
 export const FORWARDED_EVENT_TABLE: readonly ForwardedEventRow[] = [
   ...WATERFALL_EVENTS.map((event) => ({ event, route: routeOf(event) })),
@@ -155,8 +161,8 @@ export class ForwardedEventRegistry {
   }
 }
 
-/** Whether the name table exactly covers the 29 dsh forwarded names. */
+/** Whether the name table exactly covers the 32 dsh forwarded names. */
 export function registryCoversDshWhitelist(): boolean {
   const names = FORWARDED_EVENT_TABLE.map((row) => row.event)
-  return names.length === 29 && new Set(names).size === 29
+  return names.length === 32 && new Set(names).size === 32
 }

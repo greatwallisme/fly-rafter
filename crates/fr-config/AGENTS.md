@@ -14,7 +14,8 @@
 - `src/patch.rs` — 补丁行与层组合：按 `id` 覆盖、根级 `insert`，对齐 dsh `applyEntryPatches`。
 - `src/source.rs` — 工件解析：行名 → dylib/wasm 路径；从不产出 loader `builtin` 源。
 - `src/env.rs` — `.env` 分层解析（dsh `loadLayeredEnv` 1:1）。
-- `src/cond.rs` — 声明式条件子集，替代 dsh 的 `!!js` 标签（PRD 5）。
+- `src/cond.rs` — 声明式条件子集，替代 dsh 的 `!!js` 标签（PRD 5）；含 `ctx.headlessStartup.additionalWritableRoots` 操作数（读 `EvalContext.headless_startup`，无 facts 为 null）。
+- `src/startup.rs` — `headless_startup_facts(argv)` 保守扫描 `--add-dir`（重复/附加形式、跳过其他取值选项、`--` 停止；help/非法值/未知选项不回填），供 host 在编译 headless profile 前填充 `EvalContext`。
 - `src/dump.rs` — 离线 dump：不启动插件，走同一条组合路径。
 - `src/bundles/` — 五个入口（headless/tui/acp/sdk/web）的内置 `fr.patch.yml` 模板、web/TUI 预设附加层（`web/presets.yml`、`tui/presets.yml`）；profile 模板常量在 `src/stack.rs`。
 

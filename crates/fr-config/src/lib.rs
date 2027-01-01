@@ -15,6 +15,7 @@ pub mod patch;
 pub mod process;
 pub mod source;
 pub mod stack;
+pub mod startup;
 
 pub use cond::{EvalContext, eval, host_platform};
 pub use dump::{DumpLayer, collect_dump_layers, render_dump};
@@ -43,3 +44,4 @@ pub use stack::{
     load_required_overlay, load_stack, prepare_profile, profile_template_bundles,
     read_profile_manifest, validate_profile_name,
 };
+pub use startup::{HeadlessStartupFacts, headless_startup_facts};

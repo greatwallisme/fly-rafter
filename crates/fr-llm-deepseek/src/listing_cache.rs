@@ -71,6 +71,9 @@ struct State {
     failing: bool,
     closed: bool,
     generation: u64,
+    /// Load threads that have not yet decremented their slot; `dispose` waits
+    /// for every slot so no callback can run after teardown returns.
+    active_loads: usize,
 }
 
 /// One route's listing cache; each endpoint and credential pair has its own
@@ -214,7 +217,7 @@ impl ModelListingCache {
             let _ = handle.join();
         }
         if let Ok(mut state) = self.state.lock() {
-            while state.inflight {
+            while state.active_loads > 0 {
                 state = match self.condvar.wait(state) {
                     Ok(waited) => waited,
                     Err(poisoned) => poisoned.into_inner(),
@@ -248,6 +251,30 @@ fn scope_hash(headers: &[(String, String)]) -> String {
     hex
 }
 
+/// Releases one active-load slot on every exit path, including a panic in
+/// the load or notification callbacks: `dispose` waits on `active_loads`, so
+/// a leaked slot would hang teardown forever.
+struct ActiveLoad {
+    state: Arc<Mutex<State>>,
+    condvar: Arc<Condvar>,
+    generation: u64,
+}
+
+impl Drop for ActiveLoad {
+    fn drop(&mut self) {
+        let mut state = match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if state.generation == self.generation {
+            state.inflight = false;
+        }
+        state.active_loads = state.active_loads.saturating_sub(1);
+        drop(state);
+        self.condvar.notify_all();
+    }
+}
+
 /// Starts one single-flight load for `settings` (the caller holds the state
 /// lock and guarantees `!state.inflight`).
 fn start_load(
@@ -260,6 +287,7 @@ fn start_load(
 ) {
     state.inflight = true;
     state.generation = state.generation.wrapping_add(1);
+    state.active_loads += 1;
     let generation = state.generation;
     let settings = settings.clone();
     let headers = headers.to_vec();
@@ -273,12 +301,21 @@ fn start_load(
     let spawned = std::thread::Builder::new()
         .name("fr-llm-deepseek-listing-load".to_owned())
         .spawn(move || {
+            let active = ActiveLoad {
+                state: Arc::clone(&state_lock),
+                condvar: Arc::clone(&condvar),
+                generation,
+            };
             let result = load(&settings.url, &headers, settings.timeout_ms);
-            let Ok(mut state) = state_lock.lock() else {
-                return;
+            let mut state = match state_lock.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
             };
             if generation != state.generation {
-                // A rescope or a newer load owns the in-flight flag; leave it.
+                // A rescope or dispose released the in-flight flag; the
+                // guard releases our active-load slot so dispose can finish.
+                drop(state);
+                drop(active);
                 return;
             }
             let now = now_ms();
@@ -288,12 +325,20 @@ fn start_load(
                     state.listing = Some(listing);
                     state.settled_at = Some(now);
                     state.failing = false;
-                    state.inflight = false;
                     drop(state);
                     if changed_listing {
                         info(&format!("model listing from {} loaded", settings.url));
                         changed();
                     }
+                    let mut state = match state_lock.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    if generation == state.generation {
+                        state.inflight = false;
+                    }
+                    drop(state);
+                    drop(active);
                 }
                 Err(error) => {
                     if !state.failing {
@@ -310,12 +355,14 @@ fn start_load(
                     state.settled_at = Some(now);
                     state.failing = true;
                     state.inflight = false;
+                    drop(state);
+                    drop(active);
                 }
             }
-            condvar.notify_all();
         });
     if spawned.is_err() {
         state.inflight = false;
+        state.active_loads = state.active_loads.saturating_sub(1);
         state.settled_at = Some((deps.now_ms)());
     }
 }

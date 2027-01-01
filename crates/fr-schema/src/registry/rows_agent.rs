@@ -348,6 +348,12 @@ pub(super) fn sdk_row() -> Schema {
             false,
             "Compose SDK Sessions from the agent preset registry (the sdk-preset profile enables it).",
         ),
+        string_property(
+            "profile",
+            &[],
+            "sdk",
+            "Profile name rendered in the SDK help and diagnostics (the sdk-preset bundle sets sdk-preset).",
+        ),
     ])
 }
 
