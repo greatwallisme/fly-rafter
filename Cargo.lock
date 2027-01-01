@@ -2035,6 +2035,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-session-auto-resume"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-schema",
+ "fr-timeout",
+ "fr-wire",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "fr-session-data"
 version = "0.1.0"
 dependencies = [

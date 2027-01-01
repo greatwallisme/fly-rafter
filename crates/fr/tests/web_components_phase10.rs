@@ -201,3 +201,72 @@ fn the_web_components_contract_pins_the_terminal_hand_back_face() {
     assert!(css.contains(".termHandBack"));
     assert!(css.contains(".termAgentBadge"));
 }
+
+/// The dsh 0.4 `session-auto-resume` Web recovery card: the client composes
+/// the watch stream and decision unary, the app hook follows the view with
+/// backoff, and the card renders the ask/progress/earlier-run sections with
+/// the dsh zh dictionary.
+#[test]
+fn the_web_components_contract_pins_the_session_auto_resume_face() {
+    let api = read_web("src/api/session-auto-resume.ts");
+    assert!(api.contains("sessionAutoResume/watch"));
+    assert!(api.contains("sessionAutoResume/decide"));
+    assert!(api.contains("parseSessionAutoResumeView"));
+    assert!(api.contains("createSessionAutoResumeApi"));
+    assert!(api.contains("interface SessionAutoResumeDecision"));
+    let connection = read_web("src/api/connection.ts");
+    assert!(connection.contains("createSessionAutoResumeApi"));
+    assert!(connection.contains("sessionAutoResume:"));
+    let hook = read_web("src/app/use-auto-resume.ts");
+    for anchor in [
+        "AUTO_RESUME_RETRY_BASE_MS = 1_000",
+        "AUTO_RESUME_RETRY_MAX_MS = 30_000",
+        "current.sessionAutoResume.watch(controller.signal)",
+        "sessionAutoResume.decide(decision)",
+        "active?.abort()",
+    ] {
+        assert!(
+            hook.contains(anchor),
+            "the auto-resume hook carries {anchor}"
+        );
+    }
+    let app = read_web("src/App.tsx");
+    assert!(app.contains("useAutoResume("));
+    assert!(app.contains("...autoResume"));
+    let view = read_web("src/app/AppView.tsx");
+    assert!(view.contains("RecoveryCard"));
+    assert!(view.contains("autoResumeView"));
+    assert!(view.contains("autoResumeDecide"));
+    assert!(view.contains("openSession={(sessionId) =>"));
+    let card = read_web("src/components/session-auto-resume/RecoveryCard.tsx");
+    for anchor in [
+        "recoverySummary",
+        "recoveryReason",
+        "AskSection",
+        "SelectAllCheckbox",
+        "ProgressSection",
+        "EarlierRun",
+        "role=\"progressbar\"",
+        "tabIndex={-1}",
+        "focusAfter",
+    ] {
+        assert!(card.contains(anchor), "the recovery card carries {anchor}");
+    }
+    let locales = read_web("src/components/session-auto-resume/locales.ts");
+    for anchor in [
+        "'panel.label': '会话恢复'",
+        "'ask.bulkHint': '会话较多，只能全部继续或全部不继续'",
+        "'failure.session/agent-busy': '会话正忙，请稍后再继续'",
+        "'failure.SESSION_AUTO_RESUME_UNFLUSHED': '继续消息可能未保存'",
+        "'session.open': '打开会话：{title}'",
+    ] {
+        assert!(
+            locales.contains(anchor),
+            "the zh dictionary carries {anchor}"
+        );
+    }
+    let css = read_web("src/components/session-auto-resume/RecoveryCard.module.css");
+    assert!(css.contains(".panel"));
+    assert!(css.contains("z-index: 900"));
+    assert!(css.contains(".visuallyHidden"));
+}

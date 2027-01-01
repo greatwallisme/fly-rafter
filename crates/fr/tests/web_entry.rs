@@ -66,6 +66,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-web-connection", "fr-web-gateway", "fr-web-api", "fr-remote-access", "fr-settings",
     "fr-workspace", "fr-schedule", "fr-agent-preset", "fr-feedback", "fr-office-kit", "fr-tool-document", "fr-skill-office",
     "fr-plugin-inventory",
+    "fr-session-auto-resume",
 ];
 
 /// The services the W0 gate pins (appendix v3 §12 W0): both ends of the

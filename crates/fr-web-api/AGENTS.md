@@ -71,3 +71,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 
 ## 0.4 对齐（Phase 10 schedule 垫片删除）
 - `schedule` 命名空间（`src/roster/mod.rs`、`src/descriptors.rs`）：删除 pre-0.4 兼容垫片——`schedule/list {sessionId}` 旧 `{records}` 过滤与 `schedule/delete` 垫片退役（`delete` 不再认领，删除走 `schedule/edit {id, action:'delete'}`）；descriptor 去掉 `delete` 行以及 `list`/`history` 的 `sessionId` 字段（`list` 参数为 `active`/`limit`/`offset`，`history` 为 `id`/`limit`/`before`）。`schedule/catalog` 把服务 wire 的 `{entries}` 投影为裸 `ScheduleCatalogEntry[]`（dsh 0.4 `@Remote` 契约；服务缺 `entries` 答 `gateway/internal`）。
+
+## 0.4 对齐（Phase 10 session-auto-resume）
+- `sessionAutoResume`（dsh 0.4 可选实验包 `@deepseek-ai/dsh-session-auto-resume` 的 Remote 面）：`src/session_auto_resume.rs` 转发 `decide`（校验 `decision` 对象：仅 `resume`/`dismiss`/`acknowledge` 键，`resume`/`dismiss` 必需字符串数组、`acknowledge` 可选字符串数组，非法答 `gateway/bad-request`；服务拒绝/传输失败解包为 `gateway/internal`）与 `watch`（服务 `watch-open` 快照 + `session-auto-resume-<uuid>` adapter-poll 尾，poll 前缀路由到服务 `watch-poll` 透传 `frames`/`cursor`/`closed`）。descriptor：`watch` global stream、`decide` global unary（`decision` 必填 any）。
+- `fr-web-api` **不**静态 inject `sessionAutoResume`：`fr-session-auto-resume` 行默认在 web bundle 关闭（`disabled: true`），启用后插件 setup 以 `grant("webApi","sessionAutoResume")` 授权本 row 调用；插件缺席时 `decide`/watch-open 答 `gateway/internal`，浏览器卡片隐藏并经退避重开流。

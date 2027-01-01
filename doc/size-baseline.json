@@ -199,7 +199,7 @@
     "crates/fr-web-api/src/plugin_shell.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2245,
+      "lines": 2249,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/session.rs": {
@@ -490,6 +490,14 @@
       "reason": "dsh 0.4 mcp-manager: Connection runtime status tracking (connecting/connected/reconnecting/failed/closed) and on-demand toolLoading registration flag",
       "sample": [
         "oversized file grew crates/fr-mcp-core/src/connection.rs: 1710 > baseline 1672"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "fr-web-api adapter adds the optional sessionAutoResume decide dispatch and watch stream-open rows",
+      "sample": [
+        "oversized file grew crates/fr-web-api/src/plugin_shell.rs: 2249 > baseline 2245"
       ],
       "scope": "size"
     }

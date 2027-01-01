@@ -369,6 +369,9 @@ fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     if endpoint == "mcpManager/watch" {
         return streams::mcp_watch_open(&services);
     }
+    if endpoint == "sessionAutoResume/watch" {
+        return streams::session_auto_resume_open(&services);
+    }
     let call = crate::session::Call {
         endpoint,
         args: &args,
@@ -494,6 +497,7 @@ fn rpc_call(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         .or_else(|| {
             crate::session_status::dispatch(&services, &state.session_status, endpoint, &args)
         })
+        .or_else(|| crate::session_auto_resume::dispatch(&services, endpoint, &args))
         .or_else(|| roster_dispatch(&services, endpoint, &args))
         .or_else(|| crate::sidechat::dispatch(&services, endpoint, &args))
         .or_else(|| upload_dispatch(state, &services, endpoint, &args))

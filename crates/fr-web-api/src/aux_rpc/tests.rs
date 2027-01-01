@@ -726,6 +726,15 @@ fn goals_dispatch_owned() -> Vec<(String, String)> {
     .map(|method| ("goals".to_owned(), method.to_owned()))
     .collect()
 }
+/// Appends one namespace's method rows from a whitespace-separated list.
+fn push_methods(dispatcher: &mut Vec<(String, String)>, namespace: &str, methods: &str) {
+    dispatcher.extend(
+        methods
+            .split_whitespace()
+            .map(|method| (namespace.to_owned(), method.to_owned())),
+    );
+}
+
 /// The userQuestions adapter's exported methods.
 fn user_questions_dispatch_owned() -> Vec<(String, String)> {
     ["answer", "attachWait"]
@@ -845,12 +854,12 @@ fn interaction_table_and_dispatcher_agree_exactly() {
         ("pluginManager".to_owned(), "cancelInstall".to_owned()),
         ("pluginManager".to_owned(), "removeBundle".to_owned()),
         ("pluginRegistryProbe".to_owned(), "fastest".to_owned()),
-        ("sessionStatus".to_owned(), "mark".to_owned()),
-        ("sessionStatus".to_owned(), "follow".to_owned()),
         ("mcpManager".to_owned(), "watch".to_owned()),
         ("mcpManager".to_owned(), "restart".to_owned()),
         ("mcpManager".to_owned(), "probe".to_owned()),
     ]);
+    push_methods(&mut dispatcher, "sessionStatus", "mark follow");
+    push_methods(&mut dispatcher, "sessionAutoResume", "watch decide");
     let dispatcher = dispatcher
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>();

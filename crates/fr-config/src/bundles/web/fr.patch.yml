@@ -127,6 +127,13 @@
     - id: tool-session-control
       name: fr-tool-session-control
       disabled: true
+    # Optional startup resumption of the Sessions a previous Host restart
+    # interrupted (the dsh experimental `session-auto-resume` bundle, shipped
+    # switched off): enabling the row in a profile/home patch turns on the
+    # running markers, the restore queue, and the Web recovery card.
+    - id: session-auto-resume
+      name: fr-session-auto-resume
+      disabled: true
     # Whole-log turn/step counts and wall times for the chat stats strip (the
     # dsh `@deepseek-ai/dsh-session-stats` web-bundle row, 1:1): the plugin
     # registers the `sessionStats` projection unit; the Activity pill reads it.

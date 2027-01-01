@@ -1109,6 +1109,57 @@ pub(super) fn latest_reminder_row() -> Schema {
     ])
 }
 
+/// The `fr-session-auto-resume` declaration (dsh `dsh-session-auto-resume`
+/// Config 1:1, kebab-case keys): the two startup policies and the settle /
+/// concurrency / selection limits.
+pub(super) fn session_auto_resume_row() -> Schema {
+    let policy = |name: &str, default: &str, description: &str| Property {
+        name: name.to_owned(),
+        required: false,
+        schema: Schema::String {
+            candidates: ["resume", "ask", "off"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            default: Some(default.to_owned()),
+            description: Some(description.to_owned()),
+        },
+    };
+    object(vec![
+        policy(
+            "policy",
+            "resume",
+            "Interrupted Sessions after a previous Host process that settled: resume, ask, or off.",
+        ),
+        policy(
+            "unsettled-policy",
+            "ask",
+            "Interrupted Sessions after a previous Host process that stopped before settling: resume, ask, or off.",
+        ),
+        integer_property(
+            "settle-ms",
+            0,
+            Some(MAX_SAFE_INTEGER),
+            60_000,
+            "Milliseconds after startup and after the latest restoration start before the process counts as settled.",
+        ),
+        integer_property(
+            "concurrency",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            2,
+            "Most Sessions restored at the same time.",
+        ),
+        integer_property(
+            "selection-limit",
+            0,
+            Some(MAX_SAFE_INTEGER),
+            10,
+            "Most undecided Sessions the recovery card lists one by one; above it the user continues all or none.",
+        ),
+    ])
+}
+
 /// The `fr-auxiliary-model` declaration (dsh `dsh-auxiliary-model` Config
 /// 1:1, kebab-case keys): the shared model selection, the shared reasoning
 /// effort, and the automatic candidate order.

@@ -7,6 +7,7 @@ import { useSessionStream } from './app/use-session-stream.ts'
 import { useSessionActions } from './app/use-session-actions.ts'
 import { useApprovalQuestionBridge } from './app/use-approval-question-bridge.ts'
 import { useSessionSurface } from './app/use-session-surface.tsx'
+import { useAutoResume } from './app/use-auto-resume.ts'
 import { useAppState } from './state/hooks.ts'
 import { appStore } from './state/app-store.ts'
 import { createWebConnectionRpc } from './api/index.ts'
@@ -20,6 +21,11 @@ export function App(): JSX.Element {
   const scheduleRpc = useMemo(() => createWebConnectionRpc(), [])
   const shell = useWorkspaceShell({ appStore, state })
   const stream = useSessionStream({ appStore, state, scheduleRpc, ...shell })
+  const autoResume = useAutoResume({
+    clientRef: stream.clientRef,
+    created: stream.created,
+    connected: stream.connected,
+  })
   const actions = useSessionActions({
     appStore,
     scheduleRpc,
@@ -30,6 +36,6 @@ export function App(): JSX.Element {
   })
   const bridge = useApprovalQuestionBridge({ appStore, ...stream })
   const surface = useSessionSurface({ appStore, state, scheduleRpc, ...shell, ...stream, ...actions, ...bridge })
-  const view = { appStore, state, scheduleRpc, ...shell, ...stream, ...actions, ...bridge, ...surface }
+  const view = { appStore, state, scheduleRpc, ...shell, ...stream, ...autoResume, ...actions, ...bridge, ...surface }
   return <AppView view={view} />
 }

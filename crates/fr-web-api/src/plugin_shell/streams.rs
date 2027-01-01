@@ -35,49 +35,56 @@ pub(super) fn stream_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>,
     let link = link_of(state)?;
     // The W4-c multi-domain routing (the stream-id prefix carries the
     // domain; the workspace tail keeps its legacy no-prefix shape).
-    let (service, method, request) = if stream_id == crate::mcp_manager::WATCH_STREAM_ID {
-        poll_route(
-            fr_wire::services::mcp_manager::SERVICE_NAME,
-            fr_wire::services::mcp_manager::METHOD_WATCH_POLL,
-            json!({ "cursor": cursor }),
-        )
-    } else if let Some(rest) = stream_id.strip_prefix("job-list-") {
-        poll_route(
-            fr_wire::services::jobs::SERVICE_NAME,
-            fr_wire::services::jobs::METHOD_ROWS,
-            json!({ "token": rest, "cursor": cursor }),
-        )
-    } else if let Some(rest) = stream_id.strip_prefix("job-follow-") {
-        poll_route(
-            fr_wire::services::jobs::SERVICE_NAME,
-            fr_wire::services::jobs::METHOD_FOLLOW_POLL,
-            json!({ "token": rest }),
-        )
-    } else if let Some(rest) = stream_id.strip_prefix("term-retain-") {
-        poll_route(
-            fr_wire::services::terminals_browser::SERVICE_NAME,
-            fr_wire::services::terminals_browser::METHOD_RETAIN_POLL,
-            json!({ "streamId": format!("term-retain-{rest}"), "cursor": cursor }),
-        )
-    } else if let Some(rest) = stream_id.strip_prefix("term-attach-") {
-        poll_route(
-            fr_wire::services::terminals_browser::SERVICE_NAME,
-            fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
-            json!({ "streamId": format!("term-attach-{rest}"), "cursor": cursor }),
-        )
-    } else if let Some(rest) = stream_id.strip_prefix("search-stream-") {
-        poll_route(
-            fr_wire::services::session_search::SERVICE_NAME,
-            fr_wire::services::session_search::METHOD_STREAM_POLL,
-            json!({ "token": rest, "cursor": cursor }),
-        )
-    } else {
-        poll_route(
-            fr_wire::services::workspace::SERVICE_NAME,
-            fr_wire::services::workspace::METHOD_FOLLOW_POLL,
-            json!({ "cursor": cursor }),
-        )
-    };
+    let (service, method, request) =
+        if stream_id.starts_with(crate::session_auto_resume::WATCH_STREAM_PREFIX) {
+            poll_route(
+                fr_wire::services::session_auto_resume::SERVICE_NAME,
+                fr_wire::services::session_auto_resume::METHOD_WATCH_POLL,
+                json!({ "cursor": cursor }),
+            )
+        } else if stream_id == crate::mcp_manager::WATCH_STREAM_ID {
+            poll_route(
+                fr_wire::services::mcp_manager::SERVICE_NAME,
+                fr_wire::services::mcp_manager::METHOD_WATCH_POLL,
+                json!({ "cursor": cursor }),
+            )
+        } else if let Some(rest) = stream_id.strip_prefix("job-list-") {
+            poll_route(
+                fr_wire::services::jobs::SERVICE_NAME,
+                fr_wire::services::jobs::METHOD_ROWS,
+                json!({ "token": rest, "cursor": cursor }),
+            )
+        } else if let Some(rest) = stream_id.strip_prefix("job-follow-") {
+            poll_route(
+                fr_wire::services::jobs::SERVICE_NAME,
+                fr_wire::services::jobs::METHOD_FOLLOW_POLL,
+                json!({ "token": rest }),
+            )
+        } else if let Some(rest) = stream_id.strip_prefix("term-retain-") {
+            poll_route(
+                fr_wire::services::terminals_browser::SERVICE_NAME,
+                fr_wire::services::terminals_browser::METHOD_RETAIN_POLL,
+                json!({ "streamId": format!("term-retain-{rest}"), "cursor": cursor }),
+            )
+        } else if let Some(rest) = stream_id.strip_prefix("term-attach-") {
+            poll_route(
+                fr_wire::services::terminals_browser::SERVICE_NAME,
+                fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
+                json!({ "streamId": format!("term-attach-{rest}"), "cursor": cursor }),
+            )
+        } else if let Some(rest) = stream_id.strip_prefix("search-stream-") {
+            poll_route(
+                fr_wire::services::session_search::SERVICE_NAME,
+                fr_wire::services::session_search::METHOD_STREAM_POLL,
+                json!({ "token": rest, "cursor": cursor }),
+            )
+        } else {
+            poll_route(
+                fr_wire::services::workspace::SERVICE_NAME,
+                fr_wire::services::workspace::METHOD_FOLLOW_POLL,
+                json!({ "cursor": cursor }),
+            )
+        };
     let reply = link
         .require(
             service,
@@ -163,6 +170,12 @@ pub(super) fn session_status_open(state: &ShellState) -> Result<Vec<u8>, String>
 /// Opens the `mcpManager/watch` stream through the manager adapter.
 pub(super) fn mcp_watch_open(services: &dyn Services) -> Result<Vec<u8>, String> {
     let reply = crate::mcp_manager::watch_stream_open(services);
+    serde_json::to_vec(&reply).map_err(|error| format!("stream-open reply encode: {error}"))
+}
+
+/// Opens the `sessionAutoResume/watch` stream through the recovery adapter.
+pub(super) fn session_auto_resume_open(services: &dyn Services) -> Result<Vec<u8>, String> {
+    let reply = crate::session_auto_resume::watch_stream_open(services);
     serde_json::to_vec(&reply).map_err(|error| format!("stream-open reply encode: {error}"))
 }
 

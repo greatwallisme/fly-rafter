@@ -27,6 +27,7 @@ import { ForwardedEventRegistry } from './events.ts'
 import { createInteractionApi, createSessionApi, type InteractionApi, type SessionApi } from './rpc.ts'
 import { createSessionStreams, type SessionStreams } from './stream.ts'
 import { createSessionStatusApi, type SessionStatusApi } from './session-status.ts'
+import { createSessionAutoResumeApi, type SessionAutoResumeApi } from './session-auto-resume.ts'
 import { createMcpManagerApi, type McpManagerApi } from './mcp.ts'
 import type { WorkspaceFollowFrame, WorkspaceStreams } from './workspace.ts'
 
@@ -58,6 +59,8 @@ export interface WebClient {
   readonly streams: SessionStreams
   /** The Session reading-status face (`sessionStatus/mark` + follow). */
   readonly sessionStatus: SessionStatusApi
+  /** The optional Session auto-resume face (`sessionAutoResume/watch` + decide). */
+  readonly sessionAutoResume: SessionAutoResumeApi
   /** The MCP manager management surface (`mcpManager/watch|restart|probe`). */
   readonly mcpManager: McpManagerApi
   /** The workspace follow stream face (baseline + increments). */
@@ -131,6 +134,7 @@ export function createWebClient(
     interactions: createInteractionApi(rpc),
     streams: createSessionStreams(mux, rpc),
     sessionStatus: createSessionStatusApi(rpc, mux),
+    sessionAutoResume: createSessionAutoResumeApi(rpc, mux),
     mcpManager: createMcpManagerApi(rpc, mux),
     workspaceStreams: {
       followWorkspace: (signal) =>

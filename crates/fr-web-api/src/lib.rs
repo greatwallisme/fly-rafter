@@ -28,6 +28,7 @@ pub mod roster;
 pub mod routes;
 pub mod services;
 pub mod session;
+mod session_auto_resume;
 pub mod session_status;
 pub mod settings;
 mod sidechat;

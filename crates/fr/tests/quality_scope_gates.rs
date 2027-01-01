@@ -103,6 +103,8 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "session-query",
     // The standalone session full-text search seam (dsh 0.4 `session-search`).
     "session-search",
+    // The optional startup auto-resume seam (dsh 0.4 `sessionAutoResume`).
+    "sessionAutoResume",
     "session-stats",
     "session-title",
     "shell",

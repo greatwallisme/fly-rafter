@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 71.
+Plugins: 72.
 
 ## `fr-acp`
 
@@ -476,6 +476,20 @@ Plugins: 71.
 | `max-tokens-as-success` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Report max-token turn/subagent termination as a successful SDK result. |
 | `startup-wait-ms` | integer 或 null 或 表达式（!!js） | 否 | 0 | — | Longest initialize wait, in milliseconds, for startup work (MCP first connections) that finishes after Loader settlement; 0 skips it. |
 | `agent-presets` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Compose SDK Sessions from the agent preset registry (the sdk-preset profile enables it). |
+
+## `fr-session-auto-resume`
+
+- 配置行 id：`session-auto-resume`
+- 出现于 profile：`web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `policy` | string 或 null 或 表达式（!!js） | 否 | resume | — | Interrupted Sessions after a previous Host process that settled: resume, ask, or off. |
+| `unsettled-policy` | string 或 null 或 表达式（!!js） | 否 | ask | — | Interrupted Sessions after a previous Host process that stopped before settling: resume, ask, or off. |
+| `settle-ms` | integer 或 null 或 表达式（!!js） | 否 | 60000 | — | Milliseconds after startup and after the latest restoration start before the process counts as settled. |
+| `concurrency` | integer 或 null 或 表达式（!!js） | 否 | 2 | — | Most Sessions restored at the same time. |
+| `selection-limit` | integer 或 null 或 表达式（!!js） | 否 | 10 | — | Most undecided Sessions the recovery card lists one by one; above it the user continues all or none. |
 
 ## `fr-session-environment`
 

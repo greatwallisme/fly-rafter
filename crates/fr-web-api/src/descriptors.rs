@@ -67,6 +67,10 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     // mark is session-scoped, follow is the global baseline+changed stream).
     ("sessionStatus", "mark"),
     ("sessionStatus", "follow"),
+    // The dsh 0.4 optional `sessionAutoResume` Remote namespace (the Web
+    // recovery card): the whole-view watch stream and the decision unary.
+    ("sessionAutoResume", "watch"),
+    ("sessionAutoResume", "decide"),
     // The dsh 0.4 `mcpManager` Remote namespace: the management-surface
     // list stream plus restart and probe (the manager service owns the fleet).
     ("mcpManager", "watch"),
@@ -980,8 +984,11 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             vec![text("sessionId", true), any("action", true)],
             true,
         ),
-        ("sessionStatus", "follow") | ("mcpManager", "watch") => ("stream", Vec::new(), false),
+        ("sessionStatus", "follow") | ("mcpManager" | "sessionAutoResume", "watch") => {
+            ("stream", Vec::new(), false)
+        }
         ("mcpManager", "restart" | "probe") => ("unary", vec![text("name", true)], false),
+        ("sessionAutoResume", "decide") => ("unary", vec![any("decision", true)], false),
         _ => ("unary", Vec::new(), false),
     };
     let mut document = json!({

@@ -101,6 +101,7 @@ members = [
     "crates/fr-auxiliary-model-slot",
     "crates/fr-deliverable-file-references",
     "crates/fr-latest-reminder",
+    "crates/fr-session-auto-resume",
     "crates/fr-session-environment",
     "crates/fr-exec-host",
     "crates/fr-exec-host-policy",
@@ -258,6 +259,7 @@ fr-auxiliary-model = { path = "crates/fr-auxiliary-model" }
 fr-auxiliary-model-slot = { path = "crates/fr-auxiliary-model-slot" }
 fr-deliverable-file-references = { path = "crates/fr-deliverable-file-references" }
 fr-latest-reminder = { path = "crates/fr-latest-reminder" }
+fr-session-auto-resume = { path = "crates/fr-session-auto-resume" }
 fr-session-environment = { path = "crates/fr-session-environment" }
 fr-exec-host = { path = "crates/fr-exec-host" }
 fr-exec-host-policy = { path = "crates/fr-exec-host-policy" }

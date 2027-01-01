@@ -23,8 +23,8 @@ use rows_agent::{
     acp_row, agent_default_model_row, agent_loop_row, agent_preset_row, auxiliary_model_row,
     auxiliary_model_slot_row, latest_reminder_row, llm_deepseek_row, llm_provider_row,
     llm_retry_row, mcp_manager_row, mcp_manager_server_row, projection_cache_row, ptc_row, sdk_row,
-    session_title_first_prompt_row, session_title_row, subagent_acp_row, subagent_row,
-    system_prompt_row, terminal_panel_row, tui_row,
+    session_auto_resume_row, session_title_first_prompt_row, session_title_row, subagent_acp_row,
+    subagent_row, system_prompt_row, terminal_panel_row, tui_row,
 };
 mod rows_tools;
 use rows_tools::{
@@ -761,6 +761,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-session-title", session_title_row()),
         ("fr-auxiliary-model", auxiliary_model_row()),
         ("fr-latest-reminder", latest_reminder_row()),
+        ("fr-session-auto-resume", session_auto_resume_row()),
         ("fr-mcp-manager", mcp_manager_row()),
         ("fr-mcp-manager-server", mcp_manager_server_row()),
         ("fr-terminal-panel", terminal_panel_row()),

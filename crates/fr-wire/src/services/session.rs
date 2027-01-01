@@ -1092,3 +1092,25 @@ pub mod session_search {
     /// Releases one search stream early (`{token}` → `{}`).
     pub const METHOD_STREAM_CLOSE: u32 = 2107;
 }
+
+/// The `'sessionAutoResume'` service face (owner crate
+/// `fr-session-auto-resume`; the dsh `ctx.sessionAutoResume` seam).
+///
+/// The selectors occupy their own artifact band: describe/fold (projection
+/// relay endpoint) plus the watch-open/watch-poll adapter tail and the
+/// decision unary the Web recovery card drives.
+pub mod session_auto_resume {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "sessionAutoResume";
+    /// Face metadata echo (`{name, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// The `sessionAutoResumeTurn` unit's pure folding endpoint (full log to
+    /// `{state}`; host-only unit with no wire view).
+    pub const METHOD_FOLD: u32 = 1;
+    /// Opens the watch view stream (`{}` → `{frames:[view], cursor}`).
+    pub const METHOD_WATCH_OPEN: u32 = 2;
+    /// Polls the watch view stream (`{cursor}` → `{frames, cursor, closed}`).
+    pub const METHOD_WATCH_POLL: u32 = 3;
+    /// Applies one user decision (`{resume, dismiss, acknowledge?}` → `{}`).
+    pub const METHOD_DECIDE: u32 = 4;
+}
