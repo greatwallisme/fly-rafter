@@ -1,112 +1,41 @@
-//! The SDK approval and user-question answerer bridge (the dsh
+//! The SDK approval and user-question answerer protocol (the dsh
 //! `HarnessSdkJsonRpcServer` `approval/request` listener and
 //! `SdkUserQuestionBridge`).
 //!
-//! The fr approval and user-questions providers dispatch registered wire
-//! answerer endpoints synchronously; this module serves the `sdk-answerer`
-//! endpoint and forwards asks to the JSON-RPC client as server-to-client
-//! requests when the client enabled the capability at `initialize` and
-//! the asking session belongs to this server (the session record exists
-//! and the agent is live, or `subagents#root-of` resolves to an owned
-//! live root).
-//!
-//! Approval asks fail closed (`unavailable`) for invalid replies, RPC
-//! errors, transport failures, and shutdown; a session disposal maps to
-//! `cancelled`. Question asks validate the untrusted host answer before
-//! it reaches the tool (the dsh `parseHostAnswer` rules), map explicit
-//! dismissal to `ASK_CANCELLED`, and emit `user-question.cancelled` when
-//! the pending request is cancelled by shutdown or session disposal.
+//! The independently activated `sdk-answerer` endpoint calls the
+//! non-blocking begin/poll/cancel handshake on this server's `sdk-startup`
+//! service: `begin` validates the ask and sends the server-to-client
+//! request, `poll` observes its settlement, and `cancel` withdraws it when
+//! the asking tool aborts or the SDK activation shuts down. Keeping the
+//! wait in the answerer activation leaves this server's instance lock free
+//! for session events, client requests, and notifications while a decision
+//! is pending. The synchronous `answer_approval`/`answer_question`
+//! helpers drive the same begin/poll pair for in-process tests.
 
 use std::collections::HashSet;
 use std::io::Write as _;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use fr_wire::services::{agent, approval, subagents, user_questions};
+use fr_wire::sdk;
+use fr_wire::services::{agent, subagents};
 
-use crate::link::Link;
-use crate::outbound::{CancelCause, OutboundFailure, PendingOutbox};
+use crate::outbound::{CancelCause, OutboundFailure, OutboundRequest, PendingOutbox};
 use crate::server::Server;
+use crate::sync;
 use crate::wire;
 
-/// The `BAD_ANSWER` refusal text (dsh `parseHostAnswer`, verbatim).
-pub const BAD_ANSWER_MESSAGE: &str = "SDK host must answer each question id exactly once with selected labels and optional custom text";
-/// The explicit dismissal message (dsh `parseHostAnswer`, verbatim).
-pub const DISMISSED_MESSAGE: &str = "The user dismissed the SDK question";
-/// The cancellation message for a pending host question.
-pub const QUESTION_CANCELLED_MESSAGE: &str = "SDK user question was cancelled";
-/// The transport/RPC failure message for a pending host question.
-pub const QUESTION_PROVIDER_ERROR_MESSAGE: &str = "SDK host could not answer the user question";
+pub use fr_wire::sdk::{
+    BAD_ANSWER_MESSAGE, DISMISSED_MESSAGE, QUESTION_CANCELLED_MESSAGE,
+    QUESTION_PROVIDER_ERROR_MESSAGE,
+};
 
 /// Writes one diagnostic to stderr without the print-macro lint family.
 fn warn(message: &str) {
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "fr: sdk: {message}");
-}
-
-/// Grants the answerer face to both providers and registers the two
-/// endpoints.
-///
-/// # Errors
-///
-/// Returns the first grant or registration refusal; a half-registered
-/// pair is rolled back.
-pub fn register_answerers(link: &dyn Link, server: &Server) -> Result<(), String> {
-    link.grant(approval::SERVICE_NAME, wire::PROVIDED_ANSWERER)?;
-    link.grant(user_questions::SERVICE_NAME, wire::PROVIDED_ANSWERER)?;
-    let approval_token = register_endpoint(
-        link,
-        approval::SERVICE_NAME,
-        approval::METHOD_REGISTER_ANSWERER,
-        wire::ANSWERER_METHOD_APPROVAL,
-    )?;
-    match register_endpoint(
-        link,
-        user_questions::SERVICE_NAME,
-        user_questions::METHOD_REGISTER_ANSWERER,
-        wire::ANSWERER_METHOD_QUESTION,
-    ) {
-        Ok(questions_token) => {
-            server.install_answerer_tokens(approval_token, questions_token);
-            Ok(())
-        }
-        Err(error) => {
-            if let Err(rollback) = link.require(
-                approval::SERVICE_NAME,
-                approval::METHOD_UNREGISTER_ANSWERER,
-                &json!({ "token": approval_token }),
-            ) {
-                warn(&format!(
-                    "approval answerer rollback failed after question registration error: {rollback}"
-                ));
-            }
-            Err(error)
-        }
-    }
-}
-
-/// Registers one answerer endpoint and reads back its token.
-fn register_endpoint(
-    link: &dyn Link,
-    service: &str,
-    register_method: u32,
-    endpoint_method: u32,
-) -> Result<u64, String> {
-    let reply = link.require(
-        service,
-        register_method,
-        &json!({
-            "endpoint": {
-                "service": wire::PROVIDED_ANSWERER,
-                "method": endpoint_method,
-            }
-        }),
-    )?;
-    reply
-        .get("token")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| format!("{service} register-answerer reply carries no token"))
 }
 
 /// How one asking session relates to this server.
@@ -129,6 +58,7 @@ struct ApprovalPayload {
     tool_name: String,
     call_id: Option<String>,
     reason: Option<String>,
+    token: Option<u64>,
 }
 
 /// One decoded question answerer payload.
@@ -136,215 +66,372 @@ struct ApprovalPayload {
 struct QuestionPayload {
     agent: Option<String>,
     questions: Vec<Value>,
+    token: Option<u64>,
+}
+
+/// What one pending answerer request settles to.
+#[derive(Debug)]
+enum PendingKind {
+    /// One approval ask.
+    Approval,
+    /// One user-question ask with its question-id roster and wire
+    /// `requestId` (for the cancellation notice).
+    Question {
+        question_ids: Vec<String>,
+        request_id: String,
+    },
+}
+
+/// One in-flight server-to-client answerer request stored on the server
+/// until `poll` observes its settlement.
+#[derive(Debug)]
+pub(crate) struct PendingAnswer {
+    kind: PendingKind,
+    session_id: String,
+    active_token: u64,
+    outbound: OutboundRequest,
 }
 
 impl Server {
-    /// Serves one `sdk-answerer` approval call and returns the fr-approval
-    /// reply document `{answer: word}`.
+    /// Begins one answerer ask (the `sdk-startup` answer-begin face):
+    /// either answers immediately with `{reply}` (delegate, unavailable,
+    /// disabled) or sends the outbound request and answers `{pending,
+    /// token?}`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an unknown-kind, payload-decode, or encode refusal.
+    pub fn begin_answer(&self, kind: &str, payload: &Value) -> Result<Value, String> {
+        match kind {
+            sdk::ANSWER_KIND_APPROVAL => self.begin_approval(payload),
+            sdk::ANSWER_KIND_QUESTION => self.begin_question(payload),
+            other => Err(format!("unknown SDK answerer kind \"{other}\"")),
+        }
+    }
+
+    /// Observes one pending answerer ask: `{pending:true}` keeps waiting,
+    /// `{reply}` carries the final answerer reply document.
+    ///
+    /// # Errors
+    ///
+    /// Returns an unknown-request refusal.
+    pub fn poll_answer(&self, request_id: u64) -> Result<Value, String> {
+        let (entry, outcome) = {
+            let mut state = sync::lock(&self.state);
+            let Some(entry) = state.pending_answers.get(&request_id) else {
+                return Err(format!("unknown SDK answerer request {request_id}"));
+            };
+            let Some(outcome) = entry.outbound.try_wait() else {
+                return Ok(json!({ "pending": true }));
+            };
+            let entry = state
+                .pending_answers
+                .remove(&request_id)
+                .ok_or_else(|| format!("unknown SDK answerer request {request_id}"))?;
+            drop(state);
+            (entry, outcome)
+        };
+        let reply = match outcome {
+            Ok(result) => Self::final_success_reply(&entry.kind, &result),
+            Err(failure) => {
+                self.final_failure_reply(&entry.kind, &entry.session_id, &failure, true)
+            }
+        };
+        self.finish_active_request(entry.active_token);
+        Ok(json!({ "reply": reply }))
+    }
+
+    /// Cancels one pending answerer ask with the given cause word
+    /// (`tool` or `shutdown`); the next poll settles it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an unknown-cause refusal.
+    pub fn cancel_answer(&self, request_id: u64, cause: &str) -> Result<Value, String> {
+        let cause = match cause {
+            sdk::CANCEL_CAUSE_TOOL => CancelCause::ToolAborted,
+            sdk::CANCEL_CAUSE_SHUTDOWN => CancelCause::Shutdown,
+            other => return Err(format!("unknown SDK answerer cancel cause \"{other}\"")),
+        };
+        let target = {
+            let state = sync::lock(&self.state);
+            state
+                .pending_answers
+                .get(&request_id)
+                .map(|entry| (entry.active_token, entry.outbound.id().to_owned()))
+        };
+        if let Some((token, outbound_id)) = target {
+            self.mark_active_request_cancelled(token, cause);
+            self.connection()
+                .cancel_request(&outbound_id, &OutboundFailure::Cancelled(cause));
+        }
+        Ok(json!({}))
+    }
+
+    /// Serves one `sdk-answerer` approval call synchronously (test and
+    /// compatibility face over the begin/poll pair).
     ///
     /// # Errors
     ///
     /// Returns the payload decode refusal or the reply encode failure.
     pub fn answer_approval(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let ask: ApprovalPayload = decode_approval(payload)?;
-        let reply = if self.approval_bridge_enabled() {
-            match ownership(self, &ask.agent) {
-                Ownership::Foreign => json!({ "answer": "delegate" }),
-                Ownership::Failed(error) => {
-                    warn(&format!("approval ownership probe failed: {error}"));
-                    json!({ "answer": "unavailable" })
-                }
-                Ownership::Owned => self.forward_approval(&ask),
-            }
-        } else {
-            json!({ "answer": "delegate" })
-        };
+        let value: Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("approval answerer payload must be JSON: {error}"))?;
+        let reply = self.answer_sync(sdk::ANSWER_KIND_APPROVAL, &value)?;
         serde_json::to_vec(&reply)
             .map_err(|error| format!("approval answerer reply encode: {error}"))
     }
 
-    /// Serves one `sdk-answerer` user-question call and returns the
-    /// fr-tools-builtin endpoint reply document (`answers`, `delegate`,
-    /// or the claimed error envelope).
+    /// Serves one `sdk-answerer` user-question call synchronously (test
+    /// and compatibility face over the begin/poll pair).
     ///
     /// # Errors
     ///
     /// Returns the payload decode refusal or the reply encode failure.
     pub fn answer_question(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let ask: QuestionPayload = decode_question(payload)?;
-        let reply = if self.question_bridge_enabled() {
-            match ask.agent.as_deref() {
-                None => json!({ "delegate": true }),
-                Some(session_id) => match ownership(self, session_id) {
-                    Ownership::Foreign => json!({ "delegate": true }),
-                    Ownership::Failed(error) => {
-                        let message = if error.is_empty() {
-                            "the user-questions answerer failed before the user answered".to_owned()
-                        } else {
-                            error
-                        };
-                        question_error("PROVIDER_ERROR", &message)
-                    }
-                    Ownership::Owned => self.forward_question(session_id, &ask.questions),
-                },
-            }
-        } else {
-            json!({ "delegate": true })
-        };
+        let value: Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("question answerer payload must be JSON: {error}"))?;
+        let reply = self.answer_sync(sdk::ANSWER_KIND_QUESTION, &value)?;
         serde_json::to_vec(&reply)
             .map_err(|error| format!("question answerer reply encode: {error}"))
     }
 
-    /// Sends one approval ask to the client and maps the reply to the
-    /// fr-approval answer word.
-    fn forward_approval(&self, ask: &ApprovalPayload) -> Value {
-        let mut params = json!({
-            "sessionId": ask.agent,
-            "toolName": ask.tool_name,
-        });
-        if let Some(call_id) = &ask.call_id {
-            params["callId"] = json!(call_id);
+    /// Drives the begin/poll pair to one final reply (the synchronous test
+    /// face).
+    fn answer_sync(&self, kind: &str, payload: &Value) -> Result<Value, String> {
+        let started = self.begin_answer(kind, payload)?;
+        if let Some(reply) = started.get("reply") {
+            return Ok(reply.clone());
         }
-        if let Some(reason) = &ask.reason {
-            params["reason"] = json!(reason);
-        }
-        match self.request_client(&ask.agent, wire::requests::APPROVAL_REQUEST, &params) {
-            Ok(result) => {
-                json!({ "answer": approval_outcome(&result).unwrap_or("unavailable") })
+        let request_id = started
+            .get("pending")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("{kind} answerer begin reply carries no pending id"))?;
+        loop {
+            let polled = self.poll_answer(request_id)?;
+            if let Some(reply) = polled.get("reply") {
+                return Ok(reply.clone());
             }
-            Err(OutboundFailure::Cancelled(CancelCause::SessionDisposed)) => {
-                json!({ "answer": "cancelled" })
-            }
-            Err(_) => json!({ "answer": "unavailable" }),
+            let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(2));
         }
     }
 
-    /// Sends one user-question ask to the client, validates the untrusted
-    /// reply, and maps errors/cancellation.
-    fn forward_question(&self, session_id: &str, questions: &[Value]) -> Value {
-        let Some(question_ids) = question_ids(questions) else {
-            return question_error("BAD_ANSWER", BAD_ANSWER_MESSAGE);
-        };
-        let request_id = Uuid::new_v4().to_string();
-        let params = json!({
-            "requestId": request_id,
-            "sessionId": session_id,
-            "questions": questions,
-        });
-        match self.request_client(session_id, wire::requests::USER_QUESTION_ASK, &params) {
-            Ok(result) => match parse_host_answer(&result, &question_ids) {
-                Ok(answers) => json!({ "answers": answers }),
-                Err(AnswerParseError::Cancelled) => {
-                    question_error("ASK_CANCELLED", DISMISSED_MESSAGE)
+    /// Begins one approval ask (the dsh `approval/request` listener).
+    fn begin_approval(&self, payload: &Value) -> Result<Value, String> {
+        let ask = decode_approval_value(payload)?;
+        if !self.approval_bridge_enabled() {
+            return Ok(final_reply(&json!({ "answer": "delegate" })));
+        }
+        match ownership(self, &ask.agent) {
+            Ownership::Foreign => Ok(final_reply(&json!({ "answer": "delegate" }))),
+            Ownership::Failed(error) => {
+                warn(&format!("approval ownership probe failed: {error}"));
+                Ok(final_reply(&json!({ "answer": "unavailable" })))
+            }
+            Ownership::Owned => {
+                let mut params = json!({
+                    "sessionId": ask.agent,
+                    "toolName": ask.tool_name,
+                });
+                if let Some(call_id) = &ask.call_id {
+                    params["callId"] = json!(call_id);
                 }
-                Err(AnswerParseError::BadAnswer) => {
-                    question_error("BAD_ANSWER", BAD_ANSWER_MESSAGE)
+                if let Some(reason) = &ask.reason {
+                    params["reason"] = json!(reason);
+                }
+                Ok(self.start_answer_request(
+                    PendingKind::Approval,
+                    &ask.agent,
+                    wire::requests::APPROVAL_REQUEST,
+                    &params,
+                    ask.token,
+                ))
+            }
+        }
+    }
+
+    /// Begins one user-question ask (the dsh `SdkUserQuestionBridge`).
+    fn begin_question(&self, payload: &Value) -> Result<Value, String> {
+        let ask = decode_question_value(payload)?;
+        if !self.question_bridge_enabled() {
+            return Ok(final_reply(&json!({ "delegate": true })));
+        }
+        let Some(session_id) = ask.agent.as_deref() else {
+            return Ok(final_reply(&json!({ "delegate": true })));
+        };
+        match ownership(self, session_id) {
+            Ownership::Foreign => Ok(final_reply(&json!({ "delegate": true }))),
+            Ownership::Failed(error) => {
+                let message = if error.is_empty() {
+                    "the user-questions answerer failed before the user answered".to_owned()
+                } else {
+                    error
+                };
+                Ok(final_reply(&question_error("PROVIDER_ERROR", &message)))
+            }
+            Ownership::Owned => {
+                let Some(question_ids) = question_ids(&ask.questions) else {
+                    return Ok(final_reply(&question_error(
+                        "BAD_ANSWER",
+                        BAD_ANSWER_MESSAGE,
+                    )));
+                };
+                let request_id = Uuid::new_v4().to_string();
+                let params = json!({
+                    "requestId": request_id,
+                    "sessionId": session_id,
+                    "questions": ask.questions,
+                });
+                Ok(self.start_answer_request(
+                    PendingKind::Question {
+                        question_ids,
+                        request_id,
+                    },
+                    session_id,
+                    wire::requests::USER_QUESTION_ASK,
+                    &params,
+                    ask.token,
+                ))
+            }
+        }
+    }
+
+    /// Registers one active outbound request and starts its answerer wait
+    /// (the pre-send cancellation checks of the dsh listener).
+    fn start_answer_request(
+        &self,
+        kind: PendingKind,
+        session_id: &str,
+        method: &str,
+        params: &Value,
+        token: Option<u64>,
+    ) -> Value {
+        let id = PendingOutbox::fresh_id();
+        let active_token = self.begin_active_request(&id, session_id);
+        let pre_send = self.active_request_cancel(active_token).map_or_else(
+            || {
+                if self.is_shutting_down() {
+                    Some(OutboundFailure::Cancelled(CancelCause::Shutdown))
+                } else {
+                    match agent_live(self, session_id) {
+                        Ok(true) => None,
+                        Ok(false) => Some(OutboundFailure::Cancelled(CancelCause::SessionDisposed)),
+                        Err(error) => Some(OutboundFailure::Transport(error)),
+                    }
                 }
             },
-            Err(OutboundFailure::Cancelled(_)) => {
-                question_error("ASK_ABORTED", QUESTION_CANCELLED_MESSAGE)
-            }
-            Err(OutboundFailure::Rpc { .. } | OutboundFailure::Transport(_)) => {
-                question_error("PROVIDER_ERROR", QUESTION_PROVIDER_ERROR_MESSAGE)
-            }
+            |cause| Some(OutboundFailure::Cancelled(cause)),
+        );
+        if let Some(failure) = pre_send {
+            self.finish_active_request(active_token);
+            let reply = self.final_failure_reply(&kind, session_id, &failure, true);
+            return final_reply(&reply);
         }
-    }
-
-    /// Issues one correlated server-to-client request under a session's
-    /// active-request entry (cancellable by session disposal and
-    /// shutdown).
-    pub(crate) fn request_client(
-        &self,
-        session_id: &str,
-        method: &str,
-        params: &Value,
-    ) -> Result<Value, OutboundFailure> {
-        let id = PendingOutbox::fresh_id();
-        let token = self.begin_active_request(&id, session_id);
-        let outcome = self.run_outbound(&id, token, session_id, method, params);
-        // The cancellation notice is written before the active entry
-        // clears, so shutdown waits for it before closing the connection.
-        if method == wire::requests::USER_QUESTION_ASK
-            && matches!(outcome, Err(OutboundFailure::Cancelled(_)))
-        {
-            self.connection().notify(
-                wire::notifications::USER_QUESTION_CANCELLED,
-                &json!({
-                    "requestId": params.get("requestId").cloned().unwrap_or(Value::Null),
-                    "sessionId": session_id,
-                }),
+        let request = match self.connection().send_request(&id, method, params) {
+            Ok(request) => request,
+            Err(failure) => {
+                self.finish_active_request(active_token);
+                let reply = self.final_failure_reply(&kind, session_id, &failure, true);
+                return final_reply(&reply);
+            }
+        };
+        if self.is_shutting_down() {
+            self.connection()
+                .cancel_request(&id, &OutboundFailure::Cancelled(CancelCause::Shutdown));
+        } else if let Some(cause) = self.active_request_cancel(active_token) {
+            self.connection()
+                .cancel_request(&id, &OutboundFailure::Cancelled(cause));
+        }
+        let request_id = {
+            let mut state = sync::lock(&self.state);
+            state.next_pending_answer = state.next_pending_answer.wrapping_add(1);
+            let request_id = state.next_pending_answer;
+            state.pending_answers.insert(
+                request_id,
+                PendingAnswer {
+                    kind,
+                    session_id: session_id.to_owned(),
+                    active_token,
+                    outbound: request,
+                },
             );
+            request_id
+        };
+        let mut reply = json!({ "pending": request_id });
+        if let Some(token) = token {
+            reply["token"] = json!(token);
         }
-        self.finish_active_request(token);
-        outcome
+        reply
     }
 
-    /// Runs the pre-send cancellation checks, writes the request, and
-    /// waits for its outcome.
-    fn run_outbound(
+    /// Maps one settled client result to the answerer reply document.
+    fn final_success_reply(kind: &PendingKind, result: &Value) -> Value {
+        match kind {
+            PendingKind::Approval => {
+                json!({ "answer": approval_outcome(result).unwrap_or("unavailable") })
+            }
+            PendingKind::Question { question_ids, .. } => {
+                match parse_host_answer(result, question_ids) {
+                    Ok(answers) => json!({ "answers": answers }),
+                    Err(AnswerParseError::Cancelled) => {
+                        question_error("ASK_CANCELLED", DISMISSED_MESSAGE)
+                    }
+                    Err(AnswerParseError::BadAnswer) => {
+                        question_error("BAD_ANSWER", BAD_ANSWER_MESSAGE)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Maps one outbound failure to the answerer reply document; a
+    /// cancelled question writes the `user-question.cancelled` notice
+    /// before the active entry clears.
+    fn final_failure_reply(
         &self,
-        id: &str,
-        token: u64,
+        kind: &PendingKind,
         session_id: &str,
-        method: &str,
-        params: &Value,
-    ) -> Result<Value, OutboundFailure> {
-        if let Some(cause) = self.active_request_cancel(token) {
-            return Err(OutboundFailure::Cancelled(cause));
-        }
-        if self.is_shutting_down() {
-            return Err(OutboundFailure::Cancelled(CancelCause::Shutdown));
-        }
-        match agent_live(self, session_id) {
-            Ok(true) => {}
-            Ok(false) => return Err(OutboundFailure::Cancelled(CancelCause::SessionDisposed)),
-            Err(error) => return Err(OutboundFailure::Transport(error)),
-        }
-        let request = self.connection().send_request(id, method, params)?;
-        if self.is_shutting_down() {
-            self.connection()
-                .cancel_request(id, &OutboundFailure::Cancelled(CancelCause::Shutdown));
-        } else if let Some(cause) = self.active_request_cancel(token) {
-            self.connection()
-                .cancel_request(id, &OutboundFailure::Cancelled(cause));
-        }
-        let outcome = request.wait_alive(&|| self.link().activation_alive());
-        if let Err(OutboundFailure::Cancelled(cause)) = &outcome {
-            self.connection()
-                .cancel_request(id, &OutboundFailure::Cancelled(*cause));
-        }
-        outcome
-    }
-
-    /// Unregisters the answerer endpoints (shutdown cleanup; best-effort
-    /// with a stderr diagnostic per failure).
-    pub(crate) fn unregister_answerers(&self) {
-        let tokens = self.take_answerer_tokens();
-        if let Some(token) = tokens.approval
-            && let Err(error) = self.link().require(
-                approval::SERVICE_NAME,
-                approval::METHOD_UNREGISTER_ANSWERER,
-                &json!({ "token": token }),
-            )
-        {
-            warn(&format!("approval answerer unregister failed: {error}"));
-        }
-        if let Some(token) = tokens.questions
-            && let Err(error) = self.link().require(
-                user_questions::SERVICE_NAME,
-                user_questions::METHOD_UNREGISTER_ANSWERER,
-                &json!({ "token": token }),
-            )
-        {
-            warn(&format!("question answerer unregister failed: {error}"));
+        failure: &OutboundFailure,
+        notify: bool,
+    ) -> Value {
+        match kind {
+            PendingKind::Approval => {
+                let answer = match failure {
+                    OutboundFailure::Cancelled(
+                        CancelCause::SessionDisposed | CancelCause::ToolAborted,
+                    ) => "cancelled",
+                    _ => "unavailable",
+                };
+                json!({ "answer": answer })
+            }
+            PendingKind::Question { request_id, .. } => match failure {
+                OutboundFailure::Cancelled(_) => {
+                    if notify {
+                        self.connection().notify(
+                            wire::notifications::USER_QUESTION_CANCELLED,
+                            &json!({
+                                "requestId": request_id,
+                                "sessionId": session_id,
+                            }),
+                        );
+                    }
+                    question_error("ASK_ABORTED", QUESTION_CANCELLED_MESSAGE)
+                }
+                OutboundFailure::Rpc { .. } | OutboundFailure::Transport(_) => {
+                    question_error("PROVIDER_ERROR", QUESTION_PROVIDER_ERROR_MESSAGE)
+                }
+            },
         }
     }
 }
 
+/// Wraps one final reply document in the begin/poll `{reply}` envelope.
+fn final_reply(reply: &Value) -> Value {
+    json!({ "reply": reply })
+}
+
 /// Decodes one approval answerer payload.
-fn decode_approval(payload: &[u8]) -> Result<ApprovalPayload, String> {
-    let value: Value = serde_json::from_slice(payload)
-        .map_err(|error| format!("approval answerer payload must be JSON: {error}"))?;
+fn decode_approval_value(value: &Value) -> Result<ApprovalPayload, String> {
     let agent = value
         .get("agent")
         .and_then(Value::as_str)
@@ -365,13 +452,12 @@ fn decode_approval(payload: &[u8]) -> Result<ApprovalPayload, String> {
             .get("reason")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        token: value.get("token").and_then(Value::as_u64),
     })
 }
 
 /// Decodes one question answerer payload.
-fn decode_question(payload: &[u8]) -> Result<QuestionPayload, String> {
-    let value: Value = serde_json::from_slice(payload)
-        .map_err(|error| format!("question answerer payload must be JSON: {error}"))?;
+fn decode_question_value(value: &Value) -> Result<QuestionPayload, String> {
     let questions = value
         .get("questions")
         .and_then(Value::as_array)
@@ -384,6 +470,7 @@ fn decode_question(payload: &[u8]) -> Result<QuestionPayload, String> {
             .filter(|agent| !agent.is_empty())
             .map(str::to_owned),
         questions,
+        token: value.get("token").and_then(Value::as_u64),
     })
 }
 

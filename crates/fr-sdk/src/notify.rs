@@ -68,6 +68,8 @@ pub enum Job {
     },
     /// One process-local goal activation edge (`goal/activation-changed`).
     GoalActivation(Value),
+    /// The goals provider activation ended (`goals/unavailable`).
+    GoalsUnavailable,
     /// Acknowledge every job queued before this one (the query handler's
     /// synchronous-observation barrier).
     Barrier(std::sync::mpsc::Sender<()>),
@@ -106,6 +108,7 @@ pub fn decode_job(listen_id: u32, payload: &[u8]) -> Option<Job> {
             Some(Job::SessionDisposed { session_id })
         }
         wire::LISTEN_ID_GOAL_ACTIVATION => Some(Job::GoalActivation(value)),
+        wire::LISTEN_ID_GOALS_UNAVAILABLE => Some(Job::GoalsUnavailable),
         _ => None,
     }
 }
@@ -215,6 +218,9 @@ fn process_job(server: &Server, job: Job) {
         }
         Job::GoalActivation(payload) => {
             server.observe_goal_activation(&payload);
+        }
+        Job::GoalsUnavailable => {
+            server.observe_goal_unavailable();
         }
         Job::Barrier(ack) => {
             let _ = ack.send(());

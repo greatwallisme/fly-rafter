@@ -295,19 +295,7 @@ impl UserQuestionError {
     }
 }
 
-/// One ask request (the service vocabulary; the agent is the calling
-/// session id, the dsh `exec.agent`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct AskRequest {
-    /// The questions to display.
-    pub questions: Vec<Question>,
-    /// The live calling session id, when supplied.
-    pub agent: Option<String>,
-    /// The cancellation snapshot (the dsh `signal.aborted` entry check).
-    pub aborted: bool,
-}
-
-pub use crate::user_questions_wire::Answerer;
+pub use crate::user_questions_wire::{Answerer, AskRequest};
 
 /// One registered answerer endpoint on the wire (the fr-approval
 /// precedent carried over the dynamic channel).
@@ -487,7 +475,7 @@ pub fn ask(request: &AskRequest, seams: &AskSeams) -> Result<Value, UserQuestion
     }
     seams.answerer.map_or_else(
         || Err(UserQuestionError::no_provider()),
-        |answerer| answerer(request.agent.as_deref(), &request.questions),
+        |answerer| answerer(request),
     )
 }
 
@@ -1291,10 +1279,8 @@ mod tests {
 
     /// The seam answerer returning a fixed batch (the Q101 family seam
     /// input; the success arm is structurally unreachable in M1).
-    fn fixed_answerer(
-        expected: Value,
-    ) -> impl Fn(Option<&str>, &[Question]) -> Result<Value, UserQuestionError> {
-        move |_, _| Ok(expected.clone())
+    fn fixed_answerer(expected: Value) -> impl Fn(&AskRequest) -> Result<Value, UserQuestionError> {
+        move |_| Ok(expected.clone())
     }
 
     #[test]
@@ -1490,6 +1476,7 @@ mod tests {
             questions: vec![plain_question("q")],
             agent: Some("s1".to_owned()),
             aborted: true,
+            token: None,
         };
         let result = ask_timed(&request, "call-1", 60_000, &waits, &AskSeams::default());
         assert_eq!(result.unwrap_err().code, "ASK_ABORTED");

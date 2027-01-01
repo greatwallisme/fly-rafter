@@ -58,3 +58,5 @@
 - `Goals::disarm`（清进程内 activation、不落持久变更、仅在变化时发 `goal/activation-changed`）；wire `goals` 新增 `METHOD_DISARM=1608`、`METHOD_BLOCK=1609`（`serve_goal` 认领 1600..=1609 区间）。
 - activation pending-edge 交错处理：append 落点与捕获 offset 不一致时，读回 `[offset, landed)` 区间；仅当区间内出现另一条 `goal/change`（或读失败）才 fail-closed disarm，无关事件（如并发 session/title）交错时保留请求的 activation（fr wire append 异步窗口；dsh 同步 append 无此窗口）。
 - `goal_tools` 的 pause 动作走 `pause_from_model`。
+
+- teardown 在状态释放前发 `goals/unavailable` 事件（dsh `inject` effect 卸载回调的 fr 载体），让 SDK QueryActivity 以 `The goal service was unloaded before the goal finished.` 结束仍在等待的 goal 查询。

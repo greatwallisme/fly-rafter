@@ -583,35 +583,48 @@ pub(super) fn resume_session_driver(state: &ShellState, payload: &[u8]) -> Resul
     let request: ResumeRequest = parse(payload, "resume")?;
     guard_local_driver_registry(state, &request.session_id)?;
     let outbound = state.sessions.outbound;
-    let resume_body = serde_json::to_vec(&serde_json::json!({ "id": request.session_id }))
-        .map_err(|error| format!("resume payload encode failed: {error}"))?;
-    let resume_reply = outbound
-        .require(
-            fr_wire::services::session_persistence::SERVICE_NAME,
-            fr_wire::services::session_persistence::METHOD_SESSION_RESUME,
-            &resume_body,
-        )
-        .map_err(|error| format!("session resume failed: {error}"))?;
-    // The reply carries the recorded cwd (additive): the alternative, a
-    // SESSION_READ for one field, re-serializes the whole log on every
-    // resume. An absent field falls back to the header read.
-    let cwd = serde_json::from_slice::<serde_json::Value>(&resume_reply)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("cwd")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .map_or_else(
-            || {
-                SessionReadsClient::new(outbound, &request.session_id)
-                    .session_header()
-                    .map_err(|error| format!("session header read failed: {error}"))
-                    .map(|header| header.cwd.unwrap_or_default())
-            },
-            Ok,
-        )?;
+    // `preopened` is the setup-phase seam: the caller already opened the
+    // restored session through persistence (and applied its setup while it
+    // was live and unpublished), so only the header read remains before
+    // the driver attaches; a second `session-resume` would refuse the
+    // already-held write claim.
+    let cwd = if request.preopened {
+        SessionReadsClient::new(outbound, &request.session_id)
+            .session_header()
+            .map_err(|error| format!("session header read failed: {error}"))?
+            .cwd
+            .unwrap_or_default()
+    } else {
+        let resume_body = serde_json::to_vec(&serde_json::json!({ "id": request.session_id }))
+            .map_err(|error| format!("resume payload encode failed: {error}"))?;
+        let resume_reply = outbound
+            .require(
+                fr_wire::services::session_persistence::SERVICE_NAME,
+                fr_wire::services::session_persistence::METHOD_SESSION_RESUME,
+                &resume_body,
+            )
+            .map_err(|error| format!("session resume failed: {error}"))?;
+        // The reply carries the recorded cwd (additive): the alternative, a
+        // SESSION_READ for one field, re-serializes the whole log on every
+        // resume. An absent field falls back to the header read.
+        serde_json::from_slice::<serde_json::Value>(&resume_reply)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("cwd")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .map_or_else(
+                || {
+                    SessionReadsClient::new(outbound, &request.session_id)
+                        .session_header()
+                        .map_err(|error| format!("session header read failed: {error}"))
+                        .map(|header| header.cwd.unwrap_or_default())
+                },
+                Ok,
+            )?
+    };
     let session_id = request.session_id;
     let selection_recorded = request.selection_recorded;
     let mut options = AgentOptions {

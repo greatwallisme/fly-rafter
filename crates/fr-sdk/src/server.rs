@@ -27,8 +27,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use fr_wire::services::{
-    agent, commands, goals, llm, mcp_manager, permission_presets, session_persistence, subagents,
-    time_context, working_directory,
+    agent, commands, goals, llm, permission_presets, session_persistence, subagents, time_context,
+    working_directory,
 };
 
 use crate::config::Config;
@@ -41,6 +41,8 @@ use crate::query::{self, ActivityRegistry};
 use crate::session::{CreationSlot, SessionRecord, SessionSlot};
 use crate::sync;
 use crate::wire;
+
+mod liveness;
 
 /// The dsh server-field fallbacks (`provider = 'deepseek-official'`,
 /// `model = 'deepseek-official'`); `initialize` always overwrites both.
@@ -93,9 +95,16 @@ impl ShutdownFlight {
     }
 }
 
+/// One observed process event (the dsh `RuntimeProcessEvent` twin).
+#[derive(Debug, Clone)]
+struct ProcessEvent {
+    description: String,
+    at: std::time::SystemTime,
+}
+
 /// The server's mutable state.
 #[derive(Debug, Default)]
-struct State {
+pub(crate) struct State {
     initialized: bool,
     cwd: Option<String>,
     provider: Option<String>,
@@ -109,7 +118,9 @@ struct State {
     seen_children: HashSet<String>,
     active_requests: HashMap<u64, ActiveRequest>,
     next_active_request: u64,
-    answerer_tokens: AnswererTokens,
+    last_process_event: Option<ProcessEvent>,
+    pub(crate) pending_answers: HashMap<u64, crate::answerer::PendingAnswer>,
+    pub(crate) next_pending_answer: u64,
 }
 
 /// One pending server-to-client request (the answerer bridge's
@@ -120,14 +131,6 @@ struct ActiveRequest {
     outbound_id: String,
     session_id: String,
     cancelled: Option<CancelCause>,
-}
-
-/// The answerer endpoint registration tokens returned by the two
-/// providers (unregistered on shutdown).
-#[derive(Debug, Default)]
-pub(crate) struct AnswererTokens {
-    pub(crate) approval: Option<u64>,
-    pub(crate) questions: Option<u64>,
 }
 
 /// The client capabilities advertised at `initialize`.
@@ -148,7 +151,7 @@ pub struct Server {
     link: Arc<dyn Link>,
     connection: Arc<Connection>,
     config: Config,
-    state: Mutex<State>,
+    pub(crate) state: Mutex<State>,
     active_cv: Condvar,
     shutdown_flight: Mutex<Option<Arc<ShutdownFlight>>>,
     jobs: Mutex<Option<Sender<Job>>>,
@@ -215,6 +218,25 @@ impl Server {
         }
         self.cancel_session_requests(session_id);
         self.activities.observe_disposed(session_id);
+    }
+
+    /// Marks one record disposed as soon as the composition event arrives
+    /// (the synchronous disposal timestamp the liveness failure context
+    /// reports; the notify worker still owns cancellation/notifications).
+    pub fn mark_session_disposed_now(&self, session_id: &str) {
+        if let Some(record) = self.record(session_id) {
+            record.mark_disposed();
+        }
+    }
+
+    /// Records the last process event observed before runtime teardown
+    /// (the dsh `observeRuntime` `lastProcessEvent` twin). Launchers own
+    /// signal handling; the SDK engine observes stdin end.
+    pub fn note_process_event(&self, description: &str) {
+        sync::lock(&self.state).last_process_event = Some(ProcessEvent {
+            description: description.to_owned(),
+            at: std::time::SystemTime::now(),
+        });
     }
 
     /// Whether the approval bridge may claim asks (initialized, not
@@ -284,6 +306,13 @@ impl Server {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut state = sync::lock(&self.state);
         while !state.active_requests.is_empty() {
+            if !self.link.activation_alive() {
+                warn(&format!(
+                    "shutdown continues during runtime teardown with {} pending answerer request(s)",
+                    state.active_requests.len()
+                ));
+                return;
+            }
             let now = Instant::now();
             if now >= deadline {
                 warn(&format!(
@@ -311,6 +340,21 @@ impl Server {
             .and_then(|request| request.cancelled)
     }
 
+    /// Marks one active request cancelled and answers its outbound id
+    /// (the answerer cancel face).
+    pub(crate) fn mark_active_request_cancelled(
+        &self,
+        token: u64,
+        cause: CancelCause,
+    ) -> Option<String> {
+        let mut state = sync::lock(&self.state);
+        let request = state.active_requests.get_mut(&token)?;
+        request.cancelled.get_or_insert(cause);
+        let outbound_id = request.outbound_id.clone();
+        drop(state);
+        Some(outbound_id)
+    }
+
     /// Cancels every active outbound request owned by one disposed
     /// session.
     pub(crate) fn cancel_session_requests(&self, session_id: &str) {
@@ -334,20 +378,6 @@ impl Server {
                 &OutboundFailure::Cancelled(CancelCause::SessionDisposed),
             );
         }
-    }
-
-    /// Stores the answerer endpoint registration tokens.
-    pub(crate) fn install_answerer_tokens(&self, approval: u64, questions: u64) {
-        let mut state = sync::lock(&self.state);
-        state.answerer_tokens = AnswererTokens {
-            approval: Some(approval),
-            questions: Some(questions),
-        };
-    }
-
-    /// Takes the answerer endpoint tokens (shutdown cleanup).
-    pub(crate) fn take_answerer_tokens(&self) -> AnswererTokens {
-        std::mem::take(&mut sync::lock(&self.state).answerer_tokens)
     }
 
     /// Applies one process-local `goal/activation-changed` edge: a
@@ -376,6 +406,13 @@ impl Server {
         if active {
             self.activities.observe_goal_stopped(session_id, goal_id);
         }
+    }
+
+    /// Reports withdrawal of the goals provider (the dsh
+    /// `goalUnavailable` effect arm): every active goal query settles as
+    /// an error.
+    pub fn observe_goal_unavailable(&self) {
+        self.activities.goal_unavailable();
     }
 
     /// The cross-plugin link (the engine's exit emission face).
@@ -772,30 +809,13 @@ impl Server {
                     .map_or(&[], Vec::as_slice);
                 if let Some(line) = query::query_command(text, descriptors) {
                     let images = query::query_command_images(blocks, text_index)?;
-                    // The dsh command executor admits encoded images into
-                    // the durable store before the handler sees its
-                    // attachments; the wire has no in-process store, so
-                    // admit them here through the same store face.
-                    let prompt_blocks: Vec<Value> = images
-                        .iter()
-                        .map(|image| {
-                            let mut block = json!({
-                                "type": "image",
-                                "data": image.get("data").cloned().unwrap_or(Value::Null),
-                                "mimeType": image.get("mediaType").cloned().unwrap_or(Value::Null),
-                            });
-                            if let Some(name) = image.get("name") {
-                                block["name"] = name.clone();
-                            }
-                            block
-                        })
-                        .collect();
-                    let attachments =
-                        crate::content::admit_prompt_content(self.link.as_ref(), &prompt_blocks)?;
+                    // The commands executor owns attachment admission (the
+                    // dsh `commands.execute` contract): the encoded images
+                    // ride the execute request and settle there.
                     let activity = self
                         .activities
                         .begin(session_id, Arc::clone(&self.connection));
-                    let execution = self.execute_query_command(session_id, &line, &attachments);
+                    let execution = self.execute_query_command(session_id, &line, &images);
                     self.flush_notify();
                     activity.release_invocation();
                     match execution {
@@ -916,115 +936,22 @@ impl Server {
     }
 
     /// Refuses resuming a stored subagent session directly (the dsh
-    /// `createSession` origin guard; the stored listing is the fr read
-    /// face).
+    /// `createSession` origin guard): one `persistence.stat` lookup
+    /// reads the stored header; absence answers the empty object and
+    /// admits the resume attempt.
     fn refuse_subagent_resume(&self, session_id: &str) -> Result<(), String> {
-        let listed = self.link.require(
+        let reply = self.link.require(
             session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_LIST,
-            &json!({}),
-        );
-        if let Ok(listed) = listed {
-            let subagent = listed
-                .get("sessions")
-                .and_then(Value::as_array)
-                .is_some_and(|sessions| {
-                    sessions.iter().any(|row| {
-                        let header = row.get("header").unwrap_or(row);
-                        header.get("id").and_then(Value::as_str) == Some(session_id)
-                            && header.get("origin").and_then(Value::as_str) == Some("subagent")
-                    })
-                });
-            if subagent {
-                return Err(format!(
-                    "subagent session \"{session_id}\" cannot be resumed directly; resume its root session instead"
-                ));
-            }
+            session_persistence::METHOD_PERSISTED_STAT,
+            &json!({ "id": session_id }),
+        )?;
+        let subagent = reply.pointer("/header/origin").and_then(Value::as_str) == Some("subagent");
+        if subagent {
+            return Err(format!(
+                "subagent session \"{session_id}\" cannot be resumed directly; resume its root session instead"
+            ));
         }
         Ok(())
-    }
-
-    /// Waits up to the configured `startup-wait-ms` for MCP first
-    /// connections to settle (the dsh `awaitStartup`); an exhausted budget
-    /// logs what is still pending and continues.
-    fn await_startup(&self) {
-        let timeout_ms = self.config.startup_wait_ms;
-        if timeout_ms == 0 {
-            return;
-        }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
-        loop {
-            let reply = self.link.require(
-                mcp_manager::SERVICE_NAME,
-                mcp_manager::METHOD_WHEN_SETTLED,
-                &json!({}),
-            );
-            let Ok(reply) = reply else {
-                return;
-            };
-            let pending: Vec<String> = reply
-                .get("pending")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if pending.is_empty() {
-                return;
-            }
-            if std::time::Instant::now() >= deadline {
-                let mut err = std::io::stderr().lock();
-                let _ = std::io::Write::write_fmt(
-                    &mut err,
-                    format_args!(
-                        "fr: sdk: initialize continues after {timeout_ms} ms while MCP servers are still connecting: {}\n",
-                        pending.join(", ")
-                    ),
-                );
-                return;
-            }
-            let pause = std::time::Duration::from_millis(25)
-                .min(deadline.saturating_duration_since(std::time::Instant::now()));
-            let pair = (std::sync::Mutex::new(()), std::sync::Condvar::new());
-            let guard = sync::lock(&pair.0);
-            let _ = pair
-                .1
-                .wait_timeout(guard, pause)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-    }
-
-    /// Waits for an existing owned session and its managed descendants
-    /// (the dsh `wait`): never creates, rethrows a live uncured failure,
-    /// and exits only on the stable idle-seq recheck.
-    fn wait(&self, session_id: &str) -> Result<Value, String> {
-        self.require_initialized()?;
-        let record = self
-            .record(session_id)
-            .ok_or_else(|| format!("unknown SDK session: {session_id}"))?;
-        loop {
-            self.assert_live_agent(session_id)?;
-            record.mirror.wait_idle();
-            let (_, idle_seq) = record.mirror.observe();
-            let progressing = self.children_progressing(session_id);
-            self.assert_live_agent(session_id)?;
-            let (idle_now, seq_now) = record.mirror.observe();
-            if !progressing && idle_now && seq_now == idle_seq {
-                if let Some(failure) = record.live_failure() {
-                    return Err(failure.message);
-                }
-                return Ok(json!({}));
-            }
-            // A shutdown cleared this record: the loop refuses instead
-            // of parking on a bridge that no longer delivers news.
-            if record.is_closing() {
-                return Err("SDK server is shutting down".to_owned());
-            }
-        }
     }
 
     /// The working-directory family (the dsh `getWorkingDirectory` /
@@ -1093,7 +1020,6 @@ impl Server {
         // active table drains so cancellation notices are written before
         // the connection closes.
         self.cancel_all_active_requests();
-        self.unregister_answerers();
         self.activities.close_all();
         // The in-flight creations settle (allSettled: failures
         // tolerated, only completion matters).
@@ -1156,41 +1082,6 @@ impl Server {
         } else {
             Err("SDK server is not initialized".to_owned())
         }
-    }
-
-    /// The liveness probe (the dsh `assertLiveAgent`): a disposed
-    /// handle refuses.
-    fn assert_live_agent(&self, session_id: &str) -> Result<(), String> {
-        let reply = self.link.require(
-            agent::SERVICE_NAME,
-            agent::METHOD_LIVE,
-            &json!({ "sessionId": session_id }),
-        )?;
-        if reply.get("live").and_then(Value::as_bool) == Some(true) {
-            Ok(())
-        } else {
-            Err(format!(
-                "session agent was disposed outside the server: {session_id}"
-            ))
-        }
-    }
-
-    /// The descendant probe (the dsh `subagents?.waitForChildren`
-    /// projection over the non-blocking wire join probe); an absent or
-    /// refusing service reads no children.
-    fn children_progressing(&self, session_id: &str) -> bool {
-        self.link
-            .require(
-                subagents::SERVICE_NAME,
-                subagents::METHOD_WAIT_FOR_CHILDREN,
-                &json!({ "sessionId": session_id }),
-            )
-            .is_ok_and(|reply| {
-                reply
-                    .get("progressing")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-            })
     }
 
     /// The lazily created or retained session record (the dsh
@@ -1293,14 +1184,43 @@ impl Server {
             payload["maxTokens"] = json!(value);
         }
         drop(route);
+        // The dsh setup ordering for an explicit permission preset: the
+        // restored session is live before the preset is written and the
+        // Agent publishes, so `agent/created` listeners and the first
+        // pre-step observe the new permissions. The session is opened
+        // here and the agent arm attaches to it (`preopened`) instead of
+        // opening it a second time.
+        let mut preopened = false;
+        if resume && let Some(mode) = permission_mode {
+            if let Err(error) = self.link.require(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_SESSION_RESUME,
+                &json!({ "id": session_id }),
+            ) {
+                return Err(format!("session resume failed: {error}"));
+            }
+            preopened = true;
+            payload["preopened"] = json!(true);
+            if let Err(error) = self.link.require(
+                permission_presets::SERVICE_NAME,
+                permission_presets::METHOD_SET,
+                &json!({ "session": session_id, "name": mode }),
+            ) {
+                self.dispose_preopened_session(session_id);
+                return Err(error);
+            }
+        }
         let (selector, face) = if resume {
             (agent::METHOD_RESUME, "resume")
         } else {
             (agent::METHOD_CREATE, "create")
         };
-        self.link
-            .require(agent::SERVICE_NAME, selector, &payload)
-            .map_err(|error| format!("agent {face} failed: {error}"))?;
+        if let Err(error) = self.link.require(agent::SERVICE_NAME, selector, &payload) {
+            if preopened {
+                self.dispose_preopened_session(session_id);
+            }
+            return Err(format!("agent {face} failed: {error}"));
+        }
         let mounted_preset = if resume && self.config.agent_presets {
             match presets::recorded_preset(self.link.as_ref(), session_id)
                 .and_then(|id| presets::resolve(self.link.as_ref(), id.as_deref()))
@@ -1317,18 +1237,6 @@ impl Server {
         if let Some(preset) = &mounted_preset
             && let Err(error) = presets::mount(self.link.as_ref(), session_id, preset)
         {
-            self.dispose_session(session_id);
-            return Err(error);
-        }
-        if let Some(mode) = permission_mode
-            && let Err(error) = self.link.require(
-                permission_presets::SERVICE_NAME,
-                permission_presets::METHOD_SET,
-                &json!({ "session": session_id, "name": mode }),
-            )
-        {
-            // A failed preset write must not leave a live session with
-            // the old permissions behind an already-claimed record.
             self.dispose_session(session_id);
             return Err(error);
         }
@@ -1351,6 +1259,23 @@ impl Server {
                 &mut std::io::stderr(),
                 format_args!(
                     "fr: sdk: dispose of \"{session_id}\" after a failed session setup failed: {error}\n"
+                ),
+            );
+        }
+    }
+
+    /// Releases one session this server preopened for the setup window
+    /// before an Agent was attached (the dsh setup-throw disposal).
+    fn dispose_preopened_session(&self, session_id: &str) {
+        if let Err(error) = self.link.require(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_DISPOSE,
+            &json!({ "id": session_id }),
+        ) {
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!(
+                    "fr: sdk: dispose of preopened session \"{session_id}\" failed: {error}\n"
                 ),
             );
         }

@@ -288,7 +288,10 @@ impl Runtime {
         Ok(json!({ "messageId": message_id }))
     }
 
-    /// Serves the runner's join probe (`METHOD_WAIT_FOR_CHILDREN`).
+    /// Serves the tree-work probe (`METHOD_WAIT_FOR_CHILDREN`; the dsh
+    /// `waitForTreeWork` non-blocking projection): non-root members answer
+    /// false, resident unsettled/failed/closing epochs and in-flight
+    /// settlement deliveries answer true.
     #[must_use]
     pub fn wait_for_children(&self, request: &Value) -> Value {
         let session_id = request

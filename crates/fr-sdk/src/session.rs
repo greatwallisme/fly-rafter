@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::SystemTime;
 
 use crate::sync;
 
@@ -149,6 +150,7 @@ pub struct SessionRecord {
     failure: Mutex<Option<Failure>>,
     closing: AtomicBool,
     disposed: AtomicBool,
+    disposed_at: Mutex<Option<SystemTime>>,
 }
 
 impl SessionRecord {
@@ -161,6 +163,7 @@ impl SessionRecord {
             failure: Mutex::new(None),
             closing: AtomicBool::new(false),
             disposed: AtomicBool::new(false),
+            disposed_at: Mutex::new(None),
         })
     }
 
@@ -178,8 +181,13 @@ impl SessionRecord {
 
     /// Marks the record's Agent as disposed (a later external Agent may
     /// reuse the same session id; ownership then no longer trusts this
-    /// record).
+    /// record) and stamps the first observed disposal instant.
     pub fn mark_disposed(&self) {
+        let mut at = sync::lock(&self.disposed_at);
+        if at.is_none() {
+            *at = Some(SystemTime::now());
+        }
+        drop(at);
         self.disposed.store(true, Ordering::Release);
     }
 
@@ -187,6 +195,12 @@ impl SessionRecord {
     #[must_use]
     pub fn is_disposed(&self) -> bool {
         self.disposed.load(Ordering::Acquire)
+    }
+
+    /// The first observed disposal instant, when the record was marked.
+    #[must_use]
+    pub fn disposed_at(&self) -> Option<SystemTime> {
+        *sync::lock(&self.disposed_at)
     }
 
     /// Latches one live failure (the `agent/error` mirror arm).

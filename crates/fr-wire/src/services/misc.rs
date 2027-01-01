@@ -94,6 +94,13 @@ pub mod events {
     /// Emit: one session was disposed (the dsh `session/disposed`
     /// lifecycle edge; the payload carries `{sessionId}`).
     pub const EVENT_SESSION_DISPOSED: &str = "session/disposed";
+    /// Emit: the goals provider's activation ended.
+    ///
+    /// Active goal queries finish with the provider-unavailable error
+    /// (fr carrier for the dsh `ctx.inject(['goals'], scope =>
+    /// scope.effect(() => () => activity.goalUnavailable()))` disposal
+    /// callback).
+    pub const EVENT_GOALS_UNAVAILABLE: &str = "goals/unavailable";
 }
 
 /// The forwarded Remote event whitelist (dsh `API_REMOTE_FORWARDED_EVENTS`,

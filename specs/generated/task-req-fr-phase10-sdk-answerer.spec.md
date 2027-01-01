@@ -6,13 +6,13 @@ satisfies: [REQ-FR-SDK]
 
 ## Intent
 
-对齐 dsh 0.4.0-rc.1 SDK JSON-RPC 服务的服务端→客户端双向请求与交互应答桥：引擎补齐出站请求 id 关联、响应路由、迟到响应忽略、取消/断开/关停结算；`fr-sdk` 提供 `sdk-answerer` 面向 approval/user-questions 注册应答端点，在客户端通过 `initialize` 显式启用且会话归属本 SDK 服务器时，分别发送 `approval/request` 与 `user-question/ask` 请求，逐字校验客户端答复并映射结果/错误；用户问题在取消或关停时发出 `user-question.cancelled` 通知；同时补齐 `fr-tools-builtin` 问题应答端点载荷的 `agent` 字段与声明式错误回包，使 SDK 的 BAD_ANSWER/PROVIDER_ERROR/ASK_ABORTED/ASK_CANCELLED 语义能经端点链原样到达工具结果。
+对齐 dsh 0.4.0-rc.1 SDK JSON-RPC 服务的服务端→客户端双向请求与交互应答桥：引擎补齐出站请求 id 关联、响应路由、迟到响应忽略、取消/断开/关停结算；`fr-sdk-answerer` 独立激活提供 `sdk-answerer` 面向 approval/user-questions 注册应答端点，在客户端通过 `initialize` 显式启用且会话归属本 SDK 服务器时，分别发送 `approval/request` 与 `user-question/ask` 请求，逐字校验客户端答复并映射结果/错误；用户问题在取消或关停时发出 `user-question.cancelled` 通知；同时补齐 `fr-tools-builtin` 问题应答端点载荷的 `agent` 字段与声明式错误回包，使 SDK 的 BAD_ANSWER/PROVIDER_ERROR/ASK_ABORTED/ASK_CANCELLED 语义能经端点链原样到达工具结果。
 
 ## Decisions
 
 - `fr-sdk` 协议引擎 MUST 支持服务端→客户端 JSON-RPC 请求：请求帧形如 `{"jsonrpc":"2.0","id":"req_<32 hex>","method":...,"params":...}`；应答帧按字符串 id 关联到挂起请求并移除等待项；未知/迟到 id 的应答静默忽略；错误对象应答产生结构化 RPC 失败，缺 `result` 视为 `null`。
 - 引擎 MUST 在连接关闭、显式取消、服务关停时结算全部挂起出站请求；取消后迟到的应答不得唤醒或覆盖已结算结果；关闭/EOF 的关停顺序先执行服务器关停（取消挂起）再关闭连接，保证关停取消通知仍可写出。
-- `fr-sdk` 插件 MUST 提供 `sdk-answerer` 服务（与 `sdk-startup` 并存，方法号互不冲突），并静态注入 `approval` 与 `user-questions`；启动时向两个提供者授予 `sdk-answerer` 调用权并分别注册 approval/question 应答端点，关停时尽力注销；注册失败记录 stderr 诊断且不阻断协议服务。
+- `fr-sdk-answerer` 插件 MUST 提供 `sdk-answerer` 服务并注入 `sdk-startup`/`tools`/`approval`/`user-questions`；激活时向两个提供者授予 `sdk-answerer` 调用权并分别注册 approval/question 应答端点，teardown 时尽力注销；注册失败回滚并记录 stderr 诊断。`fr-sdk` 只提供 `sdk-startup` 的 begin/poll/cancel 握手（Phase 10.2 拆分）。
 - 审批桥 MUST 仅在 `initialize` 的 `approvalRequests === true`、服务器未关停、请求 `agent` 归属本服务器（会话记录存在且 agent 存活，或 `subagents#root-of` 的根归属本服务器且存活）时认领请求：向客户端发送 `approval/request`，参数为 `{sessionId, toolName, callId?, reason?}`（缺失字段省略，null 视为缺失）。
 - 审批桥 MUST 只接受对象应答中 `outcome` 为 `allowed-once`/`rejected`/`cancelled` 三者之一并回 `{answer: outcome}`；非法应答、RPC 错误、传输断开与关停取消 MUST fail-closed 回 `{answer: unavailable}`；会话处置取消回 `{answer: cancelled}`；未启用或非归属回 `{answer: delegate}`；归属查询的 `UNAUTHORIZED` 错误回 `delegate`，其他内部错误回 `unavailable`。
 - 用户问题桥 MUST 逐一转发原始问题数组并生成 `requestId`：请求参数 `{requestId, sessionId, questions}`；仅启用且归属时认领，否则回 `{delegate: true}`；归属查询 `UNAUTHORIZED` 回 `delegate`，其他内部错误回 `PROVIDER_ERROR` 错误回包。
@@ -20,9 +20,9 @@ satisfies: [REQ-FR-SDK]
 - 用户问题桥 MUST 在会话处置或服务器关停取消挂起问题时发出 `user-question.cancelled` 通知 `{requestId, sessionId}` 并回 `ASK_ABORTED`（消息 `SDK user question was cancelled`）；用户显式关闭（`{cancelled:true}`）与传输断开不发送该通知。
 - `fr-tools-builtin` 用户问题端点链 MUST 在端点载荷中携带调用 `agent`（可缺失），并对端点返回的 `{"error":{"code","message"}}` 作为已认领错误原样传播（已知错误码保留，未知码归 `PROVIDER_ERROR`），不再继续委托；`{"delegate":true}`、传输/解码失败继续委托，`{"cancelled":true}` 仍结算 `ASK_CANCELLED`，`{"answers":[...]}` 仍认领成功。
 - `fr-tools-builtin` wire `user-questions` ask MUST 按 `agent#live` 校验 `caller_live`、按已存会话 header origin 校验 `caller_root`（读取失败按 delegated 处理）；探针失败回 `CALLER_NOT_LIVE`，子代理或来源不可读回 `DELEGATED_CALLER`，无 `agent` 请求维持无需 fence，防止其他插件伪造 agent 路由到 SDK 应答桥。
-- 已知偏差（记录）：fr 的 approval/user-questions 应答者经同步动态通道端点调用（`sdk-answerer` 的 `call` 入口），等待客户端答复期间宿主按实例锁串行化其他外来入口（含事件回调与通知投递，与 `fr-web-answerer` 同约束）；等待以 200ms 周期探测 activation 存活，teardown 时以关停取消结算而非悬挂；引擎内部的并发挂起请求与响应关联仍完整支持。
-- 已知偏差（记录）：`fr-sdk` 静态注入 `approval` 与 `user-questions`（dsh 服务端只监听事件、可选应答者）；自定义 SDK 组合若缺少任一 provider 则 `fr-sdk` 不激活（shipped sdk bundle 均含两行；ABI 无可选注入）。
-- 已知偏差（记录）：fr 动态通道不携带每工具 abort signal；挂起的 approval/question 仅在会话处置或服务关停/EOF 时取消（dsh 另可在工具 abort signal 触发时取消并发送 `user-question.cancelled`）；影响=小（工具被单独取消时端点等待至客户端答复或会话结束）。
+- 应答等待由独立 `fr-sdk-answerer` 激活承担（Phase 10.2）：等待期间 `fr-sdk` 实例锁空闲，并发客户端请求与事件通知不被阻塞；工具 abort 经 `tools#abort-state` 与 `sdk-startup#answer-cancel` 以 tool cause 取消。
+- `fr-sdk` 不再静态注入 `approval`/`user-questions`（Phase 10.2 移至 `fr-sdk-answerer` 激活）。
+- 工具 abort 已对齐（Phase 10.2）：approval/question ask 载荷携带工具执行 token，answerer 轮询 `tools#abort-state` 并以 tool cause 取消，问题取消发送 `user-question.cancelled`。
 
 ## Boundaries
 
@@ -119,11 +119,11 @@ Scenario: 关停与会话处置结算挂起应答者请求
 
 Scenario: 应答端点注册授予并在关停时注销
   Test:
-    Package: fr-sdk
-    Filter: server::answerer_tests::answerer_registration_grants_and_installs_endpoints
-  假设 脚本链接记录 grant 与 require 调用
-  当 执行应答端点注册与关停清理
-  那么 先向 approval 与 user-questions 授予 sdk-answerer，再注册两个端点方法并保存 token，关停时对两个 token 调用 unregister-answerer
+    Package: fr-sdk-answerer
+    Filter: registration_grants_and_installs_endpoints_then_teardown_unregisters
+  假设 脚本 seam 记录 grant 与 require 调用
+  当 answerer 激活执行注册并在 teardown 清理
+  那么 先向 approval 与 user-questions 授予 sdk-answerer，再注册两个端点方法并保存 token，teardown 时对两个 token 调用 unregister-answerer
 
 Scenario: 问题端点链携带 agent 并传播声明错误
   Test:

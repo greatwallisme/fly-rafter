@@ -2011,11 +2011,24 @@ dependencies = [
  "dougong-abi",
  "fr-host-link",
  "fr-schema",
+ "fr-timeout",
  "fr-wire",
  "libc",
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "fr-sdk-answerer"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-timeout",
+ "fr-wire",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

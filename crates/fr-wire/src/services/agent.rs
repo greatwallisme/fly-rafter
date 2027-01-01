@@ -60,9 +60,14 @@ pub mod agent {
     /// Adopts one persisted session and spawns its driver over the
     /// restored log (the dsh `agents.resume`).
     ///
-    /// `{sessionId, provider?, model?, reasoningEffort?, maxTokens?}` →
-    /// `{sessionId}`; the route fields are the same `agentOptions`
-    /// projection (Q9A). A resumed session continues where it stopped
+    /// `{sessionId, provider?, model?, reasoningEffort?, maxTokens?,
+    /// preopened?}` → `{sessionId}`; the route fields are the same
+    /// `agentOptions` projection (Q9A). `preopened: true` tells the arm
+    /// the caller already resumed the session through
+    /// `session-persistence#session-resume` (the setup-phase seam: the
+    /// caller applies permission presets while the restored session is
+    /// live and unpublished, then attaches the driver without opening
+    /// the log a second time). A resumed session continues where it stopped
     /// (dsh `selection.current = picked ?? loggedHeader.config`): a
     /// resume naming the logged route but no effort continues that
     /// route's explicit effort, and a resume naming no route at all runs
@@ -338,6 +343,13 @@ pub mod session_persistence {
     /// `{reservation}` → `{"released": bool}` — releases the reservation
     /// without deleting (dsh `release()`; idempotent).
     pub const METHOD_PERSISTED_RESERVATION_RELEASE: u32 = 1017;
+    /// `{id}` → `{"header": SessionHeader, "revision"?: string}` or `{}` —
+    /// one stored session's immutable header (the dsh `persistence.stat`
+    /// single-record read; absence answers the cold-read empty object).
+    ///
+    /// The selector sits past the projections band like the other persisted
+    /// faces.
+    pub const METHOD_PERSISTED_STAT: u32 = 1019;
     /// `{}` → `{"persistenceId": string | null}` — the store identity
     /// (dsh `SessionPersistence.persistenceId`: the JSON pair
     /// `[kind, root]`; `null` when the backend has no stable store key).
@@ -523,7 +535,8 @@ pub mod commands {
         /// The optional per-agent scope (absent = global).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub agent: Option<String>,
-        /// The endpoint invoked as `{agent, name, rawInput}`.
+        /// The endpoint invoked as `{agent, name, rawInput}` (plus
+        /// `attachments` durable blocks when admitted attachments exist).
         pub endpoint: CommandEndpoint,
         /// Whether `command/run` records the raw input as `args`.
         #[serde(default, skip_serializing_if = "Option::is_none")]

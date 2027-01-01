@@ -34,7 +34,16 @@ impl CommandHost for FakeHost {
         self.calls
             .lock()
             .expect("calls")
-            .push((service.to_owned(), method, payload));
+            .push((service.to_owned(), method, payload.clone()));
+        if service == fr_wire::services::attachments::SERVICE_NAME
+            && method == fr_wire::services::attachments::METHOD_SAVE_IMAGES
+        {
+            let count = payload["images"].as_array().map_or(0, Vec::len);
+            let refs: Vec<Value> = (0..count)
+                .map(|index| json!({ "id": format!("a{index}"), "mediaType": "image/png" }))
+                .collect();
+            return serde_json::to_vec(&json!({ "refs": refs })).map_err(|error| error.to_string());
+        }
         let result = self
             .endpoint_result
             .lock()
@@ -420,4 +429,37 @@ fn static_scoped_command_wins_over_dynamic_global_in_list_and_execute() {
     .expect("execute");
     assert_eq!(executed["result"]["text"], json!("static"));
     assert!(host.calls.lock().expect("calls").is_empty());
+}
+
+#[test]
+fn dynamic_command_receives_admitted_attachment_blocks() {
+    let host = FakeHost::default();
+    let executor = Executor::new(true);
+    let mut payload = register_payload("vision");
+    payload["attachments"] = json!(true);
+    call(&executor, &host, service::METHOD_REGISTER, payload).expect("register");
+    let executed = call(
+        &executor,
+        &host,
+        service::METHOD_EXECUTE,
+        json!({
+            "agent": "s1",
+            "rawInput": "/vision inspect",
+            "attachments": [{ "type": "image", "data": "AA", "mediaType": "image/png" }],
+        }),
+    )
+    .expect("execute");
+    assert_eq!(executed["matched"], json!(true));
+    assert_eq!(executed["result"]["kind"], json!("success"));
+    let calls = host.calls.lock().expect("calls").clone();
+    assert_eq!(calls.len(), 2, "attachment admission then the endpoint");
+    assert_eq!(
+        calls[0].1,
+        fr_wire::services::attachments::METHOD_SAVE_IMAGES
+    );
+    assert_eq!(calls[1].0, "test-provider");
+    assert_eq!(
+        calls[1].2["attachments"],
+        json!([{ "type": "image", "attachment": { "id": "a0", "mediaType": "image/png" } }])
+    );
 }

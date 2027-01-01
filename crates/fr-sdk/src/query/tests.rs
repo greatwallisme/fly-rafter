@@ -456,6 +456,36 @@ fn query_activity_settles_error_results_and_disposal_immediately() {
 }
 
 #[test]
+fn query_activity_settles_an_active_goal_when_the_goal_provider_unloads() {
+    let (server, writer, signals) = activity_server(|server| {
+        server.enqueue(Job::SessionEvent {
+            session_id: "s".to_owned(),
+            event: json!({
+                "type": "goal/change",
+                "data": { "operation": "create", "goal": { "id": "g1", "phase": "active" } }
+            }),
+        });
+    });
+    initialize(&server);
+    server
+        .handle_request(
+            "session/query",
+            &json!({
+                "sessionId": "s",
+                "contentBlocks": [{ "type": "text", "text": "/plan" }]
+            }),
+        )
+        .expect("query");
+    server.enqueue(Job::GoalsUnavailable);
+    let completed = wait_for_line(&writer, &signals, "session.query.completed");
+    assert_eq!(completed["params"]["finishReason"], json!("error"));
+    assert_eq!(
+        completed["params"]["finalResponse"],
+        json!("The goal service was unloaded before the goal finished.")
+    );
+}
+
+#[test]
 fn query_activity_settles_a_disarmed_active_goal_as_stopped() {
     let (server, writer, signals) = activity_server(|server| {
         server.enqueue(Job::SessionEvent {

@@ -425,6 +425,21 @@ impl QueryActivity {
         self.check();
     }
 
+    /// Reports the optional goal provider unloaded while this query waits
+    /// on a goal (the dsh `QueryActivity.goalUnavailable`).
+    pub fn goal_unavailable(&self) {
+        let waiting = {
+            let state = sync::lock(&self.state);
+            !state.closed && state.goal_id.is_some()
+        };
+        if waiting {
+            self.finish(
+                "error",
+                "The goal service was unloaded before the goal finished.",
+            );
+        }
+    }
+
     /// Ends the observer when its session is disposed (the dsh
     /// `agent/disposed` listener).
     pub fn observe_disposed(&self) {
@@ -674,6 +689,18 @@ impl ActivityRegistry {
             .collect();
         for activity in matching {
             activity.observe_goal_stopped(goal_id);
+        }
+    }
+
+    /// Reports the goal provider's unload to every observer.
+    pub fn goal_unavailable(&self) {
+        let activities: Vec<Arc<QueryActivity>> = sync::lock(&self.inner)
+            .activities
+            .values()
+            .map(Arc::clone)
+            .collect();
+        for activity in activities {
+            activity.goal_unavailable();
         }
     }
 

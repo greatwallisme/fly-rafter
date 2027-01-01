@@ -34,3 +34,5 @@
 - `cargo test -p fr-approval`。
 - e2e：`cargo test -p fr --test tui_smoke`（审批交互）；`headless_run` 不覆盖 ask 路径。
 - 主合约：`task-req-fr-approval-requirement.spec.md`（REQ-FR-APPROVAL）。
+
+- `ApprovalAsk`（fr 扩展）携带可选工具执行 `token`；`METHOD_REQUEST` 从请求 payload 读取（非扇入字段，仅 Some 时追加到 answerer 端点 payload），供 SDK `fr-sdk-answerer` 轮询 `tools#abort-state` 实现 per-tool abort 取消；审计事件不写 token。

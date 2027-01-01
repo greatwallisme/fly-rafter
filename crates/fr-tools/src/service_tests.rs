@@ -951,6 +951,10 @@ fn set_approval_allowed_once_allows_the_ask() {
     assert_eq!(seen_asks[0]["agent"], "session-1");
     assert_eq!(seen_asks[0]["tool_name"], "echo");
     assert_eq!(seen_asks[0]["call_id"], "call-1");
+    assert!(
+        seen_asks[0]["token"].as_u64().is_some(),
+        "the ask carries the tool execution token for per-tool cancellation"
+    );
     assert_eq!(seen_asks[0]["reason"], "writes outside the workspace");
     assert_eq!(
         seen_asks[0]["display_reason"]["en"],

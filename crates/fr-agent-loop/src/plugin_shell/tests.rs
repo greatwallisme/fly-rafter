@@ -1432,6 +1432,87 @@ fn resume_arm_adopts_the_persisted_session() {
     lifecycle_teardown(&state, service);
 }
 
+/// A preopened resume attaches the already-open persisted session without
+/// issuing a second `session-resume` (the setup-phase permission seam the
+/// SDK uses): the session stays live across the attach and the seeded
+/// history reads back through the adopted driver.
+#[test]
+fn preopened_resume_attaches_an_already_opened_session() {
+    let root = std::env::temp_dir().join(format!(
+        "fr-agent-loop-preopened-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _guard = LifecycleTempRoot(root.clone());
+    let mut vocabulary = fr_session::vocabulary::EventVocabulary::core();
+    vocabulary
+        .declare(&["agent/inbox/spliced".to_owned()])
+        .expect("declare the loop's extension type");
+    {
+        let mut service = fr_session_store::service::SessionService::new(
+            &root,
+            vocabulary,
+            Arc::new(|| 1_700_000_000_000_i64),
+            Arc::new(|_warning: String| {}),
+        )
+        .expect("assemble the seeding service");
+        fr_session_store::service::dispatch(
+            fr_session_store::service::METHOD_SESSION_CREATE,
+            br#"{"id":"rp","meta":{"cwd":"/repo"}}"#,
+            &mut service,
+        )
+        .expect("seed create");
+        fr_session_store::service::dispatch(
+            fr_session_store::service::METHOD_SESSION_APPEND,
+            br#"{"id":"rp","type":"user/message","data":{"role":"user","id":"usr-1","content":[{"type":"text","text":"seed"}],"source":{"kind":"user"}},"surfaceOp":"append"}"#,
+            &mut service,
+        )
+        .expect("seed append");
+        service.teardown().expect("release the write claims");
+    }
+    let (state, service) = lifecycle_state(&root);
+    {
+        // SAFETY: the raw service box aliases the vtable handle; it
+        // outlives this call (reclaimed in `lifecycle_teardown`).
+        let service_ref = unsafe { &*service };
+        let mut service = service_ref.lock().expect("service lock");
+        fr_session_store::service::dispatch(
+            fr_session_store::service::METHOD_SESSION_RESUME,
+            br#"{"id":"rp"}"#,
+            &mut service,
+        )
+        .expect("the caller preopens the session");
+    }
+    let reply = dispatch_lifecycle(
+        METHOD_RESUME,
+        br#"{"sessionId":"rp","preopened":true}"#,
+        &state,
+    )
+    .expect("the resume arm serves")
+    .expect("the preopened resume attaches");
+    let reply: serde_json::Value = serde_json::from_slice(&reply).expect("reply json");
+    assert_eq!(reply["sessionId"], "rp");
+    let live = dispatch_lifecycle(METHOD_LIVE, br#"{"sessionId":"rp"}"#, &state)
+        .expect("live arm")
+        .expect("live reply");
+    let live: serde_json::Value = serde_json::from_slice(&live).expect("live json");
+    assert_eq!(live["live"], true);
+    // A second preopened resume refuses at the registry guard before any
+    // persistence work.
+    let error = dispatch_lifecycle(
+        METHOD_RESUME,
+        br#"{"sessionId":"rp","preopened":true}"#,
+        &state,
+    )
+    .expect("resume arm")
+    .expect_err("already registered");
+    assert_eq!(error, "agent \"rp\" is already registered");
+    lifecycle_teardown(&state, service);
+}
+
 // --- Parent-activation faces: the scripted realm host drives the
 // realm_spawn/adopt/route chain without a real dylib (the 18e
 // fiber_realm ruling's test double).

@@ -14,15 +14,15 @@ use std::sync::{Arc, Mutex};
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
 
-use crate::answerer;
 use crate::config::{self, Config};
 use crate::engine::{Connection, Engine, StdioInbound, StdioWriter};
 use crate::link::{HostLink, Link, Vtable};
 use crate::notify;
 use crate::server::Server;
 use crate::wire::{
-    ANSWERER_METHOD_APPROVAL, ANSWERER_METHOD_QUESTION, EVENT_EXIT, PLUGIN_NAME, PROVIDED_STARTUP,
-    STARTUP_METHOD_ADOPT_FACTS, STARTUP_METHOD_DESCRIBE, STARTUP_METHOD_FACTS, descriptor_bytes,
+    EVENT_EXIT, PLUGIN_NAME, PROVIDED_STARTUP, STARTUP_METHOD_ADOPT_FACTS,
+    STARTUP_METHOD_ANSWER_BEGIN, STARTUP_METHOD_ANSWER_CANCEL, STARTUP_METHOD_ANSWER_POLL,
+    STARTUP_METHOD_DESCRIBE, STARTUP_METHOD_FACTS, descriptor_bytes,
 };
 
 /// The ABI version the artifact was built against.
@@ -102,21 +102,63 @@ impl ShellState {
                     .unwrap_or_else(|| json!({}));
                 Ok(facts.to_string().into_bytes())
             }
-            ANSWERER_METHOD_APPROVAL | ANSWERER_METHOD_QUESTION => {
+            STARTUP_METHOD_ANSWER_BEGIN => {
+                let request: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("answer-begin payload decode: {error}"))?;
+                let kind = request
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "answer-begin payload requires kind".to_owned())?;
+                let body = request
+                    .get("payload")
+                    .ok_or_else(|| "answer-begin payload requires payload".to_owned())?;
                 let server = self.server.lock().ok().and_then(|slot| slot.clone());
                 let Some(server) = server else {
-                    let reply = if method == ANSWERER_METHOD_APPROVAL {
+                    let reply = if kind == fr_wire::sdk::ANSWER_KIND_APPROVAL {
                         json!({ "answer": "delegate" })
                     } else {
                         json!({ "delegate": true })
                     };
-                    return Ok(reply.to_string().into_bytes());
+                    return Ok(json!({ "reply": reply }).to_string().into_bytes());
                 };
-                if method == ANSWERER_METHOD_APPROVAL {
-                    server.answer_approval(payload)
-                } else {
-                    server.answer_question(payload)
-                }
+                let reply = server.begin_answer(kind, body)?;
+                Ok(reply.to_string().into_bytes())
+            }
+            STARTUP_METHOD_ANSWER_POLL => {
+                let request: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("answer-poll payload decode: {error}"))?;
+                let request_id = request
+                    .get("requestId")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| "answer-poll payload requires requestId".to_owned())?;
+                let server = self
+                    .server
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.clone())
+                    .ok_or_else(|| "SDK server is not running".to_owned())?;
+                let reply = server.poll_answer(request_id)?;
+                Ok(reply.to_string().into_bytes())
+            }
+            STARTUP_METHOD_ANSWER_CANCEL => {
+                let request: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("answer-cancel payload decode: {error}"))?;
+                let request_id = request
+                    .get("requestId")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| "answer-cancel payload requires requestId".to_owned())?;
+                let cause = request
+                    .get("cause")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "answer-cancel payload requires cause".to_owned())?;
+                let server = self
+                    .server
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.clone())
+                    .ok_or_else(|| "SDK server is not running".to_owned())?;
+                let reply = server.cancel_answer(request_id, cause)?;
+                Ok(reply.to_string().into_bytes())
             }
             other => Err(format!("fr-sdk provides no startup method {other}")),
         }
@@ -208,11 +250,6 @@ fn run_main(
         Arc::clone(&connection),
         config,
     ));
-    if let Err(error) = answerer::register_answerers(&link, &server) {
-        warn(&format!(
-            "answerer endpoint registration failed; approval/user-question bridging is unavailable: {error}"
-        ));
-    }
     // The notify worker starts before the engine: early events mirror
     // into the bridge the moment the reader runs.
     let worker = notify::spawn(Arc::clone(&server));
@@ -378,6 +415,9 @@ pub(crate) unsafe extern "C" fn on_event(
     if let Some(server) = server
         && let Some(job) = notify::decode_job(event, bytes)
     {
+        if let notify::Job::SessionDisposed { session_id } = &job {
+            server.mark_session_disposed_now(session_id);
+        }
         server.enqueue(job);
     }
     STATUS_OK

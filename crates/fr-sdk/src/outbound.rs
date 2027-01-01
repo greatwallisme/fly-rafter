@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -26,6 +26,8 @@ pub enum CancelCause {
     Shutdown,
     /// The owning session was disposed.
     SessionDisposed,
+    /// The asking tool's abort signal fired (the per-tool cancellation).
+    ToolAborted,
 }
 
 /// The failure that settles a pending outbound request.
@@ -59,6 +61,7 @@ impl fmt::Display for OutboundFailure {
                 CancelCause::SessionDisposed => {
                     f.write_str("JSON-RPC request cancelled: session disposed")
                 }
+                CancelCause::ToolAborted => f.write_str("JSON-RPC request cancelled: tool aborted"),
             },
         }
     }
@@ -92,6 +95,18 @@ impl OutboundRequest {
                 "JSON-RPC transport closed".to_owned(),
             ))
         })
+    }
+
+    /// Non-blocking outcome observation for the answerer poll loop.
+    #[must_use]
+    pub fn try_wait(&self) -> Option<Result<Value, OutboundFailure>> {
+        match self.receiver.try_recv() {
+            Ok(outcome) => Some(outcome),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(OutboundFailure::Transport(
+                "JSON-RPC transport closed".to_owned(),
+            ))),
+        }
     }
 
     /// Blocks like [`Self::wait`] while polling `alive`; a dead

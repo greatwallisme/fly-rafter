@@ -1575,6 +1575,7 @@ fn service_face_constants_match_the_wire_table() {
     assert_eq!(METHOD_SESSION_DRAIN, wire::METHOD_SESSION_DRAIN);
     assert_eq!(METHOD_SESSION_READ, wire::METHOD_SESSION_READ);
     assert_eq!(super::METHOD_PERSISTED_LIST, wire::METHOD_PERSISTED_LIST);
+    assert_eq!(super::METHOD_PERSISTED_STAT, wire::METHOD_PERSISTED_STAT);
     assert_eq!(
         super::METHOD_PERSISTED_IDENTITY,
         wire::METHOD_PERSISTED_IDENTITY
@@ -1703,6 +1704,28 @@ fn persisted_list_answers_stored_headers_and_empty_deployments() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["header"]["id"], "s1");
     assert_eq!(rows[0]["header"]["cwd"], "/repo");
+}
+
+#[test]
+fn persisted_stat_answers_one_header_and_absence() {
+    let root = temp_root("persisted-stat");
+    let mut service = make_service_at(root.path());
+    let absent = call(
+        &mut service,
+        super::METHOD_PERSISTED_STAT,
+        &serde_json::json!({ "id": "gone" }),
+    )
+    .expect("stat absence");
+    assert_eq!(absent, serde_json::json!({}));
+    store_session(&mut service, "s1");
+    let reply = call(
+        &mut service,
+        super::METHOD_PERSISTED_STAT,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("stat");
+    assert_eq!(reply["header"]["id"], "s1");
+    assert_eq!(reply["header"]["cwd"], "/repo");
 }
 
 #[test]

@@ -357,9 +357,18 @@ impl Manager {
         }
         self.deliver_to_child(sender, target_id, content, delivery)
     }
-    /// The headless runner's non-blocking descendant probe (dsh
-    /// `waitForChildren` reduced to the decision-46 carrier): reports
-    /// whether any descendant of the session is still progressing.
+    /// The non-blocking tree-work probe (the dsh `waitForTreeWork`
+    /// reduced to the wire probe): reports whether the tree rooted at
+    /// `session_id` still has work to join. An ordinary member (a
+    /// resident child whose ancestry names a root) answers false, as dsh
+    /// returns false for non-roots. Work is every resident descendant
+    /// whose residency epoch has not settled yet (a running child, an
+    /// idle child awaiting its settlement delivery, a failed child whose
+    /// error settlement is still pending, or an external run whose result
+    /// is unsettled) plus a settlement delivery still in flight for the
+    /// root — the closing/failed cleanup wait dsh's `item.result.promise`
+    /// covers. Idle settled caller-delivery epochs stay resident but are
+    /// not work.
     ///
     /// # Panics
     ///
@@ -371,18 +380,25 @@ impl Manager {
             .resident
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if resident
+            .get(session_id)
+            .is_some_and(|activation| !activation.ancestry.is_empty())
+        {
+            return false;
+        }
         let resident_progressing = resident.values().any(|activation| {
             activation.child_id != session_id
                 && activation.ancestry.iter().any(|id| id == session_id)
-                && match &activation.resource {
-                    Resource::Local { .. } => {
-                        self.seams
-                            .agent_status(&activation.child_id)
-                            .unwrap_or("idle")
-                            == "running"
-                    }
-                    Resource::External { run, stopped } => !*stopped && !is_terminal(run),
-                }
+                && (!activation.settled
+                    || match &activation.resource {
+                        Resource::Local { .. } => {
+                            self.seams
+                                .agent_status(&activation.child_id)
+                                .unwrap_or("idle")
+                                != "idle"
+                        }
+                        Resource::External { run, .. } => !is_terminal(run),
+                    })
         });
         drop(resident);
         resident_progressing

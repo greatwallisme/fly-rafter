@@ -154,6 +154,9 @@ pub struct ApprovalAsk {
     pub subject: Option<String>,
     /// Localized presentation only; never persisted in audit events.
     pub display_reason: Option<Value>,
+    /// The asking tool execution token (fr extension carried to answerer
+    /// endpoints for per-tool abort cancellation; absent outside tools).
+    pub token: Option<u64>,
 }
 
 /// The session-log seam: append one log-only event and read the whole
@@ -569,6 +572,7 @@ mod tests {
             reason: None,
             subject: None,
             display_reason: None,
+            token: None,
         }
     }
 

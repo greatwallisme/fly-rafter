@@ -172,7 +172,7 @@
     "crates/fr-tools-builtin/src/user_questions.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1724
+      "lines": 1711
     },
     "crates/fr-tools/src/registry.rs": {
       "kind": "rust-production",

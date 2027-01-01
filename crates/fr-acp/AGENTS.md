@@ -42,3 +42,5 @@ ACP 服务器入口（M3）：ACP v1 over stdio（ndjson JSON-RPC），一条连
 - `cargo test -p fr-acp`。
 - e2e：`cargo test -p fr --test acp_entry` / `--test acp_flow` / `--test acp_delegate`。
 - 主合约：`task-req-fr-acp-acp.spec.md`（REQ-FR-ACP）。
+
+- 会话 settle 的 `children_progressing` 读 `fr-subagent` 的 `METHOD_WAIT_FOR_CHILDREN`（dsh `waitForTreeWork` 口径）：未 settled/失败待结算的子代理与根在途结算投递都会阻止提前结算。

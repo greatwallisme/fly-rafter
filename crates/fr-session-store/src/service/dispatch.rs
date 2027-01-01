@@ -3,12 +3,13 @@ use super::{
     METHOD_PERSISTED_COLD_READ, METHOD_PERSISTED_DELETE, METHOD_PERSISTED_EXPORT_TEXT,
     METHOD_PERSISTED_IDENTITY, METHOD_PERSISTED_LIST, METHOD_PERSISTED_REQUEST_HEADER,
     METHOD_PERSISTED_RESERVATION_DELETE, METHOD_PERSISTED_RESERVATION_RELEASE,
-    METHOD_PERSISTED_RESERVE_DELETION, METHOD_REQUEST_CONTEXT, METHOD_REQUEST_HEADER,
-    METHOD_SESSION_APPEND, METHOD_SESSION_CREATE, METHOD_SESSION_DISPOSE, METHOD_SESSION_DRAIN,
-    METHOD_SESSION_FLUSH, METHOD_SESSION_FORK, METHOD_SESSION_FORK_SEED, METHOD_SESSION_READ,
-    METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME, METHOD_SURFACE_GENERATION, METHOD_SYSTEM_NODES,
-    METHOD_TOOL_HISTORY, SessionService, decode_append, projected_read_event, service_create,
-    service_dispose, service_fork, service_fork_seed, service_restore, service_resume,
+    METHOD_PERSISTED_RESERVE_DELETION, METHOD_PERSISTED_STAT, METHOD_REQUEST_CONTEXT,
+    METHOD_REQUEST_HEADER, METHOD_SESSION_APPEND, METHOD_SESSION_CREATE, METHOD_SESSION_DISPOSE,
+    METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH, METHOD_SESSION_FORK, METHOD_SESSION_FORK_SEED,
+    METHOD_SESSION_READ, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME, METHOD_SURFACE_GENERATION,
+    METHOD_SYSTEM_NODES, METHOD_TOOL_HISTORY, SessionService, decode_append, projected_read_event,
+    service_create, service_dispose, service_fork, service_fork_seed, service_restore,
+    service_resume,
 };
 use fr_session::session::SurfaceIntent;
 use fr_session_data_persisted::persist::PersistError;
@@ -704,6 +705,30 @@ pub(super) fn service_persisted_identity(service: &SessionService) -> Result<Vec
     )
 }
 
+/// Serves one stored session's immutable header by identity (the dsh
+/// `persistence.stat` single-record read): absence answers the empty
+/// object, a corrupt artifact carries the cold-read error prefix.
+pub(super) fn service_persisted_stat(
+    service: &SessionService,
+    request: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    let id = require_id(request, "id")?;
+    match service
+        .provider()
+        .stat(&id)
+        .map_err(persisted_cold_read_text)?
+    {
+        Some(snapshot) => reply_bytes(
+            &serde_json::json!({
+                "header": snapshot.header,
+                "revision": snapshot.revision,
+            }),
+            "persisted stat",
+        ),
+        None => reply_bytes(&serde_json::json!({}), "persisted stat absence"),
+    }
+}
+
 pub(super) fn service_persisted_list(service: &SessionService) -> Result<Vec<u8>, String> {
     let snapshots = service
         .provider()
@@ -1173,6 +1198,7 @@ pub fn dispatch(
         METHOD_REQUEST_CONTEXT => service_request_context(service, &request),
         METHOD_SYSTEM_NODES => service_system_nodes(service, &request),
         METHOD_PERSISTED_LIST => service_persisted_list(service),
+        METHOD_PERSISTED_STAT => service_persisted_stat(service, &request),
         METHOD_PERSISTED_IDENTITY => service_persisted_identity(service),
         METHOD_PERSISTED_DELETE => service_persisted_delete(service, &request),
         METHOD_PERSISTED_CAPABILITIES => service_persisted_capabilities(service),

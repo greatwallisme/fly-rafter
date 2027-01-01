@@ -172,6 +172,9 @@ pub const METHOD_SYSTEM_NODES: u32 = fr_wire::services::session_persistence::MET
 /// Method selector: list the stored sessions.
 pub const METHOD_PERSISTED_LIST: u32 =
     fr_wire::services::session_persistence::METHOD_PERSISTED_LIST;
+/// Method selector: read one stored session's immutable header.
+pub const METHOD_PERSISTED_STAT: u32 =
+    fr_wire::services::session_persistence::METHOD_PERSISTED_STAT;
 /// Method selector: the store identity (dsh `persistenceId`).
 pub const METHOD_PERSISTED_IDENTITY: u32 =
     fr_wire::services::session_persistence::METHOD_PERSISTED_IDENTITY;

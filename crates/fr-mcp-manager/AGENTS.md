@@ -5,14 +5,14 @@
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）。
-- provide：`mcpManager`（方法 0 describe / 1 list / 2 status / 3 restart / 4 probe / 5 register / 6 unregister / 7 when-settled / 8 release-by-owner / 9 watch-open / 10 watch-poll）。
+- provide：`mcpManager`（方法 0 describe / 1 list / 2 status / 3 restart / 4 probe / 5 register / 6 unregister / 7 when-settled({timeoutMs?} 原生等待) / 8 release-by-owner / 9 watch-open / 10 watch-poll）。
 - inject：`tools`, `system-prompt`, `mcp-resources`, `attachments`, `llm`（与 `fr-mcp` 相同的连接接缝）。
 - listen：`mcp-tools/route`（id 1）、`mcp-resources/request`（id 2）。
 
 ## 关键文件
 
 - `src/config.rs` — `servers` 映射解析：每条 entry 解析为 `fr-mcp-core` 的 `ServerConfig`（`server-name` = 映射键；`enabled` 默认 true；`startup-timeout-ms` 默认 30000 上限 2^31-1 并下传 client；`tool-loading` eager/on-demand；`close-timeout-ms` 校验并下传 client 关闭屏障）；未知字段（含 `oauth` 与 entry 内 `server-name`）拒绝。
-- `src/plugin_shell.rs` — dylib 壳：`ShellState{link, host, inner}`；`mount` 用 `Connection::start_deferred` 挂载并安装状态监听（更新 statuses 并发 `mcp-manager/status` 事件）；`list`/`status`/`restart`/`probe`（临时连接 + 抑制注册的 `ProbeSeams`，`startup_within(startup_timeout_ms)` 有界）/`register`（owner = `caller_activation()`）/`unregister`/`when-settled`/`release-by-owner`/`watch-open`/`watch-poll`（版本游标合并未读列表变更）；路由监听按 `server` 分派到对应连接的 `route_tool_frame`/`route_resources_frame`（带 session 的帧透传）。
+- `src/plugin_shell.rs` — dylib 壳：`ShellState{link, host, inner}`；`mount` 用 `Connection::start_deferred` 挂载并安装状态监听（更新 statuses 并发 `mcp-manager/status` 事件）；`list`/`status`/`restart`/`probe`（临时连接 + 抑制注册的 `ProbeSeams`，`startup_within(startup_timeout_ms)` 有界）/`register`（owner = `caller_activation()`）/`unregister`/`when-settled`（`{timeoutMs?}`：在 `Inner.cv` 上原生等待，状态/条目变更 `touch()` 唤醒，预算耗尽或 activation 失活返回当前 pending 列表）/`release-by-owner`/`watch-open`/`watch-poll`（版本游标合并未读列表变更）；路由监听按 `server` 分派到对应连接的 `route_tool_frame`/`route_resources_frame`（带 session 的帧透传）。
 - `src/export.rs` — 导出表隔离（`#[cfg(not(test))]` 门控避免测试二进制链接 fr-mcp-core→fr-shell 的导出符号冲突）。
 
 ## 数据流与状态机

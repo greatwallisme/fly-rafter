@@ -119,7 +119,12 @@ fn run(
         replies: Mutex::new(replies.into_iter().collect()),
     }));
     let link = host_link(host);
-    let result = answer_via_endpoints(link, &chain(), agent, &[question()]);
+    let request = crate::user_questions::AskRequest {
+        questions: vec![question()],
+        agent: agent.map(str::to_owned),
+        ..crate::user_questions::AskRequest::default()
+    };
+    let result = answer_via_endpoints(link, &chain(), &request);
     let calls = host.calls.lock().expect("calls").clone();
     (result, calls)
 }
@@ -239,4 +244,30 @@ fn wire_ask_caller_seams_validate_liveness_and_root() {
     assert_eq!(calls.len(), 7, "{calls:?}");
     assert_eq!(calls[0].0, "agent");
     assert_eq!(calls[0].1, fr_wire::services::agent::METHOD_LIVE);
+}
+
+#[test]
+fn user_question_endpoint_payload_carries_the_ask_token() {
+    let host: &'static ScriptedHost = Box::leak(Box::new(ScriptedHost {
+        calls: Mutex::new(Vec::new()),
+        replies: Mutex::new(
+            vec![Ok(json!({ "answers": [{ "id": "q", "selected": ["A"] }] }))]
+                .into_iter()
+                .collect(),
+        ),
+    }));
+    let link = host_link(host);
+    let request = crate::user_questions::AskRequest {
+        questions: vec![question()],
+        agent: Some("sess-1".to_owned()),
+        token: Some(42),
+        ..crate::user_questions::AskRequest::default()
+    };
+    let answer = answer_via_endpoints(link, &chain(), &request).expect("answers");
+    assert_eq!(
+        answer,
+        json!({ "answers": [{ "id": "q", "selected": ["A"] }] })
+    );
+    let calls = host.calls.lock().expect("calls").clone();
+    assert_eq!(calls[0].2["token"], json!(42));
 }

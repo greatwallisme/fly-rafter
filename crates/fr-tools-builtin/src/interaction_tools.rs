@@ -100,10 +100,7 @@ impl InteractionState {
     /// tree, dsh `rootOf(agent) === agent`).
     pub fn production_ask_with<F, R>(answerer: F, root_check: R) -> AskFace
     where
-        F: Fn(Option<&str>, &[Question]) -> Result<Value, UserQuestionError>
-            + Send
-            + Sync
-            + 'static,
+        F: Fn(&AskRequest) -> Result<Value, UserQuestionError> + Send + Sync + 'static,
         R: Fn(&str) -> bool + Send + Sync + 'static,
     {
         Box::new(move |request, _seams| {
@@ -202,11 +199,22 @@ pub fn execute_ask(
     agent: Option<&str>,
     state: &InteractionState,
 ) -> Result<Value, BodyError> {
+    execute_ask_with_token(args, agent, None, state)
+}
+
+/// The token-carrying plain `ask_user_question` body.
+fn execute_ask_with_token(
+    args: &Value,
+    agent: Option<&str>,
+    token: Option<u64>,
+    state: &InteractionState,
+) -> Result<Value, BodyError> {
     let questions = questions_from_args(args)?;
     let request = AskRequest {
         questions,
         agent: agent.map(str::to_owned),
         aborted: false,
+        token,
     };
     let seams = AskSeams::default();
     (state.ask)(&request, &seams).map_err(ask_body_error)
@@ -232,7 +240,8 @@ pub fn serve_ask_execute(
         .get("call_id")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let value = execute_ask_for_mode(&arguments, agent, call_id, state, config);
+    let token = call.get("token").and_then(Value::as_u64);
+    let value = execute_ask_for_mode(&arguments, agent, call_id, token, state, config);
     wire_body_reply(value)
 }
 
@@ -246,13 +255,14 @@ pub fn execute_ask_for_mode(
     args: &Value,
     agent: Option<&str>,
     call_id: &str,
+    token: Option<u64>,
     state: &InteractionState,
     config: &crate::ask_config::AskConfig,
 ) -> Result<Value, BodyError> {
     if config.timed {
-        execute_timed_ask(args, agent, call_id, state, config.timeout_seconds)
+        execute_timed_ask_with_token(args, agent, call_id, token, state, config.timeout_seconds)
     } else {
-        execute_ask(args, agent, state)
+        execute_ask_with_token(args, agent, token, state)
     }
 }
 
@@ -305,6 +315,18 @@ pub fn execute_timed_ask(
     state: &InteractionState,
     default_timeout_seconds: i64,
 ) -> Result<Value, BodyError> {
+    execute_timed_ask_with_token(args, agent, call_id, None, state, default_timeout_seconds)
+}
+
+/// The token-carrying timed `ask_user_question` body.
+fn execute_timed_ask_with_token(
+    args: &Value,
+    agent: Option<&str>,
+    call_id: &str,
+    token: Option<u64>,
+    state: &InteractionState,
+    default_timeout_seconds: i64,
+) -> Result<Value, BodyError> {
     let timeout = validate_timed_timeout(
         args.get("timeout")
             .and_then(Value::as_i64)
@@ -319,6 +341,7 @@ pub fn execute_timed_ask(
         questions,
         agent: Some(agent.to_owned()),
         aborted: false,
+        token,
     };
     let seams = AskSeams::default();
     if timeout != -1 {
@@ -461,6 +484,7 @@ pub fn execute_exit(
         }],
         agent: Some(agent.to_owned()),
         aborted: false,
+        token: None,
     };
     let seams = AskSeams::default();
     let answer = match (state.ask)(&request, &seams) {
@@ -603,6 +627,50 @@ mod tests {
     /// at `NO_PROVIDER`, and the wire reply carries the coded refusal —
     /// the model receives `{"error": …}` with the routable code, the
     /// dsh-verbatim message, and the error class name.
+    #[test]
+    fn serve_ask_execute_forwards_the_tool_token_to_the_ask_request() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen_sink = std::sync::Arc::clone(&seen);
+        let state = InteractionState {
+            questions: TimedWaits::default(),
+            plans: Box::new(OwnedRig(std::sync::Arc::new(Rig {
+                plan_state: json!({ "active": false }),
+                answer: std::sync::Mutex::new(Ok(json!({ "answers": [] }))),
+            }))),
+            ask: Box::new(move |request, _seams| {
+                *seen_sink.lock().expect("seen lock") = Some(request.token);
+                Ok(json!({ "answers": [] }))
+            }),
+            disposed: false,
+            user_questions_present: true,
+            plan_controller: None,
+        };
+        let request = json!({
+            "call": {
+                "agent": "s1",
+                "call_id": "call-1",
+                "token": 42_u64,
+                "arguments": {
+                    "questions": [{ "id": "q1", "question": "Pick", "options": [{ "label": "A" }] }]
+                }
+            }
+        });
+        let _reply = serve_ask_execute(
+            &request,
+            &state,
+            &crate::ask_config::AskConfig {
+                timed: false,
+                timeout_seconds: 30,
+            },
+        )
+        .expect("reply encodes");
+        assert_eq!(
+            *seen.lock().expect("seen lock"),
+            Some(Some(42)),
+            "the ask body forwards the frame token for per-tool cancellation"
+        );
+    }
+
     #[test]
     fn ask_execute_fails_closed_on_the_wire() {
         let state = InteractionState {

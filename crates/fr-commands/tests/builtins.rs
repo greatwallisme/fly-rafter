@@ -11,7 +11,9 @@ use fr_commands::execute::Executor;
 use fr_commands::registry::{Registry, duplicate_global};
 use fr_commands::service;
 use fr_commands::types::{CommandDefinition, CommandExecution, CommandHost, CommandResult};
-use fr_wire::services::{agent, commands, compaction, goals, permission_presets, plan_mode};
+use fr_wire::services::{
+    agent, attachments, commands, compaction, goals, permission_presets, plan_mode,
+};
 use serde_json::{Value, json};
 
 /// One scripted service reply queue keyed by `(service, method)`.
@@ -434,7 +436,14 @@ fn goal_attachments_ride_exactly_one_followup() {
         json!({"goal": goal_view("active", "armed")}),
     );
     let executor = executor();
-    let attachment = json!({"type": "file", "path": "/tmp/spec.md"});
+    let durable =
+        json!({ "type": "image", "attachment": { "id": "r0", "mediaType": "image/png" } });
+    host.script(
+        attachments::SERVICE_NAME,
+        attachments::METHOD_SAVE_IMAGES,
+        json!({ "refs": [durable["attachment"].clone()] }),
+    );
+    let attachment = json!({"type": "image", "data": "AA", "mediaType": "image/png"});
     executor
         .execute(
             &host,
@@ -454,7 +463,7 @@ fn goal_attachments_ride_exactly_one_followup() {
         .collect::<Vec<_>>();
     assert_eq!(followups.len(), 1, "one reference followup");
     let content = followups[0].2.pointer("/message/content").expect("content");
-    assert_eq!(content[0], attachment);
+    assert_eq!(content[0], durable);
     assert_eq!(
         content[1]["text"],
         json!("Reference attachments for the goal objective.")
@@ -465,12 +474,17 @@ fn goal_attachments_ride_exactly_one_followup() {
     );
 
     let host = FakeHost::default();
+    host.script(
+        attachments::SERVICE_NAME,
+        attachments::METHOD_SAVE_IMAGES,
+        json!({ "refs": [durable["attachment"].clone()] }),
+    );
     let execution = executor
         .execute(
             &host,
             "s1",
             "/goal clear",
-            &[json!({"type": "text", "text": "x"})],
+            std::slice::from_ref(&attachment),
         )
         .expect("execute")
         .expect("matched");
@@ -478,10 +492,11 @@ fn goal_attachments_ride_exactly_one_followup() {
         text_of(&execution),
         "Attachments only accompany a goal objective: /goal <objective> or /goal edit <objective>."
     );
-    assert_eq!(
-        host.calls(),
-        Vec::new(),
-        "the refusal precedes any service call"
+    assert!(
+        host.calls()
+            .iter()
+            .all(|(service, _, _)| service == attachments::SERVICE_NAME),
+        "the refusal precedes any goal service call"
     );
 
     let mut storeless = Executor::new(false);
@@ -692,22 +707,6 @@ fn plan_command_maps_outcomes_and_steers_messages() {
     );
 
     let host = FakeHost::default();
-    let execution = executor
-        .execute(
-            &host,
-            "s1",
-            "/plan off",
-            &[json!({"type": "text", "text": "x"})],
-        )
-        .expect("execute")
-        .expect("matched");
-    assert_eq!(
-        text_of(&execution),
-        "Attachments cannot accompany /plan off."
-    );
-    assert_eq!(host.calls(), Vec::new());
-
-    let host = FakeHost::default();
     host.script(
         plan_mode::SERVICE_NAME,
         plan_mode::METHOD_SET,
@@ -717,6 +716,36 @@ fn plan_command_maps_outcomes_and_steers_messages() {
         .execute(&host, "s1", "/plan off", &[])
         .expect_err("unknown outcome propagates");
     assert!(error.contains("unknown outcome"));
+}
+
+#[test]
+fn plan_off_attachments_are_admitted_then_refused_by_the_handler() {
+    let executor = executor();
+    let host = FakeHost::default();
+    host.script(
+        attachments::SERVICE_NAME,
+        attachments::METHOD_SAVE_IMAGES,
+        json!({ "refs": [{ "id": "r0", "mediaType": "image/png" }] }),
+    );
+    let execution = executor
+        .execute(
+            &host,
+            "s1",
+            "/plan off",
+            &[json!({ "type": "image", "data": "AA", "mediaType": "image/png" })],
+        )
+        .expect("execute")
+        .expect("matched");
+    assert_eq!(
+        text_of(&execution),
+        "Attachments cannot accompany /plan off."
+    );
+    assert!(
+        host.calls()
+            .iter()
+            .all(|(service, _, _)| service == attachments::SERVICE_NAME),
+        "the refusal precedes any plan-mode service call"
+    );
 }
 
 #[test]

@@ -4,10 +4,25 @@
 use crate::user_questions::{Question, UserQuestionError};
 use serde_json::Value;
 
+/// One ask request (the service vocabulary; the agent is the calling
+/// session id, the dsh `exec.agent`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AskRequest {
+    /// The questions to display.
+    pub questions: Vec<Question>,
+    /// The live calling session id, when supplied.
+    pub agent: Option<String>,
+    /// The cancellation snapshot (the dsh `signal.aborted` entry check).
+    pub aborted: bool,
+    /// The asking tool execution token (fr extension for per-tool abort
+    /// polling by the SDK answerer endpoint; absent outside tool calls).
+    pub token: Option<u64>,
+}
+
 /// The composed answerer face (the dsh waterfall; the alias keeps the
 /// seam type named). The optional asking agent rides the call so wire
 /// answerer endpoints can route by session (dsh `request.agent`).
-pub type Answerer<'a> = &'a dyn Fn(Option<&str>, &[Question]) -> Result<Value, UserQuestionError>;
+pub type Answerer<'a> = &'a dyn Fn(&AskRequest) -> Result<Value, UserQuestionError>;
 
 impl UserQuestionError {
     /// One claimed error returned by an answerer endpoint (the

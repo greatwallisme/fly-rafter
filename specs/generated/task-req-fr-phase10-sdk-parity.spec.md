@@ -12,8 +12,8 @@ satisfies: [REQ-FR-SDK]
 
 - `fr-time-context` MUST 提供 `canonicalize-zone`（1801）与 `process-zone`（1802）服务方法：前者按 dsh `canonicalClientTimeZone` 规则（非空、无首尾空白、`UTC` 或 `Area/Location` 形状、CLDR 别名规范化、tzdb 可用）返回规范名或缺失；后者采样当前进程时区并规范化，无 IANA 身份时返回缺失。
 - `fr-sdk` MUST 在 `session/prompt` 与 `session/query` 校验 `timeZone` 必须为字符串，并在创建 Session 之前用 `timeZone must be UTC or a valid IANA Area/Location name: <JSON string>` 拒绝非法显式值；prompt 的 `source` 为 `{kind:'user'}` 或 `{kind:'user', clientTimeZone}`；`session/query` 的命令分支不记录时区。
-- `fr-sdk` MUST 在 `initialize` 校验 `approvalRequests` 为布尔，解析 `capabilities.userQuestions === true` 为启用位；配置行新增 `startup-wait-ms`（0..=2147483647，默认 0），`initialize` 在预算内轮询 `mcpManager#when-settled` 直到无 pending，超时记录警示并继续。
-- `fr-sdk` MUST 在 `session/resume` 拒绝未知参数、空/非字符串 `permissionMode`；存在 `permissionMode` 时先经 `permission-presets#resolve` 校验，再恢复 Session，再经 `permission-presets#set` 持久化。
+- `fr-sdk` MUST 在 `initialize` 校验 `approvalRequests` 为布尔，解析 `capabilities.userQuestions === true` 为启用位；配置行新增 `startup-wait-ms`（0..=2147483647，默认 0），`initialize` 以单次 `mcpManager#when-settled {timeoutMs}` 原生等待直到 settle 或预算耗尽，超时记录 pending 警示并继续。
+- `fr-sdk` MUST 在 `session/resume` 拒绝未知参数、空/非字符串 `permissionMode`；存在 `permissionMode` 时先经 `permission-presets#resolve` 校验，再经 `session-persistence#session-resume` 预开恢复 Session、经 `permission-presets#set` 持久化，最后以 `preopened:true` 调 `agent#resume` 挂接（发布前 setup 窗口）。
 - `fr-commands` MUST 在 descriptor 列表输出可选 `definitionId`；`fr-sdk` 的 `queryCommand` 按定义身份识别四个内置能力（`fr-command-compact`/`fr-command-permission`/`fr-command-plan`/`fr-command-goal`），支持精确名优先、中文别名（压缩/权限/计划/目标）、仅命令与分隔符规则（`/compact` 无参数、`/permission <rest>`、`/plan`/`/goal` 任意输入），并只把首个 Unicode 空白替换为空格。
 - `fr-sdk` MUST 校验 `session/query` 参数（仅 `sessionId`/`contentBlocks`/`timeZone`、非空 sessionId、非空内容块数组）与内容块形状（text 仅 type/text；image 带 data 时仅 type/data/mimeType/name 且 mimeType 为四种栅格；无 data 时须有对象 attachment；全空白 text 拒绝），逐字复用 dsh 错误文案；命令携带的附件仅允许编码 image 块。
 - `fr-sdk` MUST 在命令执行前登记 QueryActivity 观察该 Session 事件：`command/run` 取 commandId，`agent/inbox/spliced` 的 user 插入触发输入完成等待，`assistant/message` 提取文本为 finalResponse，`turn/end`/`agent/error` 决定 finishReason，`goal/change` 跟踪 goal 首次终态；完成后发送 `session.query.completed`（`{sessionId, commandId, finishReason, finalResponse}`），错误结果立即以 `error` 结算；Session 处置结束活动并报错。
@@ -74,7 +74,7 @@ Scenario: 初始化扩展与启动等待
     Filter: server::tests::initialize_validates_approval_flags_and_waits_for_mcp_settlement
   假设 approvalRequests 非布尔、startup-wait-ms 配置与 mcpManager 首次连接仍在进行
   当 调用 initialize
-  那么 非布尔被拒；预算内轮询 when-settled 直到 settle 或超时，并记录 pending 警示
+  那么 非布尔被拒；单次 when-settled {timeoutMs} 原生等待直到 settle 或超时，并记录 pending 警示
 
 Scenario: prompt 时区记录与非法值前置拒绝
   Test:
@@ -90,7 +90,7 @@ Scenario: resume permissionMode 校验与应用
     Filter: server::tests::resume_applies_permission_mode_and_validates_wire_params
   假设 未知参数、非法 permissionMode、未知预置与合法预置
   当 调用 session/resume
-  那么 未知参数/非法值被拒，未知预置在恢复前拒绝，合法预置在恢复后经 set 持久化
+  那么 未知参数/非法值被拒，未知预置在开会话前拒绝，合法预置按 resolve→session-resume→set→agent-resume(preopened:true) 应用
 
 Scenario: 原生命令与普通输入双分支
   Test:

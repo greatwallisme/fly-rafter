@@ -8,17 +8,15 @@ use serde_json::{Value, json};
 use super::Server;
 use crate::answerer::{
     BAD_ANSWER_MESSAGE, DISMISSED_MESSAGE, QUESTION_CANCELLED_MESSAGE,
-    QUESTION_PROVIDER_ERROR_MESSAGE, register_answerers,
+    QUESTION_PROVIDER_ERROR_MESSAGE,
 };
 use crate::config::Config;
 use crate::engine::{ChannelInbound, Connection, Engine, LineWriter, RecordingWriter};
 use crate::link::{Link, ScriptedLink};
 
 const AGENT: &str = fr_wire::services::agent::SERVICE_NAME;
-const APPROVAL: &str = fr_wire::services::approval::SERVICE_NAME;
 const LLM: &str = fr_wire::services::llm::SERVICE_NAME;
 const SUBAGENTS: &str = fr_wire::services::subagents::SERVICE_NAME;
-const QUESTIONS: &str = fr_wire::services::user_questions::SERVICE_NAME;
 
 /// The shared scripted service defaults (LLM catalog, agent lifecycle,
 /// subagent ownership/drain); `None` lets the test intercept first.
@@ -781,20 +779,16 @@ fn pending_answerer_requests_settle_on_shutdown_and_disposal() {
 
 #[test]
 fn outbound_requests_do_not_write_after_disposal_or_shutdown() {
-    use crate::outbound::{CancelCause, OutboundFailure};
-
     let mut harness = Harness::start_default();
     harness.initialize(true, true);
     harness.create_session("sess");
     harness.server.observe_session_disposed("sess");
-    let error = harness
+    let reply = harness
         .server
-        .request_client("sess", "approval/request", &json!({}))
-        .expect_err("the disposed session cancels before writing");
-    assert_eq!(
-        error,
-        OutboundFailure::Cancelled(CancelCause::SessionDisposed)
-    );
+        .answer_approval(&serde_json::to_vec(&approval_payload()).expect("encode"))
+        .expect("reply");
+    let value: Value = serde_json::from_slice(&reply).expect("JSON");
+    assert_eq!(value, json!({ "answer": "delegate" }));
     harness.assert_no_pending_frame();
     let _ = harness.finish();
 
@@ -802,86 +796,122 @@ fn outbound_requests_do_not_write_after_disposal_or_shutdown() {
     harness.initialize(true, true);
     harness.create_session("sess");
     harness.server.shutdown().expect("shutdown");
-    let error = harness
+    let reply = harness
         .server
-        .request_client("sess", "approval/request", &json!({}))
-        .expect_err("the shutting-down server cancels before writing");
-    assert_eq!(error, OutboundFailure::Cancelled(CancelCause::Shutdown));
+        .answer_question(&serde_json::to_vec(&question_payload(Some("sess"))).expect("encode"))
+        .expect("reply");
+    let value: Value = serde_json::from_slice(&reply).expect("JSON");
+    assert_eq!(value, json!({ "delegate": true }));
     harness.assert_no_pending_frame();
     let _ = harness.finish();
 }
 
 #[test]
-fn answerer_registration_grants_and_installs_endpoints() {
-    let link = ScriptedLink::new(|service, method, _payload| {
-        if service == APPROVAL && method == fr_wire::services::approval::METHOD_REGISTER_ANSWERER {
-            return Ok(json!({ "token": 7 }));
-        }
-        if service == QUESTIONS
-            && method == fr_wire::services::user_questions::METHOD_REGISTER_ANSWERER
-        {
-            return Ok(json!({ "token": 9 }));
-        }
-        Ok(json!({}))
-    });
-    let writer = RecordingWriter::new();
-    let line_writer: Arc<dyn LineWriter> = Arc::clone(&writer) as Arc<dyn LineWriter>;
-    let connection = Arc::new(Connection::new(line_writer));
-    let server = Server::new(
-        Arc::clone(&link) as Arc<dyn Link>,
-        Arc::clone(&connection),
-        &Config::default(),
-    );
-    register_answerers(link.as_ref(), &server).expect("registration");
+fn begin_poll_and_cancel_handshake_settle_pending_requests() {
+    let mut harness = Harness::start_default();
+    harness.initialize(true, true);
+    harness.create_session("sess");
+
+    // Approval: begin parks on the outbound request, poll reports pending,
+    // and the client result settles the poll with the answer.
+    let begun = harness
+        .server
+        .begin_answer(
+            fr_wire::sdk::ANSWER_KIND_APPROVAL,
+            &json!({
+                "agent": "sess",
+                "tool_name": "bash",
+                "call_id": "call-1",
+                "token": 99_u64,
+                "reason": "write outside workspace"
+            }),
+        )
+        .expect("begin");
+    let request_id = begun["pending"].as_u64().expect("pending id");
+    assert_eq!(begun["token"], json!(99));
+    let (id, _) = harness.next_outbound("approval/request");
     assert_eq!(
-        link.grants(),
-        vec![
-            (APPROVAL.to_owned(), "sdk-answerer".to_owned()),
-            (QUESTIONS.to_owned(), "sdk-answerer".to_owned()),
-        ]
+        harness
+            .server
+            .poll_answer(request_id)
+            .expect("pending poll"),
+        json!({ "pending": true })
     );
-    let calls = link.calls();
-    let register_approval = calls
-        .iter()
-        .find(|(service, method, _)| {
-            service == APPROVAL && *method == fr_wire::services::approval::METHOD_REGISTER_ANSWERER
-        })
-        .expect("approval registration");
+    harness.send_result(&id, &json!({ "outcome": "allowed-once" }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let reply = loop {
+        let polled = harness.server.poll_answer(request_id).expect("poll");
+        if let Some(reply) = polled.get("reply") {
+            break reply.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "approval poll did not settle"
+        );
+        let _ = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(2));
+    };
+    assert_eq!(reply, json!({ "answer": "allowed-once" }));
+
+    // Tool abort: cancel with the tool cause wakes the poll as cancelled
+    // (no user-question notice for an approval ask).
+    let begun = harness
+        .server
+        .begin_answer(
+            fr_wire::sdk::ANSWER_KIND_APPROVAL,
+            &json!({ "agent": "sess", "tool_name": "bash", "token": 7_u64 }),
+        )
+        .expect("begin");
+    let request_id = begun["pending"].as_u64().expect("pending id");
+    let _ = harness.next_outbound("approval/request");
+    harness
+        .server
+        .cancel_answer(request_id, fr_wire::sdk::CANCEL_CAUSE_TOOL)
+        .expect("cancel");
+    let reply = loop {
+        let polled = harness.server.poll_answer(request_id).expect("poll");
+        if let Some(reply) = polled.get("reply") {
+            break reply.clone();
+        }
+    };
+    assert_eq!(reply, json!({ "answer": "cancelled" }));
+
+    // Question abort: cancel with the tool cause settles ASK_ABORTED and
+    // writes the `user-question.cancelled` notice with the request id.
+    let begun = harness
+        .server
+        .begin_answer(
+            fr_wire::sdk::ANSWER_KIND_QUESTION,
+            &question_payload(Some("sess")),
+        )
+        .expect("begin");
+    let request_id = begun["pending"].as_u64().expect("pending id");
+    let (_, params) = harness.next_outbound("user-question/ask");
+    let question_request = params["requestId"].clone();
+    harness
+        .server
+        .cancel_answer(request_id, fr_wire::sdk::CANCEL_CAUSE_TOOL)
+        .expect("cancel");
+    let reply = loop {
+        let polled = harness.server.poll_answer(request_id).expect("poll");
+        if let Some(reply) = polled.get("reply") {
+            break reply.clone();
+        }
+    };
     assert_eq!(
-        register_approval.2,
+        reply,
         json!({
-            "endpoint": {
-                "service": "sdk-answerer",
-                "method": crate::wire::ANSWERER_METHOD_APPROVAL
+            "error": {
+                "code": "ASK_ABORTED",
+                "message": QUESTION_CANCELLED_MESSAGE,
+                "name": "UserQuestionError"
             }
         })
     );
-    let register_questions = calls
-        .iter()
-        .find(|(service, method, _)| {
-            service == QUESTIONS
-                && *method == fr_wire::services::user_questions::METHOD_REGISTER_ANSWERER
-        })
-        .expect("question registration");
+    let notice = harness.next_written();
+    assert_eq!(notice["method"], json!("user-question.cancelled"));
     assert_eq!(
-        register_questions.2,
-        json!({
-            "endpoint": {
-                "service": "sdk-answerer",
-                "method": crate::wire::ANSWERER_METHOD_QUESTION
-            }
-        })
+        notice["params"],
+        json!({ "requestId": question_request, "sessionId": "sess" })
     );
-    server.shutdown().expect("shutdown");
-    let calls = link.calls();
-    assert!(calls.iter().any(|(service, method, payload)| {
-        service == APPROVAL
-            && *method == fr_wire::services::approval::METHOD_UNREGISTER_ANSWERER
-            && payload == &json!({ "token": 7 })
-    }));
-    assert!(calls.iter().any(|(service, method, payload)| {
-        service == QUESTIONS
-            && *method == fr_wire::services::user_questions::METHOD_UNREGISTER_ANSWERER
-            && payload == &json!({ "token": 9 })
-    }));
+    let _ = harness.finish();
 }

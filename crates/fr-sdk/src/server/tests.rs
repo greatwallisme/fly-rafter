@@ -319,7 +319,7 @@ fn resume_refuses_an_open_or_occupied_session_and_never_replays() {
         recorded.iter().all(|(service, method, _)| {
             (service == AGENT && *method == fr_wire::services::agent::METHOD_RESUME)
                 || (service == "session-persistence"
-                    && *method == fr_wire::services::session_persistence::METHOD_PERSISTED_LIST)
+                    && *method == fr_wire::services::session_persistence::METHOD_PERSISTED_STAT)
         }),
         "resume rides the agent face plus the stored header guard: {recorded:?}"
     );
@@ -328,6 +328,147 @@ fn resume_refuses_an_open_or_occupied_session_and_never_replays() {
         .filter(|(_, method, _)| *method == fr_wire::services::agent::METHOD_RESUME)
         .count();
     assert_eq!(resumes, 1, "one resume");
+}
+
+/// A link whose activation liveness probe reports the runtime gone (the
+/// host teardown state) while service calls still answer.
+#[derive(Debug)]
+struct UnloadingLink(Arc<ScriptedLink>);
+
+impl crate::link::Link for UnloadingLink {
+    fn require(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
+        self.0.require(service, method, payload)
+    }
+
+    fn emit(&self, event: &str, payload: &Value) {
+        self.0.emit(event, payload);
+    }
+
+    fn grant(&self, target: &str, granted: &str) -> Result<(), String> {
+        self.0.grant(target, granted)
+    }
+
+    fn activation_alive(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn liveness_failure_reports_the_observed_disposal_context() {
+    assert_eq!(
+        crate::instant::iso_utc(std::time::UNIX_EPOCH),
+        "1970-01-01T00:00:00.000Z",
+        "the diagnostic instant uses the dsh toISOString shape"
+    );
+    assert_unloaded_disposal_context();
+    assert_runtime_unloading_context();
+}
+
+fn assert_unloaded_disposal_context() {
+    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let live_sink = Arc::clone(&live);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": live_sink.load(std::sync::atomic::Ordering::Acquire) }));
+        }
+        if service == fr_wire::services::session_persistence::SERVICE_NAME
+            && method == fr_wire::services::session_persistence::METHOD_PERSISTED_STAT
+        {
+            return Ok(json!({}));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_RESUME {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    server
+        .handle_request("session/resume", &json!({ "sessionId": "saved" }))
+        .expect("resume creates the record");
+    live.store(false, std::sync::atomic::Ordering::Release);
+    server.mark_session_disposed_now("saved");
+    let error = server
+        .assert_live_agent("saved")
+        .expect_err("disposed record");
+    assert!(
+        error.starts_with(
+            "session agent was disposed outside the server: saved; the agent loop was unloaded at "
+        ),
+        "{error}"
+    );
+    assert!(
+        error.ends_with("Z while the runtime keeps running"),
+        "{error}"
+    );
+    let stamp = error
+        .split("the agent loop was unloaded at ")
+        .nth(1)
+        .and_then(|rest| rest.split(" while").next())
+        .expect("timestamp segment");
+    assert_eq!(stamp.len(), 24, "ISO instant shape: {stamp}");
+    assert!(stamp.as_bytes()[4] == b'-' && stamp.as_bytes()[10] == b'T');
+
+    let unknown = server
+        .assert_live_agent("never-recorded")
+        .expect_err("dead");
+    assert!(
+        unknown.ends_with("; the agent loop was unloaded while the runtime keeps running"),
+        "{unknown}"
+    );
+
+    server.shutdown().expect("shutdown");
+    let shutting = server
+        .assert_live_agent("saved")
+        .expect_err("shutting down");
+    assert!(
+        shutting.ends_with("; the SDK server is shutting down"),
+        "{shutting}"
+    );
+}
+
+fn assert_runtime_unloading_context() {
+    let base = scripted(move |service, method, payload| {
+        if service == AGENT && method == fr_wire::services::agent::METHOD_LIVE {
+            return Ok(json!({ "live": false }));
+        }
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        Ok(json!({}))
+    });
+    let writer: Arc<dyn crate::engine::LineWriter> = Arc::new(SinkWriter);
+    let connection = Arc::new(Connection::new(writer));
+    let unloading = Arc::new(Server::new(
+        Arc::new(UnloadingLink(Arc::clone(&base))),
+        connection,
+        &Config::default(),
+    ));
+    initialize(&unloading, &json!({})).expect("initialized");
+    let no_event = unloading
+        .assert_live_agent("s")
+        .expect_err("runtime unloading");
+    assert!(
+        no_event.ends_with(
+            "; the runtime is shutting down; no process event was observed before teardown"
+        ),
+        "{no_event}"
+    );
+    unloading.note_process_event("stdin closed");
+    let with_event = unloading
+        .assert_live_agent("s")
+        .expect_err("runtime unloading");
+    let tail = with_event
+        .split(
+            "; the runtime is shutting down; last process event before teardown: stdin closed at ",
+        )
+        .nth(1)
+        .expect("process event context");
+    assert_eq!(tail.len(), 24, "ISO instant shape: {tail}");
+    assert!(tail.ends_with('Z'), "{tail}");
 }
 
 #[test]
@@ -620,8 +761,8 @@ fn time_ok(service: &str, method: u32, payload: &Value) -> Option<Value> {
 
 #[test]
 fn initialize_validates_approval_flags_and_waits_for_mcp_settlement() {
-    let polls = Arc::new(std::sync::Mutex::new(0_usize));
-    let polls_sink = Arc::clone(&polls);
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_sink = Arc::clone(&calls);
     let link = scripted(move |service, method, payload| {
         if service == LLM {
             return llm_ok(service, method, payload);
@@ -629,16 +770,8 @@ fn initialize_validates_approval_flags_and_waits_for_mcp_settlement() {
         if service == fr_wire::services::mcp_manager::SERVICE_NAME
             && method == fr_wire::services::mcp_manager::METHOD_WHEN_SETTLED
         {
-            let first = {
-                let mut count = polls_sink.lock().expect("polls lock");
-                *count += 1;
-                *count == 1
-            };
-            return Ok(if first {
-                json!({ "pending": ["slow-server"] })
-            } else {
-                json!({ "pending": [] })
-            });
+            calls_sink.lock().expect("calls lock").push(payload.clone());
+            return Ok(json!({ "pending": [] }));
         }
         Ok(json!({}))
     });
@@ -664,14 +797,17 @@ fn initialize_validates_approval_flags_and_waits_for_mcp_settlement() {
         assert_eq!(error, "initialize approvalRequests must be a boolean");
     }
     initialize(&server, &json!({ "approvalRequests": true })).expect("initialized");
-    assert!(
-        *polls.lock().expect("polls lock") >= 2,
-        "initialize polls until pending settles"
+    let recorded = calls.lock().expect("calls lock").clone();
+    assert_eq!(
+        recorded,
+        vec![json!({ "timeoutMs": 5_000 })],
+        "initialize performs one native when-settled wait with the configured budget"
     );
 
-    // An exhausted budget still answers the handshake after the wait.
-    let timeout_polls = Arc::new(std::sync::Mutex::new(0_usize));
-    let timeout_sink = Arc::clone(&timeout_polls);
+    // An exhausted budget still answers the handshake after the wait; the
+    // provider reports the still-pending roster in the single reply.
+    let timeout_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let timeout_sink = Arc::clone(&timeout_calls);
     let stubborn = scripted(move |service, method, payload| {
         if service == LLM {
             return llm_ok(service, method, payload);
@@ -679,7 +815,10 @@ fn initialize_validates_approval_flags_and_waits_for_mcp_settlement() {
         if service == fr_wire::services::mcp_manager::SERVICE_NAME
             && method == fr_wire::services::mcp_manager::METHOD_WHEN_SETTLED
         {
-            *timeout_sink.lock().expect("polls lock") += 1;
+            timeout_sink
+                .lock()
+                .expect("calls lock")
+                .push(payload.clone());
             return Ok(json!({ "pending": ["slow-server"] }));
         }
         Ok(json!({}))
@@ -694,9 +833,10 @@ fn initialize_validates_approval_flags_and_waits_for_mcp_settlement() {
         },
     );
     initialize(&server, &json!({})).expect("the handshake still answers");
-    assert!(
-        *timeout_polls.lock().expect("polls lock") >= 2,
-        "the budget is polled before it expires"
+    assert_eq!(
+        timeout_calls.lock().expect("calls lock").clone(),
+        vec![json!({ "timeoutMs": 20 })],
+        "the budget is handed to the provider once"
     );
 }
 
@@ -829,12 +969,27 @@ fn resume_server() -> (Arc<Server>, Calls) {
             .expect("calls lock")
             .push((service.to_owned(), method, payload.clone()));
         if service == fr_wire::services::session_persistence::SERVICE_NAME
-            && method == fr_wire::services::session_persistence::METHOD_PERSISTED_LIST
+            && method == fr_wire::services::session_persistence::METHOD_PERSISTED_STAT
         {
-            return Ok(json!({ "sessions": [
-                { "header": { "id": "child", "origin": "subagent" } },
-                { "header": { "id": "saved", "origin": "user" } }
-            ] }));
+            return Ok(match payload["id"].as_str() {
+                Some("child") => json!({
+                    "header": { "id": "child", "origin": "subagent" }
+                }),
+                Some("saved") => json!({
+                    "header": { "id": "saved", "origin": "user" }
+                }),
+                _ => json!({}),
+            });
+        }
+        if service == fr_wire::services::session_persistence::SERVICE_NAME
+            && method == fr_wire::services::session_persistence::METHOD_SESSION_RESUME
+        {
+            return Ok(json!({ "sessionId": payload["id"], "cwd": "/repo" }));
+        }
+        if service == fr_wire::services::session_persistence::SERVICE_NAME
+            && method == fr_wire::services::session_persistence::METHOD_SESSION_DISPOSE
+        {
+            return Ok(json!({ "disposed": true }));
         }
         if service == fr_wire::services::permission_presets::SERVICE_NAME
             && method == fr_wire::services::permission_presets::METHOD_SET
@@ -890,10 +1045,10 @@ fn resume_applies_permission_mode_and_validates_wire_params() {
         "name",
         "danger-full-access",
     );
-    let resume = position(
-        AGENT,
-        fr_wire::services::agent::METHOD_RESUME,
-        "sessionId",
+    let open = position(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_SESSION_RESUME,
+        "id",
         "saved",
     );
     let set = position(
@@ -902,11 +1057,19 @@ fn resume_applies_permission_mode_and_validates_wire_params() {
         "session",
         "saved",
     );
-    assert!(
-        resolve < resume && resume < set,
-        "resolve, resume, then set: {recorded:?}"
+    let resume = position(
+        AGENT,
+        fr_wire::services::agent::METHOD_RESUME,
+        "sessionId",
+        "saved",
     );
+    assert!(
+        resolve < open && open < set && set < resume,
+        "resolve, preopen, set, then resume-attach: {recorded:?}"
+    );
+    assert_eq!(recorded[open].2["id"], json!("saved"));
     assert_eq!(recorded[set].2["name"], json!("danger-full-access"));
+    assert_eq!(recorded[resume].2["preopened"], json!(true));
 }
 
 /// The wire-boundary refusals never open history.
@@ -969,13 +1132,13 @@ fn assert_failed_preset_write_is_retryable(server: &Server, calls: &Calls) {
         .expect("a failed preset write leaves the session retryable");
     let recorded = calls.lock().expect("calls lock").clone();
     let disposed = recorded.iter().any(|(service, method, payload)| {
-        service == AGENT
-            && *method == fr_wire::services::agent::METHOD_DISPOSE
-            && payload["sessionId"] == json!("broken")
+        service == fr_wire::services::session_persistence::SERVICE_NAME
+            && *method == fr_wire::services::session_persistence::METHOD_SESSION_DISPOSE
+            && payload["id"] == json!("broken")
     });
     assert!(
         disposed,
-        "the failed restore disposes its Agent: {recorded:?}"
+        "the failed setup disposes its preopened session: {recorded:?}"
     );
     let resumes = recorded
         .iter()
@@ -984,7 +1147,10 @@ fn assert_failed_preset_write_is_retryable(server: &Server, calls: &Calls) {
                 && payload["sessionId"] == json!("broken")
         })
         .count();
-    assert_eq!(resumes, 2, "the retry opens the session again");
+    assert_eq!(
+        resumes, 1,
+        "the failed setup never reaches agent resume; the retry opens once"
+    );
 }
 
 /// The agentPresets service name and its selectors used by the
@@ -1453,7 +1619,19 @@ fn assert_query_command_branch(server: &Server, calls: &Calls) {
     assert_eq!(execute.2["rawInput"], json!("/plan Design"));
     assert_eq!(
         execute.2["attachments"],
-        json!([{ "type": "image", "attachment": { "id": "r1" } }])
+        json!([{
+            "type": "image",
+            "data": "AA",
+            "mediaType": "image/png",
+            "name": "p.png"
+        }])
+    );
+    assert!(
+        !recorded.iter().any(|(service, method, _)| {
+            service == fr_wire::services::attachments::SERVICE_NAME
+                && *method == fr_wire::services::attachments::METHOD_SAVE_IMAGES
+        }),
+        "the SDK leaves command image admission to the commands executor"
     );
     let followed = recorded.iter().any(|(service, method, _)| {
         service == AGENT && *method == fr_wire::services::agent::METHOD_FOLLOWUP

@@ -119,6 +119,7 @@ impl ApprovalService {
                     reason: optional_word(&request, "reason")?,
                     subject: optional_word(&request, "subject")?,
                     display_reason: request.get("display_reason").cloned(),
+                    token: request.get("token").and_then(Value::as_u64),
                 };
                 let outcome = self.domain.request(&ask)?;
                 json!({ "outcome": outcome.as_str() })

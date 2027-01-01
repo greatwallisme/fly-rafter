@@ -114,7 +114,7 @@ fn the_name_path_helpers_match_the_dsh_shapes() {
 
 #[test]
 fn select_model_records_and_confirms_the_choice_for_a_resident_child() {
-    let (seams, manager) = crate::manager_tests::harness(crate::manager::Config {
+    let (seams, manager) = crate::manager_tests::harness(Config {
         max_depth: 1,
         max_active: 8,
     });
@@ -182,7 +182,7 @@ fn select_model_records_and_confirms_the_choice_for_a_resident_child() {
 
 #[test]
 fn select_model_validates_the_route_and_reports_persistence_failures() {
-    let (seams, manager) = crate::manager_tests::harness(crate::manager::Config {
+    let (seams, manager) = crate::manager_tests::harness(Config {
         max_depth: 1,
         max_active: 8,
     });
@@ -219,7 +219,7 @@ fn select_model_validates_the_route_and_reports_persistence_failures() {
 
 #[test]
 fn list_models_reads_the_llm_catalog_seam() {
-    let (seams, manager) = crate::manager_tests::harness(crate::manager::Config {
+    let (seams, manager) = crate::manager_tests::harness(Config {
         max_depth: 1,
         max_active: 8,
     });
@@ -238,7 +238,7 @@ fn list_models_reads_the_llm_catalog_seam() {
 
 #[test]
 fn select_model_by_user_checks_the_provider_catalog() {
-    let (seams, manager) = crate::manager_tests::harness(crate::manager::Config {
+    let (seams, manager) = crate::manager_tests::harness(Config {
         max_depth: 1,
         max_active: 8,
     });
@@ -284,5 +284,45 @@ fn select_model_by_user_checks_the_provider_catalog() {
     assert!(
         error.message.contains("does not list model \"unlisted\""),
         "{error}"
+    );
+}
+
+/// The tree-work probe follows the dsh `waitForTreeWork` shape: an
+/// unsettled failed/idle child is still work until its settlement
+/// removes it, and an ordinary member (a resident child) answers false
+/// while the root keeps reporting the tree's work.
+#[test]
+fn tree_work_probe_waits_for_failed_or_unsettled_children_and_ignores_members() {
+    let (seams, manager) = harness(Config {
+        max_depth: 2,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let child = manager
+        .start_local(&spawn_request("research"))
+        .expect("the child starts");
+    // The child is resident and unsettled (its idle status has not been
+    // settled yet): the tree still has work to join.
+    assert!(
+        manager.descendants_progressing("parent-1"),
+        "an unsettled local child counts as tree work"
+    );
+    // An idle failure retains the child until its settlement claims it.
+    manager.observe_error(&child.child_id);
+    assert!(
+        manager.descendants_progressing("parent-1"),
+        "a failed idle child awaiting settlement still counts as tree work"
+    );
+    // The child itself is an ordinary member, not a tree root.
+    assert!(
+        !manager.descendants_progressing(&child.child_id),
+        "an ordinary member answers false like the dsh waitForTreeWork root check"
+    );
+    // Settling the child removes the residency epoch: the root has no
+    // work left.
+    manager.settle_child(&child.child_id);
+    assert!(
+        !manager.descendants_progressing("parent-1"),
+        "settled children stop reporting work"
     );
 }

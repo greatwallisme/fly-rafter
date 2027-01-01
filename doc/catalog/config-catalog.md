@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 72.
+Plugins: 73.
 
 ## `fr-acp`
 
@@ -478,6 +478,14 @@ Plugins: 72.
 | `startup-wait-ms` | integer 或 null 或 表达式（!!js） | 否 | 0 | — | Longest initialize wait, in milliseconds, for startup work (MCP first connections) that finishes after Loader settlement; 0 skips it. |
 | `agent-presets` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Compose SDK Sessions from the agent preset registry (the sdk-preset profile enables it). |
 | `profile` | string 或 null 或 表达式（!!js） | 否 | sdk | — | Profile name rendered in the SDK help and diagnostics (the sdk-preset bundle sets sdk-preset). |
+
+## `fr-sdk-answerer`
+
+- 配置行 id：`sdk-answerer`
+- 出现于 profile：`sdk`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
 ## `fr-session-auto-resume`
 

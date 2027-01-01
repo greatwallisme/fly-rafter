@@ -705,7 +705,7 @@ impl ApprovalSeam for WireApprovalSeam {
         let payload = serde_json::json!({
             "agent": agent,
             "tool_name": exec.name,
-            "call_id": exec.call_id.as_str(),
+            "call_id": exec.call_id.as_str(), "token": exec.token,
             "reason": reason,
             "display_reason": display_reason.map(|text| serde_json::json!({ "en": text })),
         });

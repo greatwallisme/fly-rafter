@@ -30,6 +30,7 @@ pub mod inbox;
 pub mod mcp;
 pub mod message;
 pub mod outbound;
+pub mod sdk;
 pub mod services;
 pub mod session_read;
 pub mod session_search;

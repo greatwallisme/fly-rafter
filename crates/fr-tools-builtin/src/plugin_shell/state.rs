@@ -447,7 +447,7 @@ impl BuiltinState {
         let answerers = Arc::new(crate::user_questions::Answerers::new());
         let ask_answerers = Arc::clone(&answerers);
         let ask = crate::interaction_tools::InteractionState::production_ask_with(
-            move |agent, questions| answer_via_endpoints(link, &ask_answerers, agent, questions),
+            move |request| answer_via_endpoints(link, &ask_answerers, request),
             move |agent| !crate::plugin_shell::goal_and_plan::session_is_subagent(link, agent),
         );
         let plans = Arc::new(crate::plan_controller::PlanController::new(Box::new(

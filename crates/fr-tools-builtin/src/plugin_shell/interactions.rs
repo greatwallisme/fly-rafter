@@ -30,6 +30,7 @@ pub(super) fn ask_request_of(request: &Value) -> Result<crate::user_questions::A
             .get("aborted")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        token: request.get("token").and_then(Value::as_u64),
     })
 }
 
@@ -66,8 +67,8 @@ pub(super) fn serve_user_questions(
             let request: Value = serde_json::from_slice(payload)
                 .map_err(|error| format!("ask payload must be JSON: {error}"))?;
             let ask = ask_request_of(&request)?;
-            let answerer = |agent: Option<&str>, items: &[crate::user_questions::Question]| {
-                answer_via_endpoints(state.link, &state.answerers, agent, items)
+            let answerer = |request: &crate::user_questions::AskRequest| {
+                answer_via_endpoints(state.link, &state.answerers, request)
             };
             let (caller_live, caller_root) =
                 super::goal_and_plan::ask_caller_seams(state.link, ask.agent.as_deref());

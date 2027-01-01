@@ -103,8 +103,12 @@ pub mod mcp_manager {
     pub const METHOD_REGISTER: u32 = 5;
     /// Remove one plugin-owned server (`{name}` → `{}`).
     pub const METHOD_UNREGISTER: u32 = 6;
-    /// The names still in their first connection attempt (`{}` →
-    /// `{pending: [String]}`).
+    /// The names still in their first connection attempt (`{}` or
+    /// `{timeoutMs?}` → `{pending: [String]}`).
+    ///
+    /// With `timeoutMs` the provider parks until the list clears, the
+    /// budget expires, or its activation stops (the dsh
+    /// `whenSettled(signal)` native wait).
     pub const METHOD_WHEN_SETTLED: u32 = 7;
     /// Drop every registration owned by one activation (`{owner}`; the ABI
     /// v8 `watch` delivery target).

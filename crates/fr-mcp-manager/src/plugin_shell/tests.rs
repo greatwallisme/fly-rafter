@@ -175,6 +175,89 @@ fn list_status_and_when_settled_answer_from_the_manager_state() {
 }
 
 #[test]
+fn when_settled_waits_natively_and_validates_the_timeout() {
+    use std::time::{Duration, Instant};
+    let entry = crate::config::parse_entry(
+        "slow",
+        &json!({ "transport": "stdio", "command": "npx", "enabled": true }),
+    )
+    .expect("entry");
+    let mut inner = Inner::default();
+    inner
+        .entries
+        .insert("slow".to_owned(), EntrySlot { entry, owner: None });
+    let host = fr_wire::vtable::inert_host_exports();
+    let state = ShellState {
+        link: fr_host_link::HostLink::new(host),
+        host,
+        inner: Arc::new(Mutex::new(inner)),
+        lifecycle: Mutex::new(()),
+    };
+    let error = dispatch(
+        &state,
+        fr_wire::services::mcp_manager::METHOD_WHEN_SETTLED,
+        br#"{"timeoutMs":"soon"}"#,
+    )
+    .expect_err("bad timeoutMs");
+    assert!(
+        error.contains("timeoutMs must be an integer between 0 and 2147483647"),
+        "{error}"
+    );
+    let immediate = dispatch(
+        &state,
+        fr_wire::services::mcp_manager::METHOD_WHEN_SETTLED,
+        b"{}",
+    )
+    .expect("immediate");
+    assert_eq!(immediate, json!({ "pending": ["slow"] }));
+
+    // A parked wait wakes when a status change publishes before the budget.
+    let inner = Arc::clone(&state.inner);
+    let notifier = std::thread::spawn(move || {
+        let (_ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let _ = ready_rx.recv_timeout(Duration::from_millis(20));
+        let mut guard = inner.lock().expect("inner lock");
+        publish_status(
+            &mut guard,
+            "slow",
+            &json!({ "state": "connected", "toolCount": 1, "connectedAt": 1 }),
+        );
+    });
+    let started = Instant::now();
+    let settled = dispatch(
+        &state,
+        fr_wire::services::mcp_manager::METHOD_WHEN_SETTLED,
+        br#"{"timeoutMs":2000}"#,
+    )
+    .expect("waited");
+    notifier.join().expect("notifier");
+    assert_eq!(settled, json!({ "pending": [] }));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the wait woke on the status change, not the full budget"
+    );
+
+    // An expired budget answers the unresolved roster.
+    let mut inner = Inner::default();
+    let entry = crate::config::parse_entry(
+        "slow",
+        &json!({ "transport": "stdio", "command": "npx", "enabled": true }),
+    )
+    .expect("entry");
+    inner
+        .entries
+        .insert("slow".to_owned(), EntrySlot { entry, owner: None });
+    *state.inner.lock().expect("inner lock") = inner;
+    let timed = dispatch(
+        &state,
+        fr_wire::services::mcp_manager::METHOD_WHEN_SETTLED,
+        br#"{"timeoutMs":30}"#,
+    )
+    .expect("timed");
+    assert_eq!(timed, json!({ "pending": ["slow"] }));
+}
+
+#[test]
 fn routing_passes_non_owned_frames_through() {
     let state = state_with_disabled();
     let frame = br#"{"server":"other","kind":"execute","frame":{},"session":null}"#;

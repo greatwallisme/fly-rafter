@@ -72,6 +72,7 @@ members = [
     "crates/fr-commands",
     "crates/fr-tui",
     "crates/fr-sdk",
+    "crates/fr-sdk-answerer",
     "crates/fr-credentials",
     "crates/fr-credentials-local",
     "crates/fr-lsp",

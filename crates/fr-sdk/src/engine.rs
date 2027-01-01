@@ -337,6 +337,9 @@ impl Engine {
             let line = match self.inbound.next_line(&self.stop) {
                 Ok(Some(line)) => line,
                 Ok(None) => {
+                    if !self.stop.load(Ordering::Acquire) {
+                        self.server.note_process_event("stdin closed");
+                    }
                     self.shutdown();
                     return 0;
                 }

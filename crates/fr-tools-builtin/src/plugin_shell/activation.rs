@@ -464,6 +464,12 @@ pub(super) unsafe extern "C" fn teardown(handle: *mut c_void) {
     if let Some(terminals) = state.tools.seams().terminals() {
         state.tools.persistent_shells().dispose(terminals);
     }
+    // The goals provider's disposal edge (the dsh inject-effect
+    // callback): active goal queries finish as unavailable instead of
+    // hanging for an event that can no longer arrive.
+    let _ = state
+        .link
+        .emit(fr_wire::services::events::EVENT_GOALS_UNAVAILABLE, b"{}");
     drop(state);
 }
 

@@ -147,6 +147,11 @@ pub(super) struct ResumeRequest {
     /// logged request header's explicit effort.
     #[serde(default)]
     pub(super) selection_recorded: bool,
+    /// Whether the caller already resumed the session in persistence and
+    /// applied its setup (the pre-publish permission preset window); the
+    /// arm attaches the driver without a second `session-resume`.
+    #[serde(default)]
+    pub(super) preopened: bool,
 }
 
 /// The shell's activation state.

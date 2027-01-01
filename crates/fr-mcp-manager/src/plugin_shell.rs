@@ -8,8 +8,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use fr_host_link::HostLink;
@@ -118,7 +118,7 @@ struct EntrySlot {
 }
 
 /// The mutable manager state.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Inner {
     entries: BTreeMap<String, EntrySlot>,
     connections: BTreeMap<String, Arc<Connection>>,
@@ -130,6 +130,29 @@ struct Inner {
     /// Monotonic list watermark: every status, entry, or failure change bumps
     /// it so `watch` polls coalesce unread changes into one snapshot.
     version: u64,
+    /// Wakes a blocked `when-settled` wait on every state change.
+    cv: Arc<Condvar>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            connections: BTreeMap::new(),
+            statuses: BTreeMap::new(),
+            failures: BTreeMap::new(),
+            version: 0,
+            cv: Arc::new(Condvar::new()),
+        }
+    }
+}
+
+impl Inner {
+    /// Advances the watch watermark and wakes every `when-settled` waiter.
+    fn touch(&mut self) {
+        self.version = self.version.saturating_add(1);
+        self.cv.notify_all();
+    }
 }
 
 impl std::fmt::Debug for ShellState {
@@ -160,6 +183,15 @@ impl ShellState {
         self.lifecycle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether this activation is still live (a missing/unsupported probe
+    /// stays conservative and reports alive).
+    fn activation_alive(&self) -> bool {
+        self.link
+            .self_activation()
+            .and_then(|id| self.link.activation_alive(id))
+            .is_none_or(|alive| alive)
     }
 }
 
@@ -223,7 +255,7 @@ fn publish_status(guard: &mut Inner, name: &str, status: &Value) -> bool {
         return false;
     }
     guard.statuses.insert(name.to_owned(), status.clone());
-    guard.version = guard.version.saturating_add(1);
+    guard.touch();
     true
 }
 
@@ -250,7 +282,7 @@ fn settle_dispose(guard: &mut Inner, name: &str, result: &CloseResult) -> Option
         return Some(existing);
     }
     if guard.statuses.remove(name).is_some() {
-        guard.version = guard.version.saturating_add(1);
+        guard.touch();
     }
     None
 }
@@ -433,7 +465,7 @@ fn restart(state: &ShellState, request: &Value) -> Result<Value, String> {
         }
         let existing = guard.connections.remove(name);
         if existing.is_some() {
-            guard.version = guard.version.saturating_add(1);
+            guard.touch();
         }
         existing
     };
@@ -553,7 +585,7 @@ fn register(state: &ShellState, request: &Value) -> Result<Value, String> {
         guard
             .entries
             .insert(name.to_owned(), EntrySlot { entry, owner });
-        guard.version = guard.version.saturating_add(1);
+        guard.touch();
     }
     mount(&state.inner, state.link, state.host, name);
     Ok(json!({}))
@@ -576,7 +608,7 @@ fn unregister(state: &ShellState, request: &Value) -> Result<Value, String> {
         }
         guard.entries.remove(name);
         guard.statuses.remove(name);
-        guard.version = guard.version.saturating_add(1);
+        guard.touch();
         guard.connections.remove(name)
     };
     if let Some(close) = dispose(connection) {
@@ -591,26 +623,62 @@ fn unregister(state: &ShellState, request: &Value) -> Result<Value, String> {
     Ok(json!({}))
 }
 
-/// The `when-settled` arm.
-fn when_settled(state: &ShellState) -> Value {
-    let pending: Vec<String> = {
-        let guard = state.lock();
-        guard
-            .entries
-            .iter()
-            .filter(|(name, slot)| {
-                let status = guard
-                    .statuses
-                    .get(*name)
-                    .cloned()
-                    .unwrap_or_else(|| default_status(slot.entry.enabled));
-                status.get("state").and_then(Value::as_str) == Some("connecting")
-                    && status.get("attempt").and_then(Value::as_u64) == Some(0)
-            })
-            .map(|(name, _slot)| name.clone())
-            .collect()
+/// The names still in their first connection attempt.
+fn pending_names(guard: &Inner) -> Vec<String> {
+    guard
+        .entries
+        .iter()
+        .filter(|(name, slot)| {
+            let status = guard
+                .statuses
+                .get(*name)
+                .cloned()
+                .unwrap_or_else(|| default_status(slot.entry.enabled));
+            status.get("state").and_then(Value::as_str) == Some("connecting")
+                && status.get("attempt").and_then(Value::as_u64) == Some(0)
+        })
+        .map(|(name, _slot)| name.clone())
+        .collect()
+}
+
+/// The `when-settled` arm: answers the names still in their first
+/// attempt; with `timeoutMs` it parks on the state condvar until the list
+/// clears or the budget expires (the native wait the dsh `whenSettled`
+/// signal provides). A dead activation leaves the wait early so teardown
+/// never pins on an exhausted timeout.
+fn when_settled(state: &ShellState, request: &Value) -> Result<Value, String> {
+    let timeout_ms = match request.get("timeoutMs") {
+        None | Some(Value::Null) => 0,
+        Some(value) => value
+            .as_u64()
+            .filter(|ms| *ms <= 2_147_483_647)
+            .ok_or_else(|| {
+                "mcpManager when-settled timeoutMs must be an integer between 0 and 2147483647"
+                    .to_owned()
+            })?,
     };
-    json!({ "pending": pending })
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let slice = Duration::from_millis(100);
+    let mut guard = state.lock();
+    loop {
+        let pending = pending_names(&guard);
+        if pending.is_empty() || timeout_ms == 0 {
+            return Ok(json!({ "pending": pending }));
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(json!({ "pending": pending }));
+        }
+        if !state.activation_alive() {
+            return Ok(json!({ "pending": pending }));
+        }
+        let wait = (deadline - now).min(slice);
+        let cv = Arc::clone(&guard.cv);
+        let (next, _timeout) = cv
+            .wait_timeout(guard, wait)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard = next;
+    }
 }
 
 /// The `release-by-owner` arm (the ABI v8 `watch` delivery).
@@ -632,7 +700,7 @@ fn release_by_owner(state: &ShellState, request: &Value) -> Result<Value, String
         for name in names {
             guard.entries.remove(&name);
             guard.statuses.remove(&name);
-            guard.version = guard.version.saturating_add(1);
+            guard.touch();
             if let Some(connection) = guard.connections.remove(&name) {
                 connections.push((name, connection));
             }
@@ -727,7 +795,7 @@ fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Value, St
         wire::METHOD_PROBE => probe(state, &request),
         wire::METHOD_REGISTER => register(state, &request),
         wire::METHOD_UNREGISTER => unregister(state, &request),
-        wire::METHOD_WHEN_SETTLED => Ok(when_settled(state)),
+        wire::METHOD_WHEN_SETTLED => when_settled(state, &request),
         wire::METHOD_RELEASE_BY_OWNER => release_by_owner(state, &request),
         wire::METHOD_WATCH_OPEN => Ok(watch_open(state)),
         wire::METHOD_WATCH_POLL => watch_poll(state, &request),

@@ -7,17 +7,15 @@
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-sdk";
 
+/// Startup method: begin one answerer ask (the answerer activation's
+/// non-blocking handshake).
+pub use fr_wire::sdk::STARTUP_METHOD_ANSWER_BEGIN;
+/// Startup method: cancel one pending answerer ask.
+pub use fr_wire::sdk::STARTUP_METHOD_ANSWER_CANCEL;
+/// Startup method: poll one pending answerer ask.
+pub use fr_wire::sdk::STARTUP_METHOD_ANSWER_POLL;
 /// The provided startup service (the host's entry-facts relay target).
-pub const PROVIDED_STARTUP: &str = "sdk-startup";
-
-/// The provided answerer service (the approval/user-questions chain
-/// endpoint face).
-pub const PROVIDED_ANSWERER: &str = "sdk-answerer";
-
-/// Answerer method: one approval asker call.
-pub const ANSWERER_METHOD_APPROVAL: u32 = 10;
-/// Answerer method: one user-question asker call.
-pub const ANSWERER_METHOD_QUESTION: u32 = 11;
+pub use fr_wire::sdk::STARTUP_SERVICE as PROVIDED_STARTUP;
 
 /// Startup method: shell metadata echo.
 pub const STARTUP_METHOD_DESCRIBE: u32 = 0;
@@ -43,6 +41,8 @@ pub const LISTEN_ID_SUBAGENT_END: u32 = 5;
 pub const LISTEN_ID_SESSION_DISPOSED: u32 = 6;
 /// The descriptor `listen` id of `goal/activation-changed`.
 pub const LISTEN_ID_GOAL_ACTIVATION: u32 = 7;
+/// The descriptor `listen` id of `goals/unavailable`.
+pub const LISTEN_ID_GOALS_UNAVAILABLE: u32 = 8;
 
 /// The JSON-RPC request method names (the dsh `HarnessSdkRequestMap`
 /// wire vocabulary, verbatim).
@@ -113,12 +113,13 @@ pub fn usage(profile: &str) -> String {
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-sdk\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[\"sdk-startup\",\"sdk-answerer\"],\"inject\":[\"agent\",",
+    "\",\"provide\":[\"sdk-startup\"],\"inject\":[\"agent\",",
     "\"working-directory\",\"attachments\",\"llm\",\"subagents\",\"time-context\",",
     "\"commands\",\"permission-presets\",\"session-persistence\",\"mcpManager\",",
-    "\"goals\",\"approval\",\"user-questions\",\"agentPresets\"],\"listen\":{",
+    "\"goals\",\"agentPresets\"],\"listen\":{",
     "\"session/event\":1,\"agent/error\":2,\"agent/status\":3,\"subagent/start\":4,",
-    "\"subagent/end\":5,\"session/disposed\":6,\"goal/activation-changed\":7}}"
+    "\"subagent/end\":5,\"session/disposed\":6,\"goal/activation-changed\":7,",
+    "\"goals/unavailable\":8}}"
 )
 .as_bytes();
 
@@ -137,10 +138,7 @@ mod tests {
     fn descriptor_pins_the_provider_face_injections_and_listeners() {
         let parsed: Value = serde_json::from_slice(descriptor_bytes()).expect("descriptor");
         assert_eq!(parsed["name"], "fr-sdk");
-        assert_eq!(
-            parsed["provide"],
-            serde_json::json!(["sdk-startup", "sdk-answerer"])
-        );
+        assert_eq!(parsed["provide"], serde_json::json!(["sdk-startup"]));
         assert_eq!(
             parsed["inject"],
             serde_json::json!([
@@ -155,8 +153,6 @@ mod tests {
                 "session-persistence",
                 "mcpManager",
                 "goals",
-                "approval",
-                "user-questions",
                 "agentPresets"
             ])
         );
@@ -169,7 +165,8 @@ mod tests {
                 "subagent/start": 4,
                 "subagent/end": 5,
                 "session/disposed": 6,
-                "goal/activation-changed": 7
+                "goal/activation-changed": 7,
+                "goals/unavailable": 8
             })
         );
     }

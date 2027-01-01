@@ -22,6 +22,7 @@ pub mod codec;
 pub mod config;
 pub mod content;
 pub mod engine;
+pub mod instant;
 pub mod link;
 pub mod notify;
 pub mod outbound;

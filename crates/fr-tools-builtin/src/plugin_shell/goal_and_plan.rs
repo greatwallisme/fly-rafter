@@ -189,10 +189,16 @@ pub(super) fn session_is_subagent(link: HostLink, session: &str) -> bool {
 pub(super) fn answer_via_endpoints(
     link: HostLink,
     answerers: &crate::user_questions::Answerers,
-    agent: Option<&str>,
-    questions: &[crate::user_questions::Question],
+    request: &crate::user_questions::AskRequest,
 ) -> Result<Value, crate::user_questions::UserQuestionError> {
-    let payload = serde_json::to_vec(&json!({ "questions": questions, "agent": agent }))
+    let mut document = json!({
+        "questions": request.questions,
+        "agent": request.agent,
+    });
+    if let Some(token) = request.token {
+        document["token"] = json!(token);
+    }
+    let payload = serde_json::to_vec(&document)
         .map_err(|_error| crate::user_questions::UserQuestionError::no_provider())?;
     for endpoint in answerers.endpoints() {
         let Ok(reply) = link.require(&endpoint.service, endpoint.method, &payload) else {

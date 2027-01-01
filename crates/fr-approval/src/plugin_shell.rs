@@ -135,7 +135,7 @@ impl WireAnswerer {
 
 impl Answerer for WireAnswerer {
     fn answer(&self, ask: &ApprovalAsk) -> Result<Answer, String> {
-        let payload = json!({
+        let mut payload = json!({
             "agent": ask.agent,
             "tool_name": ask.tool_name,
             "call_id": ask.call_id,
@@ -143,6 +143,9 @@ impl Answerer for WireAnswerer {
             "subject": ask.subject,
             "display_reason": ask.display_reason,
         });
+        if let Some(token) = ask.token {
+            payload["token"] = json!(token);
+        }
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("approval answerer encode failed: {error}"))?;
         let reply = self
@@ -899,6 +902,95 @@ mod tests {
         assert!(
             RowConfig::parse(br#"{"policy":7}"#).is_err(),
             "a non-string policy refuses"
+        );
+    }
+
+    /// The endpoint payload forwards the asking tool's execution token
+    /// when present (the SDK answerer's per-tool abort probe) and omits
+    /// it when absent (non-tool asks).
+    #[test]
+    fn wire_answerer_payload_carries_the_tool_token() {
+        #[derive(Debug, Default)]
+        struct CaptureHost {
+            calls: Mutex<Vec<Outbound>>,
+        }
+        unsafe extern "C" fn capture_require(
+            host: *mut std::ffi::c_void,
+            service: *const u8,
+            service_len: usize,
+            method: u32,
+            in_data: *const u8,
+            in_len: usize,
+            out: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // SAFETY: the handle is the leaked CaptureHost the test owns.
+            let host = unsafe { &*host.cast::<CaptureHost>() };
+            // SAFETY: the name buffer is valid for service_len.
+            let service = String::from_utf8_lossy(unsafe {
+                fr_host_link::read_host_slice(service, service_len)
+            })
+            .into_owned();
+            let payload: Value = if in_len == 0 || in_data.is_null() {
+                Value::Null
+            } else {
+                // SAFETY: in_len bytes readable per the host contract.
+                serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
+                    .unwrap_or(Value::Null)
+            };
+            host.calls.lock().expect("calls").push(Outbound {
+                service,
+                method,
+                payload,
+            });
+            let reply = br#"{"answer":"allowed-once"}"#;
+            // SAFETY: host out-buffer contract.
+            if unsafe { dougong_abi::write_out(reply, out, cap, out_len) } {
+                dougong_abi::STATUS_OK
+            } else {
+                dougong_abi::STATUS_CAPACITY
+            }
+        }
+        let host = Box::leak(Box::new(CaptureHost::default()));
+        let mut exports = fr_wire::vtable::inert_host_exports();
+        exports.host_handle = std::ptr::from_ref(host)
+            .cast::<std::ffi::c_void>()
+            .cast_mut();
+        exports.require = capture_require;
+        let answerer = super::WireAnswerer::for_endpoint(
+            super::HostLink::new(exports),
+            crate::service::AnswererEndpoint {
+                service: "sdk-answerer".to_owned(),
+                method: 10,
+            },
+        );
+        let ask = |token| crate::ApprovalAsk {
+            agent: "s1".to_owned(),
+            tool_name: "bash".to_owned(),
+            call_id: Some("call-1".to_owned()),
+            reason: None,
+            subject: None,
+            display_reason: None,
+            token,
+        };
+        let answer = crate::Answerer::answer(answerer.as_ref(), &ask(Some(7)))
+            .expect("the answerer replies");
+        assert_eq!(
+            answer,
+            crate::Answer::Final(crate::ApprovalOutcome::AllowedOnce)
+        );
+        let _ = crate::Answerer::answer(answerer.as_ref(), &ask(None)).expect("reply");
+        let calls = host.calls.lock().expect("calls").clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].service, "sdk-answerer");
+        assert_eq!(calls[0].method, 10);
+        assert_eq!(calls[0].payload["call_id"], json!("call-1"));
+        assert_eq!(calls[0].payload["token"], json!(7));
+        assert_eq!(
+            calls[1].payload.get("token"),
+            None,
+            "a non-tool ask keeps the historical payload shape"
         );
     }
 

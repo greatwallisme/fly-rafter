@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 /// bundle's rows plus the manifest facility rows).
 const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr_sdk",
+    "fr_sdk_answerer",
     "fr_agent_loop",
     "fr_session",
     "fr_subagent",
@@ -736,6 +737,30 @@ data: {"type":"message_stop"}
     assert_eq!(status.code(), Some(0), "the process exits zero");
 }
 
+/// While the answerer waits for the client's decision, the server
+/// plugin's instance lock stays free: another client request answers
+/// before the question is settled (the independent answerer activation
+/// owns the waiting endpoint call).
+fn assert_working_directory_answers_while_question_pending(client: &mut SdkClient) {
+    client.request(
+        "r-concurrent",
+        "session/working-directory/get",
+        &json!({ "sessionId": "sdk-ask" }),
+    );
+    let concurrent = client
+        .frames
+        .wait_for("the concurrent client response", |frame| {
+            frame["id"] == json!("r-concurrent") && frame.get("result").is_some()
+        });
+    let concurrent_response = SdkClient::response_of(&concurrent, "r-concurrent");
+    assert!(
+        concurrent_response["result"]["cwd"]
+            .as_str()
+            .is_some_and(|cwd| !cwd.is_empty()),
+        "{concurrent_response}"
+    );
+}
+
 /// The bidirectional answerer bridge over the real assembly: the model
 /// calls `ask_user_question`, the SDK server sends `user-question/ask`
 /// to the client, the client answers, and the tool result completes the
@@ -820,6 +845,11 @@ data: {"type":"message_stop"}
         json!("CSV"),
         "{request}"
     );
+    // While the answerer waits for the client's decision, the server
+    // plugin's instance lock stays free: another client request answers
+    // before the question is settled (the independent answerer
+    // activation owns the waiting endpoint call).
+    assert_working_directory_answers_while_question_pending(&mut client);
     client.send(&json!({
         "jsonrpc": "2.0",
         "id": request["id"],
