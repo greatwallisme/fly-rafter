@@ -1,7 +1,7 @@
 use super::{
     DriveEnd, Faces, ModelSelection, Observer, RunOutcome, RunnerDeps, Sinks, agent_settled,
-    children_progressing, create_driver, decode_read, encode, observe, project_event, read_total,
-    require, resolve_agent, summarize,
+    children_progressing, create_driver, decode_read, encode, goal_armed, observe, project_event,
+    read_total, require, resolve_agent, summarize,
 };
 use crate::adopt::assert_adoptable;
 use crate::help_text_v4::HEADLESS_HELP_V4;
@@ -39,6 +39,10 @@ pub(super) const SETTLE_BACKOFF: std::time::Duration = std::time::Duration::from
 /// there is a hiccup, not a run failure; a persistent refusal still fails
 /// the run once the budget runs out.
 pub(super) const SETTLE_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long the settle loop waits on an armed active goal whose driver has
+/// produced no bus event before treating the composition as driver-less.
+pub(super) const GOAL_SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Requests the process exit through the exit event (the plugin-to-host
 /// push face). A failed emit means the bus is already gone (the host is
@@ -184,6 +188,8 @@ pub(super) fn run_values<O: JsonSink + Clone, E: JsonSink>(
         // instead of reading as "settled" (the closing-message race).
         let mut agent_query_present = false;
         let mut children_probe_present = false;
+        let mut goal_wait_started: Option<std::time::Instant> = None;
+        let mut goal_probe_present = false;
         loop {
             if !observer.wait_turn_cycle(deps, &session_id, first, &mut sinks, err) {
                 return Ok(Some(DriveEnd::Shutdown));
@@ -218,8 +224,35 @@ pub(super) fn run_values<O: JsonSink + Clone, E: JsonSink>(
                 false
             };
             if unchanged {
+                // An armed active goal is pending work: the goal-round
+                // driver reacts to the idle edge on its own worker thread,
+                // so the runner parks briefly and re-probes instead of
+                // declaring the run complete before that round is queued
+                // (dsh's synchronous listener ordering has no such gap).
+                // Bounded so a composition without the driver still ends.
+                if goal_armed(deps, &session_id, &mut goal_probe_present) {
+                    if goal_wait_started.is_none() {
+                        goal_wait_started = Some(std::time::Instant::now());
+                    }
+                    if goal_wait_started.is_some_and(|start| start.elapsed() >= GOAL_SETTLE_BUDGET)
+                    {
+                        break;
+                    }
+                    match deps.bus.pop_wait_timeout(SETTLE_BACKOFF) {
+                        Some(event) => {
+                            observer.absorb(event, &session_id, &mut sinks, err);
+                            goal_wait_started = None;
+                            continue;
+                        }
+                        None if deps.bus.is_closed() => {
+                            return Ok(Some(DriveEnd::Shutdown));
+                        }
+                        None => continue,
+                    }
+                }
                 break;
             }
+            goal_wait_started = None;
         }
         Ok(None)
     })();

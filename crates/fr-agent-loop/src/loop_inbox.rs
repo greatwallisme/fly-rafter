@@ -403,11 +403,16 @@ impl LoopInbox {
                     .ok_or_else(|| {
                         InboxError::SpliceDecode("atomic steer removed no message".to_owned())
                     })?;
-                self.events
-                    .emit_inbox_discarded(&InboxMessagePayload { message });
+                self.events.emit_inbox_discarded(&InboxMessagePayload {
+                    session_id: self.client.session_id().to_owned(),
+                    target: committed.target,
+                    message,
+                });
             }
             for message in &committed.inserted {
                 self.events.emit_inbox_inserted(&InboxMessagePayload {
+                    session_id: self.client.session_id().to_owned(),
+                    target: committed.target,
                     message: message.clone(),
                 });
             }
@@ -458,12 +463,16 @@ impl LoopInbox {
         if discard_removed {
             for message in &removed {
                 self.events.emit_inbox_discarded(&InboxMessagePayload {
+                    session_id: self.client.session_id().to_owned(),
+                    target,
                     message: message.clone(),
                 });
             }
         }
         for message in &committed.inserted {
             self.events.emit_inbox_inserted(&InboxMessagePayload {
+                session_id: self.client.session_id().to_owned(),
+                target,
                 message: message.clone(),
             });
         }

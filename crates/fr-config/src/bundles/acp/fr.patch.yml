@@ -204,6 +204,11 @@
       config:
         provider: spawn
         interrupt: false
+    # Automatic same-session goal continuation (the dsh base
+    # `goal-round-driver` row, 1:1): an armed active goal keeps running
+    # rounds while the agent is idle.
+    - id: goal-round-driver
+      name: fr-goal-round-driver
     # The runtime MCP mount face (Q11A): one single-instance plugin owns
     # every ACP session's dynamic connections.
     - id: mcp-mount

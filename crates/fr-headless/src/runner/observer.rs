@@ -163,6 +163,49 @@ pub(super) fn agent_settled(deps: &RunnerDeps, session_id: &str, present: &mut b
         .is_ok_and(|value| value.status == AgentStatus::Idle && !value.scheduled)
 }
 
+/// Whether the session's current goal is active and armed (the goal-round
+/// driver's continuation obligation). A missing service, refusal, or
+/// malformed reply holds the wait when the service is present (bounded by
+/// the caller's budget); an absent service reads as no pending goal.
+pub(super) fn goal_armed(deps: &RunnerDeps, session_id: &str, present: &mut bool) -> bool {
+    let Ok(payload) = encode(&serde_json::json!({ "agent": session_id }), "goal probe") else {
+        return true;
+    };
+    let Ok(reply) = require(
+        deps,
+        fr_wire::services::goals::SERVICE_NAME,
+        fr_wire::services::goals::METHOD_GET,
+        &payload,
+    ) else {
+        // A present service whose query fails transiently holds the wait
+        // (the agent_settled latch); an absent service means no goals.
+        if *present {
+            return true;
+        }
+        *present = service_present(
+            deps,
+            fr_wire::services::goals::SERVICE_NAME,
+            fr_wire::services::goals::METHOD_DESCRIBE,
+        );
+        return *present;
+    };
+    *present = true;
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&reply) else {
+        return true;
+    };
+    if value.get("error").is_some() {
+        return true;
+    }
+    value
+        .pointer("/goal/phase")
+        .and_then(serde_json::Value::as_str)
+        == Some("active")
+        && value
+            .pointer("/goal/activation")
+            .and_then(serde_json::Value::as_str)
+            == Some("armed")
+}
+
 /// Whether the named service answers its describe face (the capability
 /// probe behind the fence's fail-soft legs: only an ABSENT service reads
 /// as "nothing to wait for"; a present service whose query errors

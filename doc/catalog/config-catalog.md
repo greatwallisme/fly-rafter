@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 70.
+Plugins: 71.
 
 ## `fr-acp`
 
@@ -204,6 +204,14 @@ Plugins: 70.
 - dump 状态：`schema`
 
 该行的 schema 无顶层属性。
+
+## `fr-goal-round-driver`
+
+- 配置行 id：`goal-round-driver`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
 ## `fr-headless`
 

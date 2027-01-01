@@ -79,6 +79,7 @@ members = [
     "crates/fr-lsp-stdio",
     "crates/fr-worktree",
     "crates/fr-tool-worktree",
+    "crates/fr-goal-round-driver",
     "crates/fr-hook-protocol",
     "crates/fr-hooks-claude-code",
     "crates/fr-hooks-codex",
@@ -242,6 +243,7 @@ fr-commands = { path = "crates/fr-commands" }
 fr-tui = { path = "crates/fr-tui" }
 fr-worktree = { path = "crates/fr-worktree" }
 fr-tool-worktree = { path = "crates/fr-tool-worktree" }
+fr-goal-round-driver = { path = "crates/fr-goal-round-driver" }
 fr-hook-protocol = { path = "crates/fr-hook-protocol" }
 fr-hooks-claude-code = { path = "crates/fr-hooks-claude-code" }
 fr-hooks-codex = { path = "crates/fr-hooks-codex" }

@@ -219,6 +219,11 @@
       config:
         provider: spawn
         interrupt: false
+    # Automatic same-session goal continuation (the dsh base
+    # `goal-round-driver` row, 1:1): an armed active goal keeps running
+    # rounds while the agent is idle.
+    - id: goal-round-driver
+      name: fr-goal-round-driver
     # The sdk-entry row (Q1A, decision 48): max-tokens-as-success maps the
     # FR_MAX_TOKENS_AS_SUCCESS environment variable the shipped way —
     # unset -> jsonParse('true') -> true, a given value -> jsonParse(value)

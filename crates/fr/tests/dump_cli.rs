@@ -474,6 +474,9 @@ fn default_assembly_matches_the_frozen_m1_manifest() {
             // its web presets (PRD 19.2 条 82).
             "time-context",
             "subagent",
+            // The automatic same-session goal continuation (the dsh base
+            // `goal-round-driver` row).
+            "goal-round-driver",
             "headless-entry",
         ],
         "the default assembly id set is the frozen M1 manifest (PRD 19.2 item 45)"

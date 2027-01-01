@@ -211,9 +211,17 @@ pub struct InboxClaimedPayload {
 }
 
 /// The `agent/inbox/inserted` and `agent/inbox/discarded` payload.
+///
+/// The wire names the session (the dsh payload carries the agent subject
+/// itself; the honest serialization names the session, matching the
+/// claimed payload).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxMessagePayload {
+    /// The session whose inbox splice produced the message edge.
+    pub session_id: String,
+    /// The pending list the splice mutated.
+    pub target: fr_wire::inbox::InboxTarget,
     /// The message the splice lifecycle event names.
     pub message: Message,
 }
@@ -1070,9 +1078,13 @@ mod tests {
         assert_eq!(value["turn"], 4);
         assert_eq!(value["message"]["id"], "msg-task");
         let inserted = InboxMessagePayload {
+            session_id: "s1".to_owned(),
+            target: fr_wire::inbox::InboxTarget::NextTurn,
             message: user_message("queued"),
         };
         let value = serde_json::to_value(&inserted).expect("serializes");
+        assert_eq!(value["sessionId"], "s1");
+        assert_eq!(value["target"], "next-turn");
         assert_eq!(value["message"]["content"][0]["text"], "queued");
         let _stream = AssistantStreamPayload {
             session_id: "s1".to_owned(),

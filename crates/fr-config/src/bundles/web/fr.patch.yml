@@ -207,6 +207,11 @@
         model-selection: true
         model-discovery: true
         interrupt: false
+    # Automatic same-session goal continuation (the dsh base
+    # `goal-round-driver` row, 1:1): an armed active goal keeps running
+    # rounds while the agent is idle.
+    - id: goal-round-driver
+      name: fr-goal-round-driver
     # The slash-command face (the web `commands.list/execute` adapters
     # require it; the tui bundle precedent, W3-c). `web-commands` adds the
     # Web-only `/export` row: dsh mounts `session-log-export` in the

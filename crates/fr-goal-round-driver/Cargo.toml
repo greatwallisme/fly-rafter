@@ -1,0 +1,27 @@
+[package]
+name = "fr-goal-round-driver"
+description = "Fly Rafter goal round driver plugin: the dsh goal-round-driver twin (automatic same-session continuation of an armed active goal)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+# Zero doctests in this crate; skipping the empty stage loses nothing.
+doctest = false
+
+[dependencies]
+fr-host-link.workspace = true
+# Kernel family edge for the C-ABI dylib artifact (PRD 4.5).
+dougong-abi.workspace = true
+fr-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

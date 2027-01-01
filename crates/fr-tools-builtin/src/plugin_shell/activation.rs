@@ -325,8 +325,7 @@ pub(super) unsafe extern "C" fn call(
         .contains(&method)
     {
         serve_plan_mode(state, method, payload)
-    } else if (fr_wire::services::goals::METHOD_DESCRIBE
-        ..=fr_wire::services::goals::METHOD_COMPLETE)
+    } else if (fr_wire::services::goals::METHOD_DESCRIBE..=fr_wire::services::goals::METHOD_BLOCK)
         .contains(&method)
     {
         serve_goal(state, method, payload)

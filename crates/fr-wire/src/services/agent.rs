@@ -470,6 +470,14 @@ pub mod goals {
     /// The selector completes the 1600 band: the service face now covers
     /// every @Remote goal method.
     pub const METHOD_COMPLETE: u32 = 1607;
+    /// Remove process-local continuation authority without changing the
+    /// durable phase or revision (dsh `goals.disarm`; `{agent}` →
+    /// `{goal: View|null}`).
+    pub const METHOD_DISARM: u32 = 1608;
+    /// Mark an active goal blocked with a policy-owned explanation (dsh
+    /// `goals.block`; `{agent, id, revision, code, message}` →
+    /// `{goal: View}`).
+    pub const METHOD_BLOCK: u32 = 1609;
 }
 
 /// The `'commands'` service face (owner crate `fr-commands`; the dsh

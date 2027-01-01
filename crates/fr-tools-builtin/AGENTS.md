@@ -52,3 +52,9 @@
 ## 0.4 对齐（Phase 9 切片 2）
 - `BodyError::tool_args`（`ToolArgsError`/`INVALID_ARGS` + `invalid arguments: ` 前缀）；bash/pwsh 未广告升级字段（含单 justification）与 `enable-run-in-background: false` 时的后台请求以 `INVALID_ARGS` 拒绝；shell 参数校验同用 `INVALID_ARGS`；write/edit/apply_patch 无沙箱后端升级字段 `INVALID_ARGS`（no sandboxing filesystem to escalate）；`read_image` 无图像路由 `ImageInputError`/`MODEL_DOES_NOT_SUPPORT_IMAGES`。
 - `tools/tests.rs`：`tools.rs` 的内联测试模块移到外部测试文件（size ratchet 下降）。
+
+## 0.4 对齐（Phase 10 goal-round-driver 挂接）
+- `Goals` 发 `goal/changed`（`GoalSeams::emit_changed`，壳层经 HostLink.emit）：负载 `{sessionId, change:{operation, ref, goal?}, initiatedBy: "host"|"model"}`；clear 无 goal；`pause_from_model` 供 `update_goal` 工具记录 model 来源（host/service pause 记 host）。
+- `Goals::disarm`（清进程内 activation、不落持久变更、仅在变化时发 `goal/activation-changed`）；wire `goals` 新增 `METHOD_DISARM=1608`、`METHOD_BLOCK=1609`（`serve_goal` 认领 1600..=1609 区间）。
+- activation pending-edge 交错处理：append 落点与捕获 offset 不一致时，读回 `[offset, landed)` 区间；仅当区间内出现另一条 `goal/change`（或读失败）才 fail-closed disarm，无关事件（如并发 session/title）交错时保留请求的 activation（fr wire append 异步窗口；dsh 同步 append 无此窗口）。
+- `goal_tools` 的 pause 动作走 `pause_from_model`。

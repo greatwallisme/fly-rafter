@@ -584,7 +584,7 @@ pub fn execute_update(
             ));
         }
         let view = if args.get("action").and_then(Value::as_str) == Some("pause") {
-            goals.pause(execution.session, &reference)
+            goals.pause_from_model(execution.session, &reference)
         } else {
             goals.resume(execution.session, &reference)
         }

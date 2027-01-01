@@ -118,6 +118,15 @@ impl crate::goal_service::GoalSeams for WireGoalSeams {
             .link
             .emit(crate::goal::ACTIVATION_CHANGED_EVENT, bytes.as_bytes());
     }
+
+    fn emit_changed(&self, session: &str, payload: &Value) {
+        let bytes = serde_json::to_string(payload)
+            .unwrap_or_else(|_| json!({ "sessionId": session }).to_string());
+        let _ = self.link.emit(
+            fr_wire::services::events::EVENT_GOAL_CHANGED,
+            bytes.as_bytes(),
+        );
+    }
 }
 
 /// Resolves the wire ask caller facts (`caller_live` from the agent
@@ -308,14 +317,7 @@ impl crate::plan_controller::PlanSeams for WirePlanSeams {
 /// The goal view's wire rendering (the durable snapshot plus the
 /// counters and activation the `/goal` status block reads).
 pub(super) fn goal_view_value(view: &crate::goal_service::GoalView) -> Value {
-    let mut value = view.snapshot.to_value();
-    if let Some(object) = value.as_object_mut() {
-        object.insert("roundsStarted".to_owned(), json!(view.rounds_started));
-        object.insert("createdAt".to_owned(), json!(view.created_at));
-        object.insert("updatedAt".to_owned(), json!(view.updated_at));
-        object.insert("activation".to_owned(), json!(view.activation.as_str()));
-    }
-    value
+    view.to_value()
 }
 
 /// One domain-error reply envelope (the structured code stays routable
@@ -426,6 +428,25 @@ pub(super) fn serve_goal(
             let reference = goal_ref_of(&request)?;
             match goals.clear(agent, &reference) {
                 Ok(_) => json!({}),
+                Err(error) => goal_error_reply(&error),
+            }
+        }
+        wire::METHOD_DISARM => match goals.disarm(agent) {
+            Ok(view) => json!({ "goal": view.as_ref().map(goal_view_value) }),
+            Err(error) => goal_error_reply(&error),
+        },
+        wire::METHOD_BLOCK => {
+            let reference = goal_ref_of(&request)?;
+            let code = request
+                .get("code")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "goal block requires a code".to_owned())?;
+            let message = request
+                .get("message")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "goal block requires a message".to_owned())?;
+            match goals.block(agent, &reference, code, message) {
+                Ok(view) => json!({ "goal": goal_view_value(&view) }),
                 Err(error) => goal_error_reply(&error),
             }
         }

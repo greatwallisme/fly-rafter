@@ -5,11 +5,11 @@
 //! M1 structural facts: the agents registry has no counterpart (the
 //! dsh `assertLive` live-identity arm is unreachable — the composition
 //! binds the caller to the live driver's session; the 16a jobs-local
-//! ruling), so the mutations fence on the session id string alone; the
+//! ruling), so the mutations fence on the session id string alone. The
 //! scoped `goal/changed` and process-local `goal/activation-changed`
-//! notifications have no M1 consumer (the driver-side subscription
-//! lands with the goal-round driver, Phase 18) and stay dropped with
-//! the dsh emit faces documented here. The activation machine keeps
+//! notifications ride the emit seam (`emit_changed` /
+//! `emit_activation_changed`, wired by the shell and consumed by the
+//! goal-round driver). The activation machine keeps
 //! the dsh semantics minus the eager listeners: runtime states start
 //! disarmed per process (the `WeakMap`-fresh shape), and the commit
 //! applies its pending edge by comparing the captured pre-append
@@ -124,6 +124,34 @@ pub trait GoalSeams: std::fmt::Debug + Send + Sync {
     /// The default arm drops the edge (the tool-body and test hosts
     /// without a bus).
     fn emit_activation_changed(&self, _session: &str, _payload: &Value) {}
+
+    /// Publishes the scoped `goal/changed` edge after one durable
+    /// mutation committed (the dsh `agentEvents(...).emit('goal/changed')`
+    /// face; fr's wire names the session and carries the origin). The
+    /// default arm drops the edge (test hosts without a bus).
+    fn emit_changed(&self, _session: &str, _payload: &Value) {}
+}
+
+/// Who initiated one goal mutation (fr extension: dsh's driver reads
+/// `agents.currentInitiator()` in-process; fr carries the origin on the
+/// `goal/changed` event so a host pause can be told from a model-tool
+/// pause inside the running turn).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GoalOrigin {
+    /// A host caller (service wire, command, web, or the round driver).
+    Host,
+    /// The model's `update_goal` tool inside its own turn.
+    Model,
+}
+
+impl GoalOrigin {
+    /// The wire word (the protocol exemption).
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Model => "model",
+        }
+    }
 }
 
 /// The cold-read log the fold consumes (the session-read face shape).
@@ -386,7 +414,16 @@ impl Goals {
             max_goal_rounds,
             blocked_reason: None,
         };
-        self.commit_snapshot(session, "create", &goal, 0, now, now, GoalActivation::Armed)
+        self.commit_snapshot(
+            session,
+            "create",
+            &goal,
+            0,
+            now,
+            now,
+            GoalActivation::Armed,
+            GoalOrigin::Host,
+        )
     }
 
     /// Edits objective and/or round cap without changing phase (dsh
@@ -419,7 +456,14 @@ impl Goals {
         if let Some(max_goal_rounds) = request.max_goal_rounds {
             goal.max_goal_rounds = resolve_max_goal_rounds(max_goal_rounds)?;
         }
-        self.commit_current(session, current, "edit", &goal, self.activation_of(session))
+        self.commit_current(
+            session,
+            current,
+            "edit",
+            &goal,
+            self.activation_of(session),
+            GoalOrigin::Host,
+        )
     }
 
     /// Pauses an active goal and disarms automatic continuation (dsh
@@ -429,14 +473,69 @@ impl Goals {
     ///
     /// The dsh `GoalError` family, verbatim.
     pub fn pause(&self, session: &str, reference: &GoalRef) -> Result<GoalView, GoalError> {
-        self.transition(
+        self.transition_with_origin(
             session,
             reference,
             "pause",
             &["active"],
             "paused",
             GoalActivation::Disarmed,
+            GoalOrigin::Host,
         )
+    }
+
+    /// Pauses an active goal from the model's `update_goal` tool (the
+    /// mutation is recorded with the `model` origin so the round driver
+    /// does not cancel the tool's own turn).
+    ///
+    /// # Errors
+    ///
+    /// The dsh `GoalError` family, verbatim.
+    pub fn pause_from_model(
+        &self,
+        session: &str,
+        reference: &GoalRef,
+    ) -> Result<GoalView, GoalError> {
+        self.transition_with_origin(
+            session,
+            reference,
+            "pause",
+            &["active"],
+            "paused",
+            GoalActivation::Disarmed,
+            GoalOrigin::Model,
+        )
+    }
+
+    /// Removes process-local continuation authority without changing the
+    /// durable phase or revision (dsh `goals.disarm`).
+    ///
+    /// # Errors
+    ///
+    /// The relayed replay-failure text or the read refusal (plain).
+    pub fn disarm(&self, session: &str) -> Result<Option<GoalView>, GoalError> {
+        let activation = self.set_activation(session, GoalActivation::Disarmed);
+        let state = self.projection(session).map_err(GoalError::plain)?;
+        Ok(view(&state, activation))
+    }
+
+    /// Applies one process-local activation without a durable mutation
+    /// (the dsh `setActivation`; publishes the edge only when the value
+    /// changed).
+    fn set_activation(&self, session: &str, activation: GoalActivation) -> GoalActivation {
+        let mut states = self
+            .states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let runtime = states.entry(session.to_owned()).or_default();
+        runtime.pending = None;
+        let previous = runtime.activation;
+        runtime.activation = activation;
+        drop(states);
+        if activation != previous {
+            self.publish_activation_edge(session, activation);
+        }
+        activation
     }
 
     /// Resumes and arms a stopped goal, or rearms an active goal after
@@ -474,7 +573,14 @@ impl Goals {
         goal.revision += 1;
         goal.phase = "active".to_string();
         goal.blocked_reason = None;
-        self.commit_current(session, current, "resume", &goal, GoalActivation::Armed)
+        self.commit_current(
+            session,
+            current,
+            "resume",
+            &goal,
+            GoalActivation::Armed,
+            GoalOrigin::Host,
+        )
     }
 
     /// Marks a current non-complete goal complete and disarms it (dsh
@@ -520,7 +626,14 @@ impl Goals {
         goal.revision += 1;
         goal.phase = "blocked".to_string();
         goal.blocked_reason = Some(reason);
-        self.commit_current(session, current, "block", &goal, GoalActivation::Disarmed)
+        self.commit_current(
+            session,
+            current,
+            "block",
+            &goal,
+            GoalActivation::Disarmed,
+            GoalOrigin::Host,
+        )
     }
 
     /// Clears the current goal while retaining a durable tombstone (dsh
@@ -543,7 +656,7 @@ impl Goals {
             cleared: tombstone.clone(),
             cleared_at: self.next_mutation_time(current.updated_at),
         });
-        self.commit(session, &change, GoalActivation::Disarmed)?;
+        self.commit(session, &change, GoalActivation::Disarmed, GoalOrigin::Host)?;
         Ok(tombstone)
     }
 
@@ -581,6 +694,33 @@ impl Goals {
         phase: &str,
         activation: GoalActivation,
     ) -> Result<GoalView, GoalError> {
+        self.transition_with_origin(
+            session,
+            reference,
+            operation,
+            allowed,
+            phase,
+            activation,
+            GoalOrigin::Host,
+        )
+    }
+
+    /// The shared validated phase transition carrying the mutation's
+    /// origin.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the tuple mirrors the dsh transition helper one field per parameter"
+    )]
+    fn transition_with_origin(
+        &self,
+        session: &str,
+        reference: &GoalRef,
+        operation: &str,
+        allowed: &[&str],
+        phase: &str,
+        activation: GoalActivation,
+        origin: GoalOrigin,
+    ) -> Result<GoalView, GoalError> {
         let state = self.prepare_mutation(session, reference)?;
         let Some(current) = &state.current else {
             return Err(GoalError::new("GOAL_NOT_FOUND", "no current goal"));
@@ -594,7 +734,7 @@ impl Goals {
         // The dsh `withPhase` rebuild carries no blocker: only `block`
         // attaches one, so leaving the blocked phase drops it.
         goal.blocked_reason = None;
-        self.commit_current(session, current, operation, &goal, activation)
+        self.commit_current(session, current, operation, &goal, activation, origin)
     }
 
     /// Commits a mutation that retains the current goal's derived
@@ -606,6 +746,7 @@ impl Goals {
         operation: &str,
         goal: &GoalSnapshot,
         activation: GoalActivation,
+        origin: GoalOrigin,
     ) -> Result<GoalView, GoalError> {
         self.commit_snapshot(
             session,
@@ -615,6 +756,7 @@ impl Goals {
             current.created_at,
             self.next_mutation_time(current.updated_at),
             activation,
+            origin,
         )
     }
 
@@ -639,6 +781,7 @@ impl Goals {
         created_at: i64,
         updated_at: i64,
         activation: GoalActivation,
+        origin: GoalOrigin,
     ) -> Result<GoalView, GoalError> {
         let change = GoalChange::Snapshot(GoalSnapshotChange {
             operation: operation.to_owned(),
@@ -647,7 +790,7 @@ impl Goals {
             created_at,
             updated_at,
         });
-        let view_activation = self.commit(session, &change, activation)?;
+        let view_activation = self.commit(session, &change, activation, origin)?;
         Ok(GoalView {
             snapshot: goal.clone(),
             rounds_started,
@@ -665,6 +808,7 @@ impl Goals {
         session: &str,
         change: &GoalChange,
         activation: GoalActivation,
+        origin: GoalOrigin,
     ) -> Result<GoalActivation, GoalError> {
         // The pre-append offset capture (the dsh `agent.session.seq`):
         // one cold read under the mutation, before the lock.
@@ -692,6 +836,8 @@ impl Goals {
                 )));
             }
         };
+        let unrelated_interleaved =
+            offset != landed && self.only_unrelated_events_interleaved(session, offset, landed);
         let mut states = self
             .states
             .lock()
@@ -706,10 +852,16 @@ impl Goals {
         let previous = runtime.activation;
         runtime.activation = if applied {
             activation
+        } else if unrelated_interleaved {
+            // An unrelated writer appended between the offset capture and
+            // this goal change (dsh's synchronous in-process append has no
+            // such window): our goal change is still the latest mutation,
+            // so the requested activation edge applies.
+            activation
         } else {
-            // The interleaving mismatch (the defensive dead arm under
-            // the single-writer fact): the dsh `session/event` listener
-            // collapses to the same disarm.
+            // A competing `goal/change` interleaved (or the log is
+            // unreadable): fail closed to disarmed (the dsh listener's
+            // mismatch arm).
             GoalActivation::Disarmed
         };
         let view_activation = runtime.activation;
@@ -721,7 +873,80 @@ impl Goals {
         if view_activation != previous {
             self.publish_activation_edge(session, view_activation);
         }
+        // The scoped `goal/changed` edge after the durable mutation
+        // committed (dsh `commit`: notification carries the operation,
+        // exact ref, and the fresh view; absent goal for a clear
+        // tombstone). fr carries the origin beside the change so the
+        // round driver can tell a host pause from a model-tool pause.
+        self.emit_changed_edge(session, change, view_activation, origin);
         Ok(view_activation)
+    }
+
+    /// Whether every event appended between the captured offset and the
+    /// goal change's landed seq is unrelated to goals (no interleaved
+    /// `goal/change` record). A read failure answers `false` (fail closed).
+    fn only_unrelated_events_interleaved(&self, session: &str, offset: i64, landed: i64) -> bool {
+        let Ok(Some(log)) = self.seams.read_log(session) else {
+            return false;
+        };
+        log.events
+            .iter()
+            .filter(|event| {
+                event
+                    .get("seq")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|seq| seq >= offset && seq < landed)
+            })
+            .all(|event| {
+                event.get("type").and_then(Value::as_str) != Some(crate::goal::CHANGE_EVENT)
+            })
+    }
+
+    /// Publishes the `goal/changed` payload for one committed mutation
+    /// (dsh `commit`'s `GoalChanged`; fr adds `sessionId` and
+    /// `initiatedBy`).
+    fn emit_changed_edge(
+        &self,
+        session: &str,
+        change: &GoalChange,
+        activation: GoalActivation,
+        origin: GoalOrigin,
+    ) {
+        let (operation, reference, goal) = match change {
+            GoalChange::Snapshot(snapshot) => (
+                snapshot.operation.as_str(),
+                GoalRef {
+                    id: snapshot.goal.id.clone(),
+                    revision: snapshot.goal.revision,
+                },
+                Some(
+                    GoalView {
+                        snapshot: snapshot.goal.clone(),
+                        rounds_started: snapshot.rounds_started,
+                        created_at: snapshot.created_at,
+                        updated_at: snapshot.updated_at,
+                        activation,
+                    }
+                    .to_value(),
+                ),
+            ),
+            GoalChange::Clear(clear) => ("clear", clear.cleared.clone(), None),
+        };
+        let mut body = serde_json::Map::new();
+        body.insert("operation".to_owned(), json!(operation));
+        body.insert(
+            "ref".to_owned(),
+            json!({ "id": reference.id, "revision": reference.revision }),
+        );
+        if let Some(goal) = goal {
+            body.insert("goal".to_owned(), goal);
+        }
+        let payload = json!({
+            "sessionId": session,
+            "change": Value::Object(body),
+            "initiatedBy": origin.as_str(),
+        });
+        self.seams.emit_changed(session, &payload);
     }
 
     /// Publishes the `goal/activation-changed` payload for one session
@@ -793,6 +1018,22 @@ impl Goals {
     }
 }
 
+impl GoalView {
+    /// The wire object (the dsh `GoalView` constructor key order:
+    /// snapshot fields first, then the derived counters and activation).
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        let mut value = self.snapshot.to_value();
+        if let Some(object) = value.as_object_mut() {
+            object.insert("roundsStarted".to_owned(), json!(self.rounds_started));
+            object.insert("createdAt".to_owned(), json!(self.created_at));
+            object.insert("updatedAt".to_owned(), json!(self.updated_at));
+            object.insert("activation".to_owned(), json!(self.activation.as_str()));
+        }
+        value
+    }
+}
+
 /// Builds a detached current view (dsh `view`).
 fn view(state: &GoalProjectionState, activation: GoalActivation) -> Option<GoalView> {
     let current = state.current.as_ref()?;
@@ -836,582 +1077,4 @@ fn encode_change(change: &GoalChange) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    /// One scripted seam core: an in-memory log per session and the
-    /// relay answers.
-    #[derive(Debug, Default)]
-    struct FakeSeams {
-        logs: std::sync::Mutex<HashMap<String, Vec<Value>>>,
-        /// The captured activation-edge payloads (the emit seam test
-        /// surface).
-        emitted: std::sync::Mutex<Vec<(String, Value)>>,
-    }
-
-    /// The shared handle (services over one log).
-    #[derive(Debug, Default, Clone)]
-    struct SharedSeams(std::sync::Arc<FakeSeams>);
-
-    impl std::ops::Deref for SharedSeams {
-        type Target = FakeSeams;
-
-        fn deref(&self) -> &FakeSeams {
-            &self.0
-        }
-    }
-
-    impl GoalSeams for SharedSeams {
-        fn read_log(&self, session: &str) -> Result<Option<ColdGoalLog>, String> {
-            let logs = self.logs.lock().expect("lock");
-            Ok(logs.get(session).map(|events| ColdGoalLog {
-                inherited_event_count: 0,
-                events: events.clone(),
-                is_subagent: false,
-            }))
-        }
-
-        fn append_change(&self, session: &str, change: &Value) -> Result<i64, String> {
-            let mut logs = self.logs.lock().expect("lock");
-            let events = logs.entry(session.to_owned()).or_default();
-            let seq = i64::try_from(events.len()).unwrap_or(i64::MAX);
-            events.push(json!({ "seq": seq, "type": crate::goal::CHANGE_EVENT, "data": change }));
-            drop(logs);
-            Ok(seq)
-        }
-
-        fn projection_state(&self, _session: &str, _key: &str) -> Result<Option<Value>, String> {
-            Ok(None)
-        }
-
-        fn emit_activation_changed(&self, session: &str, payload: &Value) {
-            self.emitted
-                .lock()
-                .expect("emitted lock")
-                .push((session.to_owned(), payload.clone()));
-        }
-    }
-
-    /// A clock seam returning a fixed stamp.
-    fn fixed_clock(at: i64) -> Box<dyn Fn() -> i64 + Send + Sync> {
-        Box::new(move || at)
-    }
-
-    #[test]
-    fn create_commits_the_dsh_shape_and_arms() {
-        let seams = SharedSeams::default();
-        let service = Goals::with_clock(Box::new(seams.clone()), fixed_clock(1_000));
-        let view = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "  ship it  ".to_owned(),
-                    max_goal_rounds: None,
-                },
-            )
-            .expect("create");
-        // The objective normalizes; the id is a fresh goal- uuid; the
-        // view arms and carries the create stamps.
-        assert_eq!(view.snapshot.objective, "ship it");
-        assert!(view.snapshot.id.starts_with("goal-"));
-        assert_eq!(view.snapshot.revision, 1);
-        assert_eq!(view.snapshot.phase, "active");
-        assert_eq!(view.rounds_started, 0);
-        assert_eq!(view.created_at, 1_000);
-        assert_eq!(view.updated_at, 1_000);
-        assert_eq!(view.activation, GoalActivation::Armed);
-        // The durable record carries the dsh key order and shape.
-        let events = seams
-            .logs
-            .lock()
-            .expect("lock")
-            .get("s1")
-            .expect("session log")
-            .clone();
-        assert_eq!(events.len(), 1);
-        let data = &events[0]["data"];
-        assert_eq!(
-            data.as_object().expect("object").keys().collect::<Vec<_>>(),
-            vec![
-                "kind",
-                "version",
-                "operation",
-                "goal",
-                "roundsStarted",
-                "createdAt",
-                "updatedAt"
-            ]
-        );
-        assert_eq!(data["operation"], json!("create"));
-        assert_eq!(data["goal"]["maxGoalRounds"], json!(256));
-        // A second create refuses while active.
-        let error = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "another".to_owned(),
-                    max_goal_rounds: None,
-                },
-            )
-            .unwrap_err();
-        assert_eq!(error.code, "GOAL_ALREADY_EXISTS");
-        assert_eq!(
-            error.message,
-            format!(
-                "goal \"{}\" already exists with phase \"active\"",
-                view.snapshot.id
-            )
-        );
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the family test mirrors the dsh lifecycle one arm per action; splitting it would hide the correspondence"
-    )]
-    fn lifecycle_pins_the_transition_family() {
-        let seams = SharedSeams::default();
-        let service = Goals::with_clock(Box::new(seams), fixed_clock(1_000));
-        let created = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "ship it".to_owned(),
-                    max_goal_rounds: Some(2),
-                },
-            )
-            .expect("create");
-        let reference = GoalRef {
-            id: created.snapshot.id.clone(),
-            revision: created.snapshot.revision,
-        };
-        // An edit without fields refuses.
-        assert_eq!(
-            service
-                .edit(
-                    "s1",
-                    &reference,
-                    &EditGoalRequest {
-                        objective: None,
-                        max_goal_rounds: None,
-                    }
-                )
-                .unwrap_err()
-                .message,
-            "goal edit requires objective and/or maxGoalRounds"
-        );
-        // The edit advances the revision and keeps the phase.
-        let edited = service
-            .edit(
-                "s1",
-                &reference,
-                &EditGoalRequest {
-                    objective: Some("ship it faster".to_owned()),
-                    max_goal_rounds: Some(3),
-                },
-            )
-            .expect("edit");
-        assert_eq!(edited.snapshot.revision, 2);
-        assert_eq!(edited.snapshot.objective, "ship it faster");
-        assert_eq!(edited.snapshot.max_goal_rounds, 3);
-        // A stale ref refuses with the dsh text.
-        let error = service
-            .pause(
-                "s1",
-                &GoalRef {
-                    id: created.snapshot.id.clone(),
-                    revision: 1,
-                },
-            )
-            .unwrap_err();
-        assert_eq!(error.code, "GOAL_STALE_REVISION");
-        // Pause disarms; resume rearms.
-        let paused = service
-            .pause(
-                "s1",
-                &GoalRef {
-                    id: edited.snapshot.id.clone(),
-                    revision: 2,
-                },
-            )
-            .expect("pause");
-        assert_eq!(paused.snapshot.phase, "paused");
-        assert_eq!(paused.activation, GoalActivation::Disarmed);
-        let resumed = service
-            .resume(
-                "s1",
-                &GoalRef {
-                    id: edited.snapshot.id.clone(),
-                    revision: 3,
-                },
-            )
-            .expect("resume");
-        assert_eq!(resumed.activation, GoalActivation::Armed);
-        // The exhausted budget refuses the resume (rounds 0 < 3 here,
-        // so drive rounds through the fold first).
-        assert_eq!(edited.snapshot.max_goal_rounds, 3);
-        // Block an active goal with the policy reason.
-        let blocked = service
-            .block(
-                "s1",
-                &GoalRef {
-                    id: edited.snapshot.id.clone(),
-                    revision: 4,
-                },
-                "model-reported",
-                "  upstream down  ",
-            )
-            .expect("block");
-        assert_eq!(blocked.snapshot.phase, "blocked");
-        assert_eq!(
-            blocked
-                .snapshot
-                .blocked_reason
-                .as_ref()
-                .expect("reason")
-                .message,
-            "upstream down"
-        );
-        assert_eq!(blocked.activation, GoalActivation::Disarmed);
-        // Complete lands the terminal phase; a fresh create replaces.
-        let completed = service
-            .complete(
-                "s1",
-                &GoalRef {
-                    id: edited.snapshot.id,
-                    revision: 5,
-                },
-            )
-            .expect("complete");
-        assert_eq!(completed.snapshot.phase, "complete");
-        let replaced = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "next".to_owned(),
-                    max_goal_rounds: None,
-                },
-            )
-            .expect("replace after complete");
-        assert_ne!(replaced.snapshot.id, created.snapshot.id);
-        // Clear tombstones one past the cleared snapshot.
-        let tombstone = service
-            .clear(
-                "s1",
-                &GoalRef {
-                    id: replaced.snapshot.id.clone(),
-                    revision: replaced.snapshot.revision,
-                },
-            )
-            .expect("clear");
-        assert_eq!(tombstone.revision, replaced.snapshot.revision + 1);
-        assert!(service.get("s1").expect("get").is_none());
-    }
-
-    #[test]
-    fn budget_exhaustion_and_block_reason_pins() {
-        let seams = SharedSeams::default();
-        let service = Goals::with_clock(Box::new(seams.clone()), fixed_clock(1_000));
-        let created = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "ship it".to_owned(),
-                    max_goal_rounds: Some(1),
-                },
-            )
-            .expect("create");
-        // A goal round folds into the log and exhausts the budget.
-        seams
-            .logs
-            .lock()
-            .expect("lock")
-            .get_mut("s1")
-            .expect("session log")
-            .push(json!({
-            "seq": 1, "type": "user/message",
-            "data": { "source": { "kind": "goal", "goalId": created.snapshot.id, "revision": 1, "round": 1 } },
-        }));
-        // The restart shape (the dsh process-local activation): a
-        // fresh service over the same log reads disarmed, so the
-        // armed-arm skips and the exhausted budget refuses.
-        let restarted = Goals::with_clock(Box::new(seams), fixed_clock(1_000));
-        let error = restarted
-            .resume(
-                "s1",
-                &GoalRef {
-                    id: created.snapshot.id.clone(),
-                    revision: 1,
-                },
-            )
-            .unwrap_err();
-        assert_eq!(error.code, "GOAL_INVALID_TRANSITION");
-        assert_eq!(
-            error.message,
-            format!(
-                "goal \"{}\" exhausted 1 goal rounds; increase maxGoalRounds before resuming",
-                created.snapshot.id
-            )
-        );
-        // The block reason shape refuses.
-        assert_eq!(
-            resolve_block_reason(Some("Bad"), Some("m"))
-                .unwrap_err()
-                .message,
-            "goal block reason requires a lower-kebab-case code and a non-empty message"
-        );
-        assert_eq!(
-            resolve_block_reason(Some("ok-code"), Some("  "))
-                .unwrap_err()
-                .message,
-            "goal block reason requires a lower-kebab-case code and a non-empty message"
-        );
-        assert_eq!(
-            resolve_objective(Some("   ")).unwrap_err().message,
-            "goal objective must be a non-empty string"
-        );
-    }
-
-    #[test]
-    fn wall_clock_rollback_clamps_and_replay_failure_surfaces() {
-        let seams = SharedSeams::default();
-        // Create at 2_000, then run the edit under a clock rolled back
-        // to 1_000: the mutation clamps to the previous updatedAt.
-        let service = Goals::with_clock(Box::new(seams.clone()), fixed_clock(2_000));
-        let created = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "ship it".to_owned(),
-                    max_goal_rounds: None,
-                },
-            )
-            .expect("create");
-        let rolled = Goals::with_clock(Box::new(seams.clone()), fixed_clock(1_000));
-        let edited = rolled
-            .edit(
-                "s1",
-                &GoalRef {
-                    id: created.snapshot.id,
-                    revision: 1,
-                },
-                &EditGoalRequest {
-                    objective: Some("reworded".to_owned()),
-                    max_goal_rounds: None,
-                },
-            )
-            .expect("edit");
-        assert_eq!(edited.created_at, 2_000);
-        assert_eq!(edited.updated_at, 2_000, "the clamp keeps the later stamp");
-        // A corrupt log surfaces the replay failure verbatim (plain,
-        // unroutable).
-        seams
-            .logs
-            .lock()
-            .expect("lock")
-            .get_mut("s1")
-            .expect("session log")
-            .push(json!({
-                "seq": 9, "type": crate::goal::CHANGE_EVENT,
-                "data": { "kind": "goal/change", "version": 99 },
-            }));
-        let error = service.get("s1").unwrap_err();
-        assert_eq!(error.code, "");
-        assert!(
-            error
-                .message
-                .starts_with("goal replay failed at session event 9:"),
-            "{}",
-            error.message
-        );
-    }
-
-    #[test]
-    fn the_activation_edge_publishes_on_actual_changes_only() {
-        let seams = SharedSeams::default();
-        let service = Goals::with_clock(Box::new(seams.clone()), fixed_clock(1_000));
-        let created = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "ship it".to_owned(),
-                    max_goal_rounds: None,
-                },
-            )
-            .expect("create");
-        // The create flipped Disarmed -> Armed: one edge with the goal
-        // identity and the armed activation.
-        let reference = GoalRef {
-            id: created.snapshot.id.clone(),
-            revision: created.snapshot.revision,
-        };
-        let emitted = seams.emitted.lock().expect("lock").clone();
-        assert_eq!(emitted.len(), 1, "{emitted:?}");
-        assert_eq!(emitted[0].0, "s1");
-        assert_eq!(
-            emitted[0].1,
-            json!({
-                "sessionId": "s1",
-                "goal": {
-                    "id": created.snapshot.id,
-                    "revision": 1,
-                    "activation": "armed",
-                },
-            })
-        );
-        // An edit that preserves the activation publishes nothing.
-        service
-            .edit(
-                "s1",
-                &reference,
-                &EditGoalRequest {
-                    objective: Some("reworded".to_owned()),
-                    max_goal_rounds: None,
-                },
-            )
-            .expect("edit");
-        assert_eq!(seams.emitted.lock().expect("lock").len(), 1);
-        // The pause flips Armed -> Disarmed: one edge with the new
-        // revision and the disarmed activation.
-        let edited = service
-            .get("s1")
-            .expect("get")
-            .expect("current goal after edit");
-        let paused_id = edited.snapshot.id.clone();
-        service
-            .pause(
-                "s1",
-                &GoalRef {
-                    id: edited.snapshot.id,
-                    revision: edited.snapshot.revision,
-                },
-            )
-            .expect("pause");
-        let emitted = seams.emitted.lock().expect("lock").clone();
-        assert_eq!(emitted.len(), 2, "{emitted:?}");
-        assert_eq!(
-            emitted[1].1,
-            json!({
-                "sessionId": "s1",
-                "goal": {
-                    "id": paused_id,
-                    "revision": edited.snapshot.revision + 1,
-                    "activation": "disarmed",
-                },
-            })
-        );
-    }
-
-    #[test]
-    fn clearing_the_goal_publishes_the_session_only_payload() {
-        let seams = SharedSeams::default();
-        let service = Goals::with_clock(Box::new(seams.clone()), fixed_clock(1_000));
-        let created = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "ship it".to_owned(),
-                    max_goal_rounds: None,
-                },
-            )
-            .expect("create");
-        // Clear straight from armed: the commit disarms (armed ->
-        // disarmed flips) and the projection loses its current goal, so
-        // the payload carries no goal key (dsh `... : {} : {goal}`
-        // spread over the absent view). A clear from an already
-        // disarmed state publishes nothing — the dsh setActivation
-        // gate (`if (runtime.activation === activation) return`).
-        service
-            .clear(
-                "s1",
-                &GoalRef {
-                    id: created.snapshot.id,
-                    revision: created.snapshot.revision,
-                },
-            )
-            .expect("clear");
-        let emitted = seams.emitted.lock().expect("lock").clone();
-        assert_eq!(emitted.len(), 2, "{emitted:?}");
-        assert_eq!(emitted[1].1, json!({ "sessionId": "s1" }));
-        // A recreate after the clear flips Disarmed -> Armed once more
-        // (the third edge, carrying the new identity); the final clear
-        // from that armed state is a fourth flip — a genuinely silent
-        // disarmed->disarmed clear needs the pause-first sequence, which
-        // `the_activation_edge_publishes_on_actual_changes_only` covers
-        // through its edit (no-op) arm.
-        let second = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "again".to_owned(),
-                    max_goal_rounds: None,
-                },
-            )
-            .expect("create");
-        assert_eq!(seams.emitted.lock().expect("lock").len(), 3);
-        service
-            .clear(
-                "s1",
-                &GoalRef {
-                    id: second.snapshot.id,
-                    revision: second.snapshot.revision,
-                },
-            )
-            .expect("second clear");
-        assert_eq!(
-            seams.emitted.lock().expect("lock").len(),
-            4,
-            "the recreate flipped armed -> disarmed once more"
-        );
-    }
-
-    #[test]
-    fn the_first_flip_for_a_cleared_then_recreated_goal_publishes_again() {
-        let seams = SharedSeams::default();
-        let service = Goals::with_clock(Box::new(seams.clone()), fixed_clock(1_000));
-        let first = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "first".to_owned(),
-                    max_goal_rounds: None,
-                },
-            )
-            .expect("create");
-        service
-            .clear(
-                "s1",
-                &GoalRef {
-                    id: first.snapshot.id,
-                    revision: first.snapshot.revision,
-                },
-            )
-            .expect("clear");
-        // A fresh create after the clear: Disarmed -> Armed again (the
-        // runtime state survived the clear as disarmed), so the edge
-        // publishes for the new identity.
-        let second = service
-            .create(
-                "s1",
-                &CreateGoalRequest {
-                    objective: "second".to_owned(),
-                    max_goal_rounds: None,
-                },
-            )
-            .expect("create");
-        let emitted = seams.emitted.lock().expect("lock").clone();
-        let last = emitted.last().expect("the recreate edge").1.clone();
-        assert_eq!(
-            last,
-            json!({
-                "sessionId": "s1",
-                "goal": {
-                    "id": second.snapshot.id,
-                    "revision": 1,
-                    "activation": "armed",
-                },
-            })
-        );
-    }
-}
+mod tests;

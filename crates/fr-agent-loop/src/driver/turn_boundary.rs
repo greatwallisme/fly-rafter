@@ -39,7 +39,11 @@ pub(super) fn decode_pre_step_decision(bytes: &[u8]) -> Result<PreStepDecision, 
         Reject,
         Enter {
             messages: Vec<Message>,
-            #[serde(default)]
+            #[serde(
+                default,
+                rename = "startsRequestSeries",
+                alias = "starts_request_series"
+            )]
             starts_request_series: bool,
         },
     }

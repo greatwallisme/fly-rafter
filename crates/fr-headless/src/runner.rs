@@ -36,8 +36,8 @@ use fr_agent_loop::phase::AgentStatus;
 
 mod observer;
 use observer::{
-    Observer, agent_settled, children_progressing, decode_read, live_probe, observe, project_event,
-    read_total,
+    Observer, agent_settled, children_progressing, decode_read, goal_armed, live_probe, observe,
+    project_event, read_total,
 };
 mod sinks;
 pub use sinks::Faces;

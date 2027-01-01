@@ -87,6 +87,13 @@ pub mod events {
     /// client-local `command/executed` acknowledgement; fr carries it
     /// over the kernel bus with the submitting session id).
     pub const EVENT_COMMAND_EXECUTED: &str = "command/executed";
+    /// Emit: one durable goal mutation committed (the dsh scoped
+    /// `goal/changed`; fr's wire names the session instead of the agent
+    /// object and carries `{sessionId, change, initiatedBy}`).
+    pub const EVENT_GOAL_CHANGED: &str = "goal/changed";
+    /// Emit: one session was disposed (the dsh `session/disposed`
+    /// lifecycle edge; the payload carries `{sessionId}`).
+    pub const EVENT_SESSION_DISPOSED: &str = "session/disposed";
 }
 
 /// The forwarded Remote event whitelist (dsh `API_REMOTE_FORWARDED_EVENTS`,

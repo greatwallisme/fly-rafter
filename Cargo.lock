@@ -1555,6 +1555,18 @@ name = "fr-fs-util"
 version = "0.1.0"
 
 [[package]]
+name = "fr-goal-round-driver"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-wire",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "fr-guard-repeat-reminder"
 version = "0.1.0"
 dependencies = [
