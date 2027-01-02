@@ -24,7 +24,7 @@ use fr_llm::assembler::BlockAssembler;
 use fr_llm::generation::{DrainReply, WireGenerateOptions, WireModelInfo, WireRequestMessage};
 use fr_llm::output_cap::{fitted_output_cap, input_budget};
 
-use crate::prompts_v4::COMPACTION_INSTRUCTION;
+use crate::prompts::COMPACTION_INSTRUCTION;
 use crate::summarizer::{CompactionFailure, SummarizationInput, finish_error, summary_text};
 
 /// Estimated price of the instruction message appended to every summary

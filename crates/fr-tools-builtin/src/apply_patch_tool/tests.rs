@@ -517,7 +517,7 @@ fn apply_patch_registration_pins_the_faces() {
     assert_eq!(row["name"], json!("apply_patch"));
     assert_eq!(
         row["description"],
-        json!(crate::tool_texts_v4::APPLY_PATCH_DESCRIPTION)
+        json!(crate::catalog_gen::APPLY_PATCH_DESCRIPTION)
     );
     assert_eq!(
         row["parameters"],
@@ -551,7 +551,7 @@ fn apply_patch_registration_pins_the_faces() {
         row["guidance"],
         json!({
             "order": 1350.0,
-            "text": crate::tool_texts_v4::APPLY_PATCH_GUIDANCE,
+            "text": crate::catalog_gen::APPLY_PATCH_SECTION_TEXT,
         })
     );
     assert!(row.get("isConcurrencySafe").is_none());

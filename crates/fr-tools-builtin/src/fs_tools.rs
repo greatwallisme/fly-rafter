@@ -878,12 +878,12 @@ pub(crate) fn present_result_edit(arguments: &Value, result: &Value) -> Option<V
     }))
 }
 
-/// Composes the `tool:write` section text the way the dsh source does
-/// (the base sentence, the edit tail only while `edit` registers, and
-/// the closing period — the extracted segment rule).
+/// Composes the `tool:write` section text (base, edit tail while `edit` registers,
+/// closing period — the extracted segment rule).
 #[must_use]
 pub fn write_section_text(edit_registered: bool) -> String {
-    crate::tool_texts_v4::write_guidance(edit_registered)
+    let [base, edit, end] = crate::catalog_gen::WRITE_SECTION_TEXTS;
+    format!("{base}{}{end}", if edit_registered { edit } else { "" })
 }
 
 /// Serves one fs-tool method invocation (the third export-table band:

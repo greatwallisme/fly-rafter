@@ -3,13 +3,10 @@
 //! registration family, and the workspace-instruction compose (Q88-A)
 //! over the dougong dynamic channel.
 //!
-//! Method 2-3 serve the loop's step boundary; 4-8 are the registration
-//! family (dynamic providers register as callback endpoints the service
-//! resolves through its copied require vtable at each assembly); 9 is the
-//! agent-instructions compose (dsh agent-instructions/src/index.ts
-//! `compose`, verbatim flow). Filesystem access rides the seam; compose
-//! runs inline on the calling thread (the fr-session append precedent:
-//! bounded local I/O on the synchronous service path).
+//! Methods 2-3 serve the loop step boundary; 4-8 the registration family;
+//! 9 composes agent instructions (dsh agent-instructions); 11 resolves
+//! generated section orders. Filesystem access rides the seam; compose runs
+//! inline on the calling thread (bounded local I/O on the sync service path).
 
 use std::collections::HashSet;
 
@@ -610,6 +607,9 @@ pub fn serve(
         }
         METHOD_COMPOSE_INSTRUCTIONS => compose_call(service, payload),
         METHOD_RELEASE_BY_OWNER => release_by_owner_call(payload, service),
+        crate::section_order::METHOD_GET_SECTION_ORDER => {
+            crate::section_order::get_section_order(payload)
+        }
         _ => Err(ServiceError(format!(
             "unknown fr-system-prompt method {method}"
         ))),
@@ -777,12 +777,12 @@ fn compose_call(service: &mut PromptService, payload: &[u8]) -> Result<Vec<u8>, 
     encode(&ComposeReply { message })
 }
 
-fn decode<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, ServiceError> {
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, ServiceError> {
     serde_json::from_slice(payload)
         .map_err(|error| ServiceError(format!("malformed payload: {error}")))
 }
 
-fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, ServiceError> {
+pub(crate) fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, ServiceError> {
     serde_json::to_vec(value).map_err(|error| ServiceError(error.to_string()))
 }
 

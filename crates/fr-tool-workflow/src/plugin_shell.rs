@@ -20,9 +20,9 @@ use fr_wire::services::workflow_tool::{
 };
 use serde_json::{Value, json};
 
-use crate::catalog_gen;
 use crate::config::RowConfig;
 use crate::schema::{workflow_output_schema, workflow_parameters};
+use crate::workflow_texts;
 
 /// The plugin name (the loader row and schema key).
 pub const PLUGIN_NAME: &str = "fr-tool-workflow";
@@ -157,8 +157,8 @@ fn decode(payload: &[u8]) -> Result<Value, ShellFailure> {
 fn section_text(tool_name: &str) -> String {
     format!(
         "{}{tool_name}{}",
-        catalog_gen::WORKFLOW_SECTION_TEXT_HEAD,
-        catalog_gen::WORKFLOW_SECTION_TEXT_TAIL
+        workflow_texts::WORKFLOW_SECTION_TEXT_HEAD,
+        workflow_texts::WORKFLOW_SECTION_TEXT_TAIL
     )
 }
 
@@ -166,7 +166,7 @@ fn section_text(tool_name: &str) -> String {
 fn tool_registration(config: &RowConfig) -> Value {
     let mut registration = json!({
         "name": config.tool_name,
-        "description": catalog_gen::WORKFLOW_DESCRIPTION,
+        "description": workflow_texts::WORKFLOW_DESCRIPTION,
         "parameters": workflow_parameters(config.enable_run_in_background),
         "output": {
             "schema": workflow_output_schema(),
@@ -718,8 +718,8 @@ mod tests {
             section_text("workflow"),
             format!(
                 "{}workflow{}",
-                catalog_gen::WORKFLOW_SECTION_TEXT_HEAD,
-                catalog_gen::WORKFLOW_SECTION_TEXT_TAIL
+                workflow_texts::WORKFLOW_SECTION_TEXT_HEAD,
+                workflow_texts::WORKFLOW_SECTION_TEXT_TAIL
             )
         );
         assert!(section_text("workflow").starts_with("Use the workflow tool ONLY"));

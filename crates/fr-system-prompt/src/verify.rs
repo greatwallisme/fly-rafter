@@ -47,8 +47,8 @@ fn identity_sentence_is_brand_mapped() {
 
 #[test]
 fn order_placements_are_unique_integral_and_spaced() {
-    assert_eq!(SECTION_ORDERS.len(), 32, "the dsh SECTION_ORDERS table");
-    assert_eq!(CONTEXT_ORDERS.len(), 7, "the dsh CONTEXT_ORDERS table");
+    assert_eq!(SECTION_ORDERS.len(), 33, "the dsh SECTION_ORDERS table");
+    assert_eq!(CONTEXT_ORDERS.len(), 8, "the dsh CONTEXT_ORDERS table");
     // dsh keeps section placements unique, integral, and at least ten
     // apart; context placements are unique and integral only (the policy
     // slots 110/115 pack deliberately).
@@ -89,6 +89,7 @@ fn orders_tables_match_the_dsh_values() {
         &[
             ("HARNESS_IDENTITY", -1000),
             ("DEPLOYMENT_PERSONA_PREFIX", 0),
+            ("BEHAVIOR_PROGRESS_UPDATES", 100),
             ("PLAN_POLICY", 500),
             ("TEAM_POLICY", 600),
             ("PTC_ONLY", 800),
@@ -98,24 +99,24 @@ fn orders_tables_match_the_dsh_values() {
             ("TOOL_READ", 1100),
             ("TOOL_WRITE", 1200),
             ("TOOL_EDIT", 1300),
+            ("TOOL_APPLY_PATCH", 1350),
             ("TOOL_GLOB", 1400),
             ("TOOL_GREP", 1500),
             ("TOOL_JOBS", 1600),
             ("TOOL_PTY", 1700),
+            ("TOOL_PTY_PANEL", 1710),
             ("TOOL_WEB_SEARCH", 2000),
             ("TOOL_WEB_FETCH", 2100),
             ("TOOL_LSP", 2200),
             ("TOOL_SESSION_QUERY", 2300),
             ("TOOL_GOAL", 2400),
-            ("TOOL_WORKFLOW", 2600),
-            ("TOOL_RALPH", 2700),
+            ("TOOL_SCHEDULE", 2500),
             ("TOOL_SUBAGENT", 2800),
             ("TOOL_REPORT", 2900),
             ("TOOL_COMPUTER_USE", 3000),
             ("MCP_SERVERS", 3100),
             ("TOOLS_SDK", 5000),
             ("DELIVERABLE_FILE_REFERENCES", 9000),
-            ("STRUCTURED_OUTPUT", 9900),
             ("HARNESS_SOURCE", 10000),
             ("WEB_SURFACE", 10100),
             ("DEPLOYMENT_PERSONA_SUFFIX", 10200),
@@ -125,12 +126,13 @@ fn orders_tables_match_the_dsh_values() {
         CONTEXT_ORDERS,
         &[
             ("WORKING_DIRECTORY", 100),
+            ("OTHER_DIRECTORIES", 105),
             ("SANDBOX_POLICY", 110),
             ("APPROVAL_POLICY", 115),
             ("SUBAGENT_DELEGATION", 120),
-            ("TEAM_IDENTITY", 125),
             ("HARNESS_SOURCE", 200),
             ("WEB_SURFACE", 210),
+            ("PLUGIN_CLIS", 220),
         ]
     );
 }

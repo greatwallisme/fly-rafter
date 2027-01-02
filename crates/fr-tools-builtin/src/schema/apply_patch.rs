@@ -15,7 +15,7 @@ pub fn apply_patch_parameters(escalation: bool) -> Value {
         "input".to_owned(),
         json!({
             "type": "string",
-            "description": crate::tool_texts_v4::APPLY_PATCH_INPUT_TEXT,
+            "description": crate::catalog_gen::APPLY_PATCH_INPUT_TEXT,
         }),
     );
     if escalation {

@@ -1012,3 +1012,18 @@ fn complete_conflict_and_refresh_context_only() {
     assert_eq!(refreshed.contexts[0].text, "second");
     assert_eq!(refreshed.sections, accepted.sections);
 }
+
+#[test]
+fn get_section_order_service_reads_generated_placement_and_rejects_unknown_names() {
+    assert_eq!(
+        crate::section_order::METHOD_GET_SECTION_ORDER,
+        fr_wire::services::system_prompt::METHOD_GET_SECTION_ORDER
+    );
+    let reply = crate::section_order::get_section_order(br#"{"name":"TOOL_PTY_PANEL"}"#)
+        .expect("known placement");
+    let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("reply");
+    assert_eq!(parsed["order"], serde_json::json!(1710));
+    let failure = crate::section_order::get_section_order(br#"{"name":"NOT_A_PLACEMENT"}"#)
+        .expect_err("unknown placement");
+    assert!(failure.0.contains("unknown prompt section placement"));
+}

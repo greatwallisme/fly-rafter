@@ -12,19 +12,19 @@
     reason = "generated provenance comments quote catalog paths verbatim"
 )]
 /// The `subagent` tool description (catalog-verbatim; the dsh `@deepseek-ai/dsh-tool-subagent` package section).
-pub const SUBAGENT_DESCRIPTION: &str = r"Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its id. The runtime notifies you when it finishes. The child reports results with `send_message`; use `send_message` to steer it while running or continue its conversation after it finishes.";
+pub const SUBAGENT_DESCRIPTION: &str = r"Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. The notice includes the final answer unless the child sent you a message just before finishing. Use `send_message` to steer it while running or continue its conversation after it finishes.";
 
 /// The `subagent` parameter table (the json block, verbatim).
 pub const SUBAGENT_PARAMETERS_JSON: &str = r#"{
   "type": "object",
   "properties": {
-    "cwd": {
-      "type": "string",
-      "description": "Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent."
-    },
     "description": {
       "type": "string",
-      "description": "A short (3-5 word) description of the delegated task, for display."
+      "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
+    },
+    "name": {
+      "type": "string",
+      "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."
     },
     "prompt": {
       "type": "string",
@@ -38,7 +38,7 @@ pub const SUBAGENT_PARAMETERS_JSON: &str = r#"{
 }"#;
 
 /// The `list_subagent_models` tool description (catalog-verbatim; the dsh `@deepseek-ai/dsh-tool-subagent` package section).
-pub const LIST_SUBAGENT_MODELS_DESCRIPTION: &str = r"Discover LLM routes for subagents without changing the current Agent. Call with no arguments to list registered providers, with `provider` to list its advertised models, or with `provider` and `model` to inspect that exact model and its reasoning efforts. Catalog membership is advisory: an adapter may accept an unlisted model id. Use the returned ids with a delegation tool's `provider`, `model`, and `reasoning_effort` fields.";
+pub const LIST_SUBAGENT_MODELS_DESCRIPTION: &str = r"Inspect the routes available for explicit subagent model selection. No arguments: authorized providers. `provider`: that provider's authorized models. `provider` + `model`: that model and its reasoning efforts.";
 
 /// The `list_subagent_models` parameter table (the json block, verbatim).
 pub const LIST_SUBAGENT_MODELS_PARAMETERS_JSON: &str = r#"{
@@ -46,60 +46,51 @@ pub const LIST_SUBAGENT_MODELS_PARAMETERS_JSON: &str = r#"{
   "properties": {
     "provider": {
       "type": "string",
-      "description": "Registered LLM provider id. Omit to list providers."
+      "description": "Provider id from the no-argument listing."
     },
     "model": {
       "type": "string",
-      "description": "Exact model id to inspect. Requires provider; omit to list that provider's advertised models."
+      "description": "Exact model id; requires provider."
     }
   }
 }"#;
 
 /// The `interrupt_agent` tool description (catalog-verbatim; the dsh `@deepseek-ai/dsh-tool-subagent-control` package section).
-pub const INTERRUPT_AGENT_DESCRIPTION: &str = r"Ask a subagent to stop its current work. This call returns without waiting for it to stop. You can continue a local direct child's conversation later with send_message. External executions stop permanently and cannot receive follow-ups. Subagents it started will keep running.";
+pub const INTERRUPT_AGENT_DESCRIPTION: &str = r"Ask a subagent to stop its current work. This call returns without waiting for it to stop. You can continue a local subagent's conversation later with send_message. External executions stop permanently and cannot receive follow-ups. Subagents it started will keep running.";
 
 /// The `interrupt_agent` parameter table (the json block, verbatim).
 pub const INTERRUPT_AGENT_PARAMETERS_JSON: &str = r#"{
   "type": "object",
   "properties": {
-    "agent_id": {
+    "agent": {
       "type": "string",
-      "description": "The id of an agent created under you: your direct child or a deeper descendant."
+      "description": "The name of an agent created under you: your direct child or a deeper descendant."
     }
   },
   "required": [
-    "agent_id"
+    "agent"
   ]
 }"#;
 
 /// The `list_agents` tool description (catalog-verbatim; the dsh `@deepseek-ai/dsh-tool-subagent-control` package section).
-pub const LIST_AGENTS_DESCRIPTION: &str = r"List subagents you started, with their ids, labels, and status. running means it is working; inactive means it is not currently working. You will be notified when a subagent finishes; there is no need to keep checking its status. Use send_message to continue the conversation.";
+pub const LIST_AGENTS_DESCRIPTION: &str = r"List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Shared capacity reports running/limit; do not spawn more agents when capacity is limited. Rows carry names, descriptions, and status. A descendant's name is its path from the root, such as reviewer/checker. You can message any other agent in the subagent tree. running means it is working; inactive means no turn is executing; it does not indicate task completion, success, or failure. corrupt, unsupported, or unavailable means this row's own descendants could not be read; the row itself is still a member you can message. While you remain active, you will be notified when a direct child finishes; there is no need to keep checking its status. Use send_message to continue the conversation.";
 
 /// The `list_agents` parameter table (the json block, verbatim).
 pub const LIST_AGENTS_PARAMETERS_JSON: &str = r#"{
   "type": "object",
-  "properties": {
-    "scope": {
-      "type": "string",
-      "description": "children (default) lists direct children, which accept send_message in any status. descendants lists the whole tree below you with each entry's parent session id and depth; entries deeper than 1 accept only interrupt_agent.",
-      "enum": [
-        "children",
-        "descendants"
-      ]
-    }
-  }
+  "properties": {}
 }"#;
 
 /// The `send_message` tool description (catalog-verbatim; the dsh `@deepseek-ai/dsh-tool-subagent-control` package section).
-pub const SEND_MESSAGE_DESCRIPTION: &str = r"Send a message to an agent. A working agent receives it at its next step; an idle agent starts a new turn with it. Returns delivery confirmation, not the agent's answer.";
+pub const SEND_MESSAGE_DESCRIPTION: &str = r"Send a message to an agent. A working agent receives it at its next step; an idle agent starts a new turn with it. Returns delivery confirmation.";
 
 /// The `send_message` parameter table (the json block, verbatim).
 pub const SEND_MESSAGE_PARAMETERS_JSON: &str = r#"{
   "type": "object",
   "properties": {
-    "agent_id": {
+    "agent": {
       "type": "string",
-      "description": "The agent id of your direct continuable child, or your direct parent when you are a resident continuable child."
+      "description": "The name of another agent in your subagent tree, as shown by list_agents."
     },
     "message": {
       "type": "string",
@@ -107,17 +98,24 @@ pub const SEND_MESSAGE_PARAMETERS_JSON: &str = r#"{
     }
   },
   "required": [
-    "agent_id",
+    "agent",
     "message"
   ]
 }"#;
 
-/// The `tool:subagent` prompt-section text before the visible-names interpolation (the dsh source template, source-verbatim; the consumer composes HEAD + the visible names + TAIL).
-pub const SUBAGENT_SECTION_TEXT_HEAD: &str = r"Start independent delegations with ";
+/// The `wait_agent` tool description (catalog-verbatim; the dsh `@deepseek-ai/dsh-tool-subagent-control` package section).
+pub const WAIT_AGENT_DESCRIPTION: &str = r"Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending. `timedOut: false` means new input is pending. Pending input is delivered to the model after code execution finishes.";
 
-/// The `tool:subagent` prompt-section text after the visible-names interpolation (the dsh source template, source-verbatim).
-pub const SUBAGENT_SECTION_TEXT_TAIL: &str =
-    r" together in one assistant message and continue useful work while they run.";
+/// The `wait_agent` parameter table (the json block, verbatim).
+pub const WAIT_AGENT_PARAMETERS_JSON: &str = r#"{
+  "type": "object",
+  "properties": {
+    "timeout_ms": {
+      "type": "integer",
+      "description": "Wait duration in milliseconds, from 10000 through 3600000. Defaults to 30000."
+    }
+  }
+}"#;
 
 /// The `subagent:delegation` runtime-context statement every in-process child carries (the dsh `SUBAGENT_DELEGATION_CONTEXT` constant in child-agent.ts, source-verbatim).
-pub const SUBAGENT_DELEGATION_CONTEXT: &str = r"You are a delegated subagent: your permission scope was fixed when you were started and cannot be widened from inside this session — operations that require approval are rejected automatically. When the task needs access beyond that scope, do not retry the denied operation; state the limitation in your reply so the delegating agent can handle it.";
+pub const SUBAGENT_DELEGATION_CONTEXT: &str = r#"You are a delegated subagent: your permission scope was fixed when you were started and cannot be widened from inside this session — operations that require approval are rejected automatically. When the task needs access beyond that scope, do not retry the denied operation; state the limitation in your reply so the delegating agent can handle it. Messages from other agents begin with "Agent <name> sent a message:". Other user messages come from the human user, who reads this conversation directly. You can still message other agents to coordinate, but answer the human user in your reply."#;

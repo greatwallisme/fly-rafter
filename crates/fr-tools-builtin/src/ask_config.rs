@@ -12,6 +12,10 @@ pub const ASK_MODE_TIMED: &str = "timed";
 /// Default foreground wait before automatic continuation, in seconds.
 pub const DEFAULT_ASK_TIMEOUT_SECONDS: i64 = 120;
 
+/// The timed `ask_user_question` tool description (dsh 0.4
+/// `packages/interaction/tool-ask-user/src/timed.ts`, source-verbatim).
+pub const ASK_USER_QUESTION_TIMED_DESCRIPTION: &str = "Ask brief, direct, self-contained questions about missing information, preferences, or decisions. Use user-facing terms; assume no knowledge of background work or internal names. Use distinct stable question IDs. An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission. A pending result instead means no answer batch arrived before the timeout and the user can still answer.";
+
 /// Resolved `tool-ask-user` row settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AskConfig {

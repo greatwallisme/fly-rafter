@@ -1396,7 +1396,7 @@ pub fn exit_plan_mode_output_schema() -> Value {
 /// keeps the constant in sync).
 #[must_use]
 pub fn session_search_parameters() -> Value {
-    serde_json::from_str(crate::session_search_v4::SESSION_SEARCH_PARAMETERS_JSON)
+    serde_json::from_str(crate::catalog_gen::SESSION_SEARCH_PARAMETERS_JSON)
         .expect("the frozen session_search table parses")
 }
 
@@ -1408,7 +1408,7 @@ pub fn session_search_parameters() -> Value {
 /// Panics when the frozen catalog JSON drifts.
 #[must_use]
 pub fn session_event_search_parameters() -> Value {
-    serde_json::from_str(crate::session_search_v4::SESSION_EVENT_SEARCH_PARAMETERS_JSON)
+    serde_json::from_str(crate::catalog_gen::SESSION_EVENT_SEARCH_PARAMETERS_JSON)
         .expect("the frozen session_event_search table parses")
 }
 

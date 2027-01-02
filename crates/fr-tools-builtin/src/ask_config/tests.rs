@@ -29,7 +29,7 @@ fn ask_user_question_registration_switches_on_the_mode() {
     );
     assert_eq!(
         legacy["description"],
-        serde_json::json!(crate::tool_texts_v4::ASK_USER_QUESTION_LEGACY_DESCRIPTION)
+        serde_json::json!(crate::catalog_gen::ASK_USER_QUESTION_DESCRIPTION)
     );
     assert_eq!(
         legacy["parameters"],
@@ -46,7 +46,7 @@ fn ask_user_question_registration_switches_on_the_mode() {
         });
     assert_eq!(
         timed["description"],
-        serde_json::json!(crate::tool_texts_v4::ASK_USER_QUESTION_TIMED_DESCRIPTION)
+        serde_json::json!(crate::ask_config::ASK_USER_QUESTION_TIMED_DESCRIPTION)
     );
     assert_eq!(
         timed["parameters"],

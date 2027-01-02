@@ -150,15 +150,21 @@ const OPTIONAL_PATHS: &[&str] = &[
     "data.error.name",
     "data.error.code",
     "data.error.reason",
-    // dsh 0.4 system/message section admissions (the golden fixture is
-    // pinned to the 0.2.1 extraction surface; the live log carries the
-    // section state alongside the legacy source kind).
+    // dsh 0.4 system/message section admissions.
     "data.message.source.sections",
     "data.message.source.sections[].content_index",
+    "data.message.source.sections[].contentIndex",
     "data.message.source.sections[].name",
     "data.message.source.sections[].order",
     "data.message.source.sections[].state",
 ];
+
+/// The dsh golden is produced with its `cli-mock-llm` test fixture, whose
+/// `tools/execute` listener appends a `model/selection` event to exercise
+/// next-step switching. The live fr run uses this test's own mock provider
+/// and no such fixture plugin; product model-selection writes are covered
+/// by the ACP/SDK/Web contracts.
+const FIXTURE_ONLY_TYPES: &[&str] = &["model/selection"];
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -441,7 +447,10 @@ fn headless_session_log_matches_the_frozen_dsh_structure() {
 
     let golden_shapes = shapes(&golden);
     let live_shapes = shapes(&live);
-    let golden_types: BTreeSet<&String> = golden_shapes.keys().collect();
+    let golden_types: BTreeSet<&String> = golden_shapes
+        .keys()
+        .filter(|event_type| !FIXTURE_ONLY_TYPES.contains(&event_type.as_str()))
+        .collect();
     let live_types: BTreeSet<&String> = live_shapes.keys().collect();
     assert_eq!(
         live_types, golden_types,
@@ -450,6 +459,9 @@ fn headless_session_log_matches_the_frozen_dsh_structure() {
 
     let optional: BTreeSet<&str> = OPTIONAL_PATHS.iter().copied().collect();
     for (event_type, golden_paths) in &golden_shapes {
+        if FIXTURE_ONLY_TYPES.contains(&event_type.as_str()) {
+            continue;
+        }
         let live_paths = live_shapes
             .get(event_type)
             .unwrap_or_else(|| panic!("{event_type} present in both logs"));

@@ -105,7 +105,7 @@
     "crates/fr-tools-builtin/src/catalog_gen.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1812
+      "lines": 1584
     },
     "crates/fr-tools-builtin/src/fs_tools.rs": {
       "kind": "rust-production",
@@ -136,7 +136,7 @@
     "crates/fr-tools-builtin/src/search_tools.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2502
+      "lines": 2489
     },
     "crates/fr-tools-builtin/src/service.rs": {
       "kind": "rust-production",

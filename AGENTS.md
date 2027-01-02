@@ -81,7 +81,7 @@ cargo test -p <crate> <test_name>   # 运行单个测试
 
 全量门要点（2026-11-13 P0-2 可复现性裁决）：
 
-- `FR_DSH_SOURCE` 为硬依赖：提示词/工具目录/CLI help 由脚本从 dsh 源抽取生成，其缺席时对应钉测按设计失败。固定参考检出：deepseek-ai/deepseek-harness，抽取面验证基于 commit `687f282e8625c6b8d11ff58211a90524be2e4317`（本机 `~/project/reference/cordis/deepseek-harness`）。
+- `FR_DSH_SOURCE` 为硬依赖：提示词/工具目录/CLI help 由脚本从 dsh 源抽取生成，其缺席时对应钉测按设计失败。固定参考检出：deepseek-ai/deepseek-harness，抽取面验证基于 commit `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`（v0.4.0-rc.1，本机 `~/project/reference/cordis/deepseek-harness`）。
 - 必须先 `cargo build --workspace` 再跑测试：e2e 套件加载真实 cdylib 插件工件（check.sh 已固化该顺序）。
 - 全量并行存在已知负载型 flake 族（headless_run/provider_wiring/host_boot/sdk_flow 等）；判例形状=全量门 + 隔离复跑回执，第一嫌疑永远是自己代码，禁止 `--test-threads=1` 掩盖。
 - `agent-spec guard` 按判例（结构性不可过）不纳入 check.sh：单独跑并人工分类既有队列项。

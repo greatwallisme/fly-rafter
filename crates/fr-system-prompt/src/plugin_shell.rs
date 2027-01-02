@@ -18,6 +18,7 @@ use crate::instructions::files::StdFs;
 use crate::registry::RegistryConfig;
 use crate::service::{PromptService, RequireSeam, ServiceError};
 
+pub use crate::section_order::METHOD_GET_SECTION_ORDER;
 pub use crate::service::{
     METHOD_ASSEMBLE, METHOD_COMPOSE_INSTRUCTIONS, METHOD_REFRESH_CONTEXT, METHOD_REGISTER_CONTEXT,
     METHOD_REGISTER_SECTION, METHOD_REGISTER_TOOLS, METHOD_REGISTER_VARIABLE,

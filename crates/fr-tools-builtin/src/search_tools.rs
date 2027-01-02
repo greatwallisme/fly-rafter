@@ -13,7 +13,6 @@ use std::sync::Mutex;
 use serde_json::Value;
 use serde_json::json;
 
-use crate::catalog_gen;
 use crate::search_core;
 use crate::search_core::GrepMatch;
 use crate::search_core::RipgrepRun;
@@ -933,18 +932,6 @@ pub fn presentation_meta_grep(
         (&previewed, retained.1, retained.2),
         caps.search_meta_max_bytes,
     ))
-}
-
-/// Composes the `tool:grep` section text the way the dsh source does
-/// (the base sentence, the read tail only while `read` registers).
-#[must_use]
-pub fn grep_section_text(read_registered: bool) -> String {
-    let segments = catalog_gen::GREP_SECTION_TEXTS;
-    let mut text = String::from(segments[0]);
-    if read_registered {
-        text.push_str(segments[1]);
-    }
-    text
 }
 
 /// Serves one search-tool method invocation (the glob/grep bands).

@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::catalog_gen;
+use crate::workflow_texts;
 
 /// The `workflow` parameter table, parsed from the catalog row.
 ///
@@ -13,7 +13,7 @@ use crate::catalog_gen;
 /// Panics when the generated catalog constant stops being valid JSON.
 #[must_use]
 pub fn workflow_parameters(enable_background: bool) -> Value {
-    let mut parameters: Value = serde_json::from_str(catalog_gen::WORKFLOW_PARAMETERS_JSON)
+    let mut parameters: Value = serde_json::from_str(workflow_texts::WORKFLOW_PARAMETERS_JSON)
         .expect("the generated workflow parameter table is valid JSON");
     if !enable_background
         && let Some(properties) = parameters
@@ -67,7 +67,7 @@ mod tests {
         );
         assert_eq!(
             properties["script"]["description"],
-            json!(catalog_gen::WORKFLOW_SCRIPT_TEXT)
+            json!(workflow_texts::WORKFLOW_SCRIPT_TEXT)
         );
         let disabled = workflow_parameters(false);
         assert!(

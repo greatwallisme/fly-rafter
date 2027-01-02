@@ -574,7 +574,7 @@ pub fn web_fetch_registration(timeout_ms: f64) -> Value {
 pub fn apply_patch_registration(advertise_escalation: bool) -> Value {
     json!({
         "name": crate::apply_patch_tool::TOOL_NAME,
-        "description": crate::tool_texts_v4::APPLY_PATCH_DESCRIPTION,
+        "description": crate::catalog_gen::APPLY_PATCH_DESCRIPTION,
         "parameters": crate::schema::apply_patch_parameters(advertise_escalation),
         "output": {
             "schema": crate::schema::apply_patch_output_schema(),
@@ -1111,13 +1111,13 @@ pub fn schedule_view_registration() -> Value {
 pub fn ask_user_question_registration(config: &crate::ask_config::AskConfig) -> Value {
     let (description, parameters, output_schema) = if config.timed {
         (
-            crate::tool_texts_v4::ASK_USER_QUESTION_TIMED_DESCRIPTION,
+            crate::ask_config::ASK_USER_QUESTION_TIMED_DESCRIPTION,
             crate::schema::timed_ask_user_question_parameters(config.timeout_seconds),
             crate::schema::timed_ask_user_question_output_schema(),
         )
     } else {
         (
-            crate::tool_texts_v4::ASK_USER_QUESTION_LEGACY_DESCRIPTION,
+            crate::catalog_gen::ASK_USER_QUESTION_DESCRIPTION,
             crate::schema::ask_user_question_parameters(),
             crate::schema::ask_user_question_output_schema(),
         )
@@ -1147,7 +1147,7 @@ fn guidance_for(name: &str) -> Option<Value> {
     if name == "apply_patch" {
         return Some(json!({
             "order": 1350.0,
-            "text": crate::tool_texts_v4::APPLY_PATCH_GUIDANCE,
+            "text": crate::catalog_gen::APPLY_PATCH_SECTION_TEXT,
         }));
     }
     if matches!(name, "schedule_create" | "schedule_edit") {
@@ -1159,17 +1159,17 @@ fn guidance_for(name: &str) -> Option<Value> {
     let (order, text, retirement) = match name {
         "read" => (
             1100.0,
-            crate::tool_texts_v4::READ_GUIDANCE.to_owned(),
+            crate::catalog_gen::READ_SECTION_TEXT.to_owned(),
             "The read tool is no longer available. Its guidance no longer applies.",
         ),
         "write" => (
             1200.0,
-            crate::tool_texts_v4::write_guidance(true),
+            crate::fs_tools::write_section_text(true),
             "The write tool is no longer available. Its guidance no longer applies.",
         ),
         "edit" => (
             1300.0,
-            crate::tool_texts_v4::EDIT_GUIDANCE.to_owned(),
+            crate::catalog_gen::EDIT_SECTION_TEXT.to_owned(),
             "The edit tool is no longer available. Its guidance no longer applies.",
         ),
         "glob" => (
@@ -1179,7 +1179,7 @@ fn guidance_for(name: &str) -> Option<Value> {
         ),
         "grep" => (
             1500.0,
-            crate::search_tools::grep_section_text(true),
+            crate::catalog_gen::GREP_SECTION_TEXT.to_owned(),
             "The grep tool is no longer available. Its guidance no longer applies.",
         ),
         _ => return None,
@@ -1371,7 +1371,7 @@ pub fn todo_write_registration() -> Value {
 pub fn present_registration() -> Value {
     json!({
         "name": "present",
-        "description": crate::tool_texts_v4::PRESENT_DESCRIPTION,
+        "description": crate::catalog_gen::PRESENT_DESCRIPTION,
         "parameters": crate::schema::present_parameters(),
         "output": {
             "schema": crate::schema::present_output_schema(),

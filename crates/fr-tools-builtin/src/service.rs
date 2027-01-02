@@ -210,7 +210,7 @@ pub use schedule::METHOD_SCHEDULE_LIMITS;
 /// The `sidechat:policy` section name (dsh `SIDECHAT_SECTION_NAME`).
 pub const SIDECHAT_SECTION_NAME: &str = "sidechat:policy";
 /// The `sidechat:policy` text (dsh 0.4.0 `client-ui-sidechat/src/policy.ts`
-/// source-verbatim; the 0.4.0 extraction anchor moves in Phase 12).
+/// source-verbatim).
 pub const SIDECHAT_POLICY_TEXT: &str = "This is a side conversation forked from the main conversation at the point above.\nMessages and tool calls here do not appear in the main conversation, though workspace edits affect the shared files.\nAnswer the user's side question directly using read-only inspection by default; do not modify files or run mutating commands unless the user explicitly asks.";
 /// The `sidechat:policy` retirement notice (dsh 0.4.0 `policy.ts`
 /// source-verbatim).

@@ -42,7 +42,7 @@ pub struct StartupValues {
 /// The outcome of parsing one invocation's argv slice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupOutcome {
-    /// `-h/--help`: the caller prints [`crate::help_text_v4::HEADLESS_HELP_V4`]
+    /// `-h/--help`: the caller prints [`crate::help_text::HEADLESS_HELP`]
     /// to stdout and exits 0.
     Help,
     /// The task, session identity, output mode, and permission options.
@@ -543,7 +543,6 @@ pub fn parse(argv: &[String], stdin_is_tty: bool) -> StartupOutcome {
 mod tests {
     use super::{StartupOutcome, parse};
     use crate::help_text::HEADLESS_HELP;
-    use crate::help_text_v4::HEADLESS_HELP_V4;
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(ToString::to_string).collect()
@@ -561,14 +560,14 @@ mod tests {
     }
 
     #[test]
-    fn help_text_v4_is_the_branded_zero_four_block() {
-        assert!(HEADLESS_HELP_V4.starts_with("Usage: fr headless [options] [task...]\n"));
-        assert!(HEADLESS_HELP_V4.contains("--permission-mode <preset>"));
-        assert!(HEADLESS_HELP_V4.contains("--approval-policy <policy>"));
-        assert!(HEADLESS_HELP_V4.contains("--add-dir <path>"));
-        assert!(HEADLESS_HELP_V4.contains("(choices: \"ask\", \"never\")"));
-        assert!(HEADLESS_HELP_V4.contains("--add-dir /repo/.git"));
-        assert!(!HEADLESS_HELP_V4.contains("dsh"));
+    fn help_text_is_the_branded_zero_four_block() {
+        assert!(HEADLESS_HELP.starts_with("Usage: fr headless [options] [task...]\n"));
+        assert!(HEADLESS_HELP.contains("--permission-mode <preset>"));
+        assert!(HEADLESS_HELP.contains("--approval-policy <policy>"));
+        assert!(HEADLESS_HELP.contains("--add-dir <path>"));
+        assert!(HEADLESS_HELP.contains("(choices: \"ask\", \"never\")"));
+        assert!(HEADLESS_HELP.contains("--add-dir /repo/.git"));
+        assert!(!HEADLESS_HELP.contains("dsh"));
     }
 
     #[test]

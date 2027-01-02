@@ -915,9 +915,8 @@ pub(super) fn escalation_modes_from(mode: Option<&str>) -> Vec<&'static str> {
 
 /// Declares the durable change vocabulary through the idempotent
 /// re-activation face (the `ensure` arm skips known names, so a retry
-/// after a failed activation never fails on a duplicate). The artifact
-/// owns `working-directory/change` and `todo/write` (the goal/schedule
-/// change events join with their batches).
+/// after a failed activation never fails on a duplicate): `todo/write`,
+/// the goal/plan-mode change events, and `deliverables/presented`.
 pub(super) fn declare_change_event(link: &HostLink) -> Option<()> {
     step(
         link,

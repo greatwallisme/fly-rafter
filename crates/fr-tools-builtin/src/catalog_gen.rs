@@ -141,8 +141,8 @@ pub const READ_PARAMETERS_JSON: &str = r#"{
   ]
 }"#;
 
-/// The `tool:read` prompt-section text (the dsh `ctx.systemPrompt.section` call, source-verbatim).
-pub const READ_SECTION_TEXT: &str = r"Use the read tool — not shell commands like cat — to inspect text files. Use offset and limit to continue reading large files.";
+/// The `read` tool guidance (dsh `guidance.text`, source-verbatim).
+pub const READ_SECTION_TEXT: &str = r"Use the read tool — not shell commands like cat, sed, head, or tail — to inspect text files. Use offset and limit to read a line range or continue a large file.";
 
 /// The `read` `file_path` parameter description (catalog-verbatim).
 pub const READ_FILE_PATH_TEXT: &str = r"Path to read, resolved by the filesystem backend.";
@@ -175,9 +175,9 @@ pub const WRITE_PARAMETERS_JSON: &str = r#"{
   ]
 }"#;
 
-/// The `tool:write` prompt-section text segments (the dsh `ctx.systemPrompt.section` call, source-verbatim; the consumer composes them with the source's conditional rule).
+/// The `write` tool guidance segments (dsh `guidance.text` template, source-verbatim; the consumer composes them with the source's conditional rule).
 pub const WRITE_SECTION_TEXTS: [&str; 3] = [
-    r"Read an existing file before overwriting it with write (the default fs-observation-policy requires it)",
+    r"Read an existing file before overwriting it with write",
     r" and prefer edit for targeted changes",
     r".",
 ];
@@ -219,8 +219,9 @@ pub const EDIT_PARAMETERS_JSON: &str = r#"{
   ]
 }"#;
 
-/// The `tool:edit` prompt-section text (the dsh `ctx.systemPrompt.section` call, source-verbatim).
-pub const EDIT_SECTION_TEXT: &str = r"Read a file before editing it (the default fs-observation-policy requires it), unless you just created or edited it in this session.";
+/// The `edit` tool guidance (dsh `guidance.text`, source-verbatim).
+pub const EDIT_SECTION_TEXT: &str =
+    r"Read a file before editing it unless you just created or edited it in this session.";
 
 /// The `edit` `file_path` parameter description (catalog-verbatim).
 pub const EDIT_FILE_PATH_TEXT: &str = r"Path to edit, resolved by the filesystem backend. Provide `file_path` before `old_string` and `new_string` in the arguments.";
@@ -235,6 +236,29 @@ pub const EDIT_NEW_STRING_TEXT: &str =
 /// The `edit` `replace_all` parameter description (catalog-verbatim).
 pub const EDIT_REPLACE_ALL_TEXT: &str =
     r"Replace all matches. Defaults to false; when false, old_string must appear exactly once.";
+
+/// The `apply_patch` tool description (catalog-verbatim).
+pub const APPLY_PATCH_DESCRIPTION: &str = r"Create, update, delete, or move UTF-8 text files with one patch; prefer it over multiple edit calls when a change spans several files or separated regions.";
+
+/// The `apply_patch` parameter table (the json block, verbatim).
+pub const APPLY_PATCH_PARAMETERS_JSON: &str = r#"{
+  "type": "object",
+  "properties": {
+    "input": {
+      "type": "string",
+      "description": "Patch text: start with *** Begin Patch and end with *** End Patch. Use *** Add File: path with + lines; *** Update File: path, optionally followed by *** Move to: path, with @@ or @@ context and space-prefixed context, + added, or - removed lines; *** End of File anchors the last hunk to the file end. Use *** Delete File: path to delete. Paths are relative to the Session working directory."
+    }
+  },
+  "required": [
+    "input"
+  ]
+}"#;
+
+/// The `apply_patch` tool guidance (dsh `guidance.text`, source-verbatim).
+pub const APPLY_PATCH_SECTION_TEXT: &str = r"Prefer apply_patch over separate edit calls for changes across files or separated regions. Give every hunk enough surrounding context lines to match one place in the current file. The whole patch is checked first (syntax, hunk matching, missing files) and a rejected patch changes nothing; once applying starts, operations run in order, stop at the first failure, and are not rolled back, so re-read affected files before retrying when needed.";
+
+/// The `apply_patch` `input` parameter description (catalog-verbatim).
+pub const APPLY_PATCH_INPUT_TEXT: &str = r"Patch text: start with *** Begin Patch and end with *** End Patch. Use *** Add File: path with + lines; *** Update File: path, optionally followed by *** Move to: path, with @@ or @@ context and space-prefixed context, + added, or - removed lines; *** End of File anchors the last hunk to the file end. Use *** Delete File: path to delete. Paths are relative to the Session working directory.";
 
 /// The `glob` tool description (catalog-verbatim).
 pub const GLOB_DESCRIPTION: &str = r"Find files, not directories, whose paths match a glob pattern, including hidden and ignored files. Returns up to 100 paths in modification-time order; a larger result is sampled across top-level entries and reports where the complete list was saved.";
@@ -257,7 +281,7 @@ pub const GLOB_PARAMETERS_JSON: &str = r#"{
   ]
 }"#;
 
-/// The `tool:glob` prompt-section text (the dsh `ctx.systemPrompt.section` call, source-verbatim).
+/// The `glob` tool guidance (dsh `guidance.text`, source-verbatim).
 pub const GLOB_SECTION_TEXT: &str =
     r"Use the glob tool — not shell find — to discover files by path pattern.";
 
@@ -298,11 +322,8 @@ pub const GREP_PARAMETERS_JSON: &str = r#"{
   ]
 }"#;
 
-/// The `tool:grep` prompt-section text segments (the dsh `ctx.systemPrompt.section` call, source-verbatim; the consumer composes them with the source's conditional rule).
-pub const GREP_SECTION_TEXTS: [&str; 2] = [
-    r"Use the grep tool — not shell grep or rg — to search file contents.",
-    r" Use read on a matched file when you need surrounding context.",
-];
+/// The `grep` tool guidance (dsh `guidance.text`, source-verbatim).
+pub const GREP_SECTION_TEXT: &str = r"Use the grep tool — not shell grep or rg — to search file contents. Use read on a matched file when you need surrounding context.";
 
 /// The `grep` `pattern` parameter description (catalog-verbatim).
 pub const GREP_PATTERN_TEXT: &str = r"Regular expression to search for (ripgrep syntax).";
@@ -717,269 +738,129 @@ pub const JOB_OUTPUT_TIMEOUT_MS_TEXT: &str =
     r"Max wait in milliseconds with wait: true. Defaults to and is capped by configuration.";
 
 /// The `schedule_create` tool description (catalog-verbatim).
-pub const SCHEDULE_CREATE_DESCRIPTION: &str = r"Create a reminder in the current session that delivers prompt when it becomes due. Supply exactly one timing parameter: after_seconds, at, every_seconds, daily, weekly, or cron. Local times that do not exist in the zone are skipped; repeated local times fire once, at the earlier instant. After downtime, a recurring reminder delivers only its latest missed occurrence. Delivery can repeat after a crash.";
+pub const SCHEDULE_CREATE_DESCRIPTION: &str = r"Create a scheduled task. At each occurrence of rrule, prompt is delivered to the target session as a scheduled message from the user. The result includes the task id and the next occurrence as scheduledAt in UTC and scheduledAtLocal in the zone of rrule. After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash.";
 
 /// The `schedule_create` parameter table (the json block, verbatim).
 pub const SCHEDULE_CREATE_PARAMETERS_JSON: &str = r#"{
   "type": "object",
   "properties": {
-    "prompt": {
-      "type": "string",
-      "description": "Reminder content to present when the target becomes due."
-    },
     "title": {
       "type": "string",
-      "description": "Concise task name in the user's language, at most 120 characters. Name only the core action and subject; keep essential target identifiers such as PR numbers and branch names. Do not include execution frequency (e.g. daily, hourly), scheduled dates/times, time zones, task status, or configuration and execution details (e.g. read-only mode, profile-tag filters), even when embedded in the requested or existing title. Do not append parenthetical notes. Put scheduling information in the timing parameters and execution instructions in prompt."
+      "description": "Task name of at most 120 characters in the user's language: action plus object. Omit timing, status, ids, and bracketed suffixes."
     },
-    "after_seconds": {
-      "type": "number",
-      "description": "Delay in whole seconds."
+    "prompt": {
+      "type": "string",
+      "description": "Instruction delivered at each occurrence."
     },
-    "every_seconds": {
-      "type": "number",
-      "description": "Fixed-rate interval in whole seconds, at least 60, aligned to the creation time; changing it with schedule_update re-aligns it to the save time."
+    "rrule": {
+      "type": "string",
+      "description": "Supported RFC 5545 subset: one DTSTART line, a newline, and one RRULE line. DTSTART ends in Z for UTC or carries TZID with an IANA time zone; a fixed offset such as UTC+5 is Etc/GMT-5, with the sign reversed. DTSTART must name an existing local time. A TZID rule keeps local clock time across daylight-saving changes; generated nonexistent local times are skipped, and repeated ones occur once, at the earlier instant. DTSTART may be in the past; delivery starts with the first occurrence after creation. A one-time delivery is RRULE:FREQ=DAILY;COUNT=1. No SECONDLY; BYSECOND takes one value. COUNT is at most 1000; use UNTIL for longer rules. MINUTELY and HOURLY accept no BY parts, so select clock times with DAILY or WEEKLY plus BYHOUR and BYMINUTE. BYMONTHDAY and ordinal BYDAY require MONTHLY or YEARLY; BYYEARDAY and BYWEEKNO require YEARLY. Ordinal BYDAY cannot combine with BYWEEKNO. Each FREQ period allows at most 10080 candidates before BYSETPOS, which accepts at most 31 values. UNTIL is a UTC instant ending in Z. Example: \"DTSTART;TZID=Asia/Singapore:20260901T080000\\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1\""
     },
-    "daily": {
-      "type": "object",
-      "description": "Every day at a local time.",
-      "additionalProperties": false,
-      "properties": {
-        "time": {
-          "type": "string",
-          "description": "HH:mm:ss with optional 1-3 fractional digits, for example 23:00:00."
-        },
-        "time_zone": {
-          "type": "string",
-          "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-        }
-      },
-      "required": [
-        "time",
-        "time_zone"
+    "target": {
+      "type": "string",
+      "description": "this_session delivers to this session; new_once delivers to the same new session every time, opened at the first delivery; new opens a different new session for every delivery. New sessions use this session's working directory and preset. With this_session or new_once, a delivery waits until the previous one finishes, and only the latest occurrence that passed meanwhile is delivered. Use this_session for reminders and for follow-ups to this conversation; use new_once or new for independent work, such as a recurring report, and whenever the user asks for a new conversation.",
+      "enum": [
+        "this_session",
+        "new_once",
+        "new"
       ]
-    },
-    "weekly": {
-      "type": "object",
-      "description": "On the given weekdays at a local time.",
-      "additionalProperties": false,
-      "properties": {
-        "time": {
-          "type": "string",
-          "description": "HH:mm:ss with optional 1-3 fractional digits, for example 09:00:00."
-        },
-        "time_zone": {
-          "type": "string",
-          "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-        },
-        "weekdays": {
-          "type": "array",
-          "description": "ISO weekdays, Monday 1 through Sunday 7, without repetitions.",
-          "items": {
-            "type": "integer"
-          }
-        }
-      },
-      "required": [
-        "time",
-        "time_zone",
-        "weekdays"
-      ]
-    },
-    "cron": {
-      "type": "object",
-      "description": "Five-field Vixie cron expression in a time zone.",
-      "additionalProperties": false,
-      "properties": {
-        "expression": {
-          "type": "string",
-          "description": "minute hour day-of-month month day-of-week, for example \"*/15 9-17 * * 1-5\". When both day fields are restricted, a date matches if either one matches."
-        },
-        "time_zone": {
-          "type": "string",
-          "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-        }
-      },
-      "required": [
-        "expression",
-        "time_zone"
-      ]
-    },
-    "at": {
-      "oneOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "date": {
-              "type": "string"
-            },
-            "time": {
-              "type": "string"
-            },
-            "time_zone": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "date",
-            "time",
-            "time_zone"
-          ]
-        }
-      ],
-      "description": "Absolute target: an RFC 3339 date-time with offset, or a local date, time, and IANA time_zone."
     }
   },
   "required": [
+    "title",
     "prompt",
-    "title"
+    "rrule",
+    "target"
   ]
 }"#;
 
-/// The `schedule_delete` tool description (catalog-verbatim).
-pub const SCHEDULE_DELETE_DESCRIPTION: &str = r"Delete a reminder in the current session, active or inactive. Deletion does not retract a reminder message that is already queued.";
+/// The `schedule_edit` tool description (catalog-verbatim).
+pub const SCHEDULE_EDIT_DESCRIPTION: &str = r"Update, pause, resume, or delete one scheduled task by id. Deleting does not retract queued messages.";
 
-/// The `schedule_delete` parameter table (the json block, verbatim).
-pub const SCHEDULE_DELETE_PARAMETERS_JSON: &str = r#"{
+/// The `schedule_edit` parameter table (the json block, verbatim).
+pub const SCHEDULE_EDIT_PARAMETERS_JSON: &str = r#"{
   "type": "object",
   "properties": {
     "id": {
       "type": "string",
-      "description": "Exact schedule id."
+      "description": "Task id."
+    },
+    "action": {
+      "type": "string",
+      "description": "update applies the provided fields, at least one; delete removes the task.",
+      "enum": [
+        "update",
+        "delete"
+      ]
+    },
+    "title": {
+      "type": "string",
+      "description": "Task name of at most 120 characters in the user's language: action plus object. Omit timing, status, ids, and bracketed suffixes."
+    },
+    "prompt": {
+      "type": "string",
+      "description": "New instruction delivered at each occurrence."
+    },
+    "rrule": {
+      "type": "string",
+      "description": "New recurrence in the schedule_create rrule format."
+    },
+    "target": {
+      "type": "string",
+      "description": "Omit to retain the destination and its creation settings. Providing target replaces them; new_once reserves a different Session. New targets capture this Session's working directory and preset. Choices are the same as schedule_create.",
+      "enum": [
+        "this_session",
+        "new_once",
+        "new"
+      ]
+    },
+    "active": {
+      "type": "boolean",
+      "description": "false pauses the task; true resumes only if its timing has a future occurrence. Otherwise provide a new rrule."
+    },
+    "expectedUpdatedAt": {
+      "type": "string",
+      "description": "updatedAt from the latest result that returned this task; if the task changed after that result, the result is schedule_conflict and nothing changes."
     }
   },
   "required": [
-    "id"
+    "id",
+    "action"
   ]
 }"#;
 
 /// The `schedule_list` tool description (catalog-verbatim).
-pub const SCHEDULE_LIST_DESCRIPTION: &str = r"List the active reminders in the current session.";
+pub const SCHEDULE_LIST_DESCRIPTION: &str = r"List scheduled tasks, including tasks created from other sessions. Active tasks come first, ordered by scheduledAt.";
 
 /// The `schedule_list` parameter table (the json block, verbatim).
 pub const SCHEDULE_LIST_PARAMETERS_JSON: &str = r#"{
   "type": "object",
-  "properties": {}
+  "properties": {
+    "active": {
+      "type": "boolean",
+      "description": "true for active tasks only; false for paused and ended tasks only; omitted for all tasks."
+    },
+    "limit": {
+      "type": "integer",
+      "description": "Page size from 1 to 500; defaults to 100."
+    },
+    "offset": {
+      "type": "integer",
+      "description": "Number of tasks to skip; defaults to 0."
+    }
+  }
 }"#;
 
-/// The `schedule_update` tool description (catalog-verbatim).
-pub const SCHEDULE_UPDATE_DESCRIPTION: &str = r"Change a reminder in place, keeping its id. Supply a new title, prompt, or at most one timing parameter; omitted fields keep their stored values. To change a relative delay, create a new reminder.";
+/// The `schedule_view` tool description (catalog-verbatim).
+pub const SCHEDULE_VIEW_DESCRIPTION: &str = r"View one scheduled task by id.";
 
-/// The `schedule_update` parameter table (the json block, verbatim).
-pub const SCHEDULE_UPDATE_PARAMETERS_JSON: &str = r#"{
+/// The `schedule_view` parameter table (the json block, verbatim).
+pub const SCHEDULE_VIEW_PARAMETERS_JSON: &str = r#"{
   "type": "object",
   "properties": {
     "id": {
       "type": "string",
-      "description": "Schedule id returned by schedule_list."
-    },
-    "title": {
-      "type": "string",
-      "description": "New task name; follow the schedule_create title rules."
-    },
-    "prompt": {
-      "type": "string",
-      "description": "New reminder content."
-    },
-    "every_seconds": {
-      "type": "number",
-      "description": "Fixed-rate interval in whole seconds, at least 60, aligned to the creation time; changing it with schedule_update re-aligns it to the save time."
-    },
-    "daily": {
-      "type": "object",
-      "description": "Every day at a local time.",
-      "additionalProperties": false,
-      "properties": {
-        "time": {
-          "type": "string",
-          "description": "HH:mm:ss with optional 1-3 fractional digits, for example 23:00:00."
-        },
-        "time_zone": {
-          "type": "string",
-          "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-        }
-      },
-      "required": [
-        "time",
-        "time_zone"
-      ]
-    },
-    "weekly": {
-      "type": "object",
-      "description": "On the given weekdays at a local time.",
-      "additionalProperties": false,
-      "properties": {
-        "time": {
-          "type": "string",
-          "description": "HH:mm:ss with optional 1-3 fractional digits, for example 09:00:00."
-        },
-        "time_zone": {
-          "type": "string",
-          "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-        },
-        "weekdays": {
-          "type": "array",
-          "description": "ISO weekdays, Monday 1 through Sunday 7, without repetitions.",
-          "items": {
-            "type": "integer"
-          }
-        }
-      },
-      "required": [
-        "time",
-        "time_zone",
-        "weekdays"
-      ]
-    },
-    "cron": {
-      "type": "object",
-      "description": "Five-field Vixie cron expression in a time zone.",
-      "additionalProperties": false,
-      "properties": {
-        "expression": {
-          "type": "string",
-          "description": "minute hour day-of-month month day-of-week, for example \"*/15 9-17 * * 1-5\". When both day fields are restricted, a date matches if either one matches."
-        },
-        "time_zone": {
-          "type": "string",
-          "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-        }
-      },
-      "required": [
-        "expression",
-        "time_zone"
-      ]
-    },
-    "at": {
-      "oneOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "date": {
-              "type": "string"
-            },
-            "time": {
-              "type": "string"
-            },
-            "time_zone": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "date",
-            "time",
-            "time_zone"
-          ]
-        }
-      ],
-      "description": "Absolute target: an RFC 3339 date-time with offset, or a local date, time, and IANA time_zone."
+      "description": "Task id."
     }
   },
   "required": [
@@ -988,7 +869,7 @@ pub const SCHEDULE_UPDATE_PARAMETERS_JSON: &str = r#"{
 }"#;
 
 /// The `ask_user_question` tool description (catalog-verbatim).
-pub const ASK_USER_QUESTION_DESCRIPTION: &str = r"Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding.";
+pub const ASK_USER_QUESTION_DESCRIPTION: &str = r"Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission.";
 
 /// The `ask_user_question` parameter table (the json block, verbatim).
 pub const ASK_USER_QUESTION_PARAMETERS_JSON: &str = r#"{
@@ -1076,7 +957,7 @@ pub const PLAN_MODE_SECTION_TEXT: &str = r#"You are in plan mode. Stay in plan m
 
 Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
 
-The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed only to keep the request shape stable. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
 
 Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
 
@@ -1133,7 +1014,7 @@ pub const SESSION_EVENT_READ_AFTER_TEXT: &str =
     r"Number of following raw events to summarize. Omit for none.";
 
 /// The `session_event_search` tool description (catalog-verbatim).
-pub const SESSION_EVENT_SEARCH_DESCRIPTION: &str = r"Search prior events in one authorized session; the current session excludes the step performing this call.";
+pub const SESSION_EVENT_SEARCH_DESCRIPTION: &str = r"Search titles, prompts, responses, thinking, and tool activity in one authorized session; the current session excludes the step performing this call.";
 
 /// The `session_event_search` parameter table (the json block, verbatim).
 pub const SESSION_EVENT_SEARCH_PARAMETERS_JSON: &str = r#"{
@@ -1145,7 +1026,22 @@ pub const SESSION_EVENT_SEARCH_PARAMETERS_JSON: &str = r#"{
     },
     "query": {
       "type": "string",
-      "description": "Literal full-text query over the target session."
+      "description": "Full-text query over the target session. Every word must appear in the text, ignoring case; quote words to match them as one phrase."
+    },
+    "fields": {
+      "type": "array",
+      "description": "Fields to search: session titles, user prompts, assistant responses, assistant thinking, tool calls, or tool results. Omit for the default fields. A field this deployment does not index is skipped; asking only for unindexed fields is an error that lists the indexed ones.",
+      "items": {
+        "type": "string",
+        "enum": [
+          "title",
+          "prompt",
+          "response",
+          "thinking",
+          "tool-call",
+          "tool-result"
+        ]
+      }
     },
     "seq_from": {
       "type": "integer",
@@ -1162,25 +1058,6 @@ pub const SESSION_EVENT_SEARCH_PARAMETERS_JSON: &str = r#"{
     "time_to": {
       "type": "string",
       "description": "Inclusive timezone-qualified ISO 8601 event-time upper bound."
-    },
-    "event_types": {
-      "type": "array",
-      "description": "Event types to include.",
-      "items": {
-        "type": "string"
-      }
-    },
-    "surfaces": {
-      "type": "array",
-      "description": "Event surfaces to include.",
-      "items": {
-        "type": "string",
-        "enum": [
-          "current",
-          "shadowed",
-          "log-only"
-        ]
-      }
     }
   },
   "required": [
@@ -1193,8 +1070,10 @@ pub const SESSION_EVENT_SEARCH_SESSION_ID_TEXT: &str =
     r"Target session id. Omit for the current session.";
 
 /// The `session_event_search` `query` parameter description (catalog-verbatim).
-pub const SESSION_EVENT_SEARCH_QUERY_TEXT: &str =
-    r"Literal full-text query over the target session.";
+pub const SESSION_EVENT_SEARCH_QUERY_TEXT: &str = r"Full-text query over the target session. Every word must appear in the text, ignoring case; quote words to match them as one phrase.";
+
+/// The `session_event_search` `fields` parameter description (catalog-verbatim).
+pub const SESSION_EVENT_SEARCH_FIELDS_TEXT: &str = r"Fields to search: session titles, user prompts, assistant responses, assistant thinking, tool calls, or tool results. Omit for the default fields. A field this deployment does not index is skipped; asking only for unindexed fields is an error that lists the indexed ones.";
 
 /// The `session_event_search` `seq_from` parameter description (catalog-verbatim).
 pub const SESSION_EVENT_SEARCH_SEQ_FROM_TEXT: &str = r"Inclusive event sequence lower bound.";
@@ -1209,12 +1088,6 @@ pub const SESSION_EVENT_SEARCH_TIME_FROM_TEXT: &str =
 /// The `session_event_search` `time_to` parameter description (catalog-verbatim).
 pub const SESSION_EVENT_SEARCH_TIME_TO_TEXT: &str =
     r"Inclusive timezone-qualified ISO 8601 event-time upper bound.";
-
-/// The `session_event_search` `event_types` parameter description (catalog-verbatim).
-pub const SESSION_EVENT_SEARCH_EVENT_TYPES_TEXT: &str = r"Event types to include.";
-
-/// The `session_event_search` `surfaces` parameter description (catalog-verbatim).
-pub const SESSION_EVENT_SEARCH_SURFACES_TEXT: &str = r"Event surfaces to include.";
 
 /// The `session_event_trace` tool description (catalog-verbatim).
 pub const SESSION_EVENT_TRACE_DESCRIPTION: &str = r"Read every direct replacement and relationship to a cited source event for one event in an authorized session.";
@@ -1245,7 +1118,7 @@ pub const SESSION_EVENT_TRACE_SESSION_ID_TEXT: &str =
 pub const SESSION_EVENT_TRACE_SEQ_TEXT: &str = r"Target event sequence number.";
 
 /// The `session_search` tool description (catalog-verbatim).
-pub const SESSION_SEARCH_DESCRIPTION: &str = r"Search prior sessions in the caller workspace and return the strongest matching event from each session.";
+pub const SESSION_SEARCH_DESCRIPTION: &str = r"Search titles, prompts, responses, thinking, and tool activity of prior sessions in the caller workspace and return one representative match per session.";
 
 /// The `session_search` parameter table (the json block, verbatim).
 pub const SESSION_SEARCH_PARAMETERS_JSON: &str = r#"{
@@ -1253,7 +1126,7 @@ pub const SESSION_SEARCH_PARAMETERS_JSON: &str = r#"{
   "properties": {
     "query": {
       "type": "string",
-      "description": "Literal full-text query over prior session history."
+      "description": "Full-text query over prior session history. Every word must appear in the text, ignoring case; quote words to match them as one phrase."
     },
     "session_ids": {
       "type": "array",
@@ -1281,14 +1154,18 @@ pub const SESSION_SEARCH_PARAMETERS_JSON: &str = r#"{
       "type": "boolean",
       "description": "Include sessions with no parent in the parent filter."
     },
-    "availability": {
+    "fields": {
       "type": "array",
-      "description": "Require at least one selected source availability.",
+      "description": "Fields to search: session titles, user prompts, assistant responses, assistant thinking, tool calls, or tool results. Omit for the default fields. A field this deployment does not index is skipped; asking only for unindexed fields is an error that lists the indexed ones.",
       "items": {
         "type": "string",
         "enum": [
-          "live",
-          "persisted"
+          "title",
+          "prompt",
+          "response",
+          "thinking",
+          "tool-call",
+          "tool-result"
         ]
       }
     },
@@ -1307,25 +1184,6 @@ pub const SESSION_SEARCH_PARAMETERS_JSON: &str = r#"{
     "event_time_to": {
       "type": "string",
       "description": "Inclusive timezone-qualified ISO 8601 event-time upper bound."
-    },
-    "event_types": {
-      "type": "array",
-      "description": "Event types to include.",
-      "items": {
-        "type": "string"
-      }
-    },
-    "event_surfaces": {
-      "type": "array",
-      "description": "Event surfaces to include.",
-      "items": {
-        "type": "string",
-        "enum": [
-          "current",
-          "shadowed",
-          "log-only"
-        ]
-      }
     }
   },
   "required": [
@@ -1337,7 +1195,7 @@ pub const SESSION_SEARCH_PARAMETERS_JSON: &str = r#"{
 pub const SESSION_QUERY_SECTION_TEXT: &str = r"Use session_search to find relevant work from prior sessions, or session_event_search to search earlier events in one session. Search results are cursor-free and workspace-scoped. Follow a useful hit with session_trace, session_event_trace, or session_event_read when you need lineage, relationships, or exact data.";
 
 /// The `session_search` `query` parameter description (catalog-verbatim).
-pub const SESSION_SEARCH_QUERY_TEXT: &str = r"Literal full-text query over prior session history.";
+pub const SESSION_SEARCH_QUERY_TEXT: &str = r"Full-text query over prior session history. Every word must appear in the text, ignoring case; quote words to match them as one phrase.";
 
 /// The `session_search` `session_ids` parameter description (catalog-verbatim).
 pub const SESSION_SEARCH_SESSION_IDS_TEXT: &str = r"Optional session ids to include.";
@@ -1357,9 +1215,8 @@ pub const SESSION_SEARCH_PARENT_SESSION_IDS_TEXT: &str = r"Optional direct paren
 pub const SESSION_SEARCH_INCLUDE_ROOT_SESSIONS_TEXT: &str =
     r"Include sessions with no parent in the parent filter.";
 
-/// The `session_search` `availability` parameter description (catalog-verbatim).
-pub const SESSION_SEARCH_AVAILABILITY_TEXT: &str =
-    r"Require at least one selected source availability.";
+/// The `session_search` `fields` parameter description (catalog-verbatim).
+pub const SESSION_SEARCH_FIELDS_TEXT: &str = r"Fields to search: session titles, user prompts, assistant responses, assistant thinking, tool calls, or tool results. Omit for the default fields. A field this deployment does not index is skipped; asking only for unindexed fields is an error that lists the indexed ones.";
 
 /// The `session_search` `event_seq_from` parameter description (catalog-verbatim).
 pub const SESSION_SEARCH_EVENT_SEQ_FROM_TEXT: &str = r"Inclusive event sequence lower bound.";
@@ -1374,12 +1231,6 @@ pub const SESSION_SEARCH_EVENT_TIME_FROM_TEXT: &str =
 /// The `session_search` `event_time_to` parameter description (catalog-verbatim).
 pub const SESSION_SEARCH_EVENT_TIME_TO_TEXT: &str =
     r"Inclusive timezone-qualified ISO 8601 event-time upper bound.";
-
-/// The `session_search` `event_types` parameter description (catalog-verbatim).
-pub const SESSION_SEARCH_EVENT_TYPES_TEXT: &str = r"Event types to include.";
-
-/// The `session_search` `event_surfaces` parameter description (catalog-verbatim).
-pub const SESSION_SEARCH_EVENT_SURFACES_TEXT: &str = r"Event surfaces to include.";
 
 /// The `session_trace` tool description (catalog-verbatim).
 pub const SESSION_TRACE_DESCRIPTION: &str = r"Read the authorized session lineage around one session, including complete visible ancestor and descendant relationships.";
@@ -1549,7 +1400,7 @@ pub const WEB_SEARCH_PARAMETERS_JSON: &str = r#"{
   "properties": {
     "queries": {
       "type": "array",
-      "description": "1–4 search queries; their results are merged.",
+      "description": "1–10 search queries; their results are merged.",
       "items": {
         "type": "string"
       }
@@ -1567,7 +1418,7 @@ pub const WEB_SEARCH_SECTION_TEXTS: [&str; 2] = [
 ];
 
 /// The `web_search` `queries` parameter description (catalog-verbatim).
-pub const WEB_SEARCH_QUERIES_TEXT: &str = r"1–4 search queries; their results are merged.";
+pub const WEB_SEARCH_QUERIES_TEXT: &str = r"1–10 search queries; their results are merged.";
 
 /// The `web_fetch` tool description (catalog-verbatim).
 pub const WEB_FETCH_DESCRIPTION: &str =
@@ -1593,85 +1444,6 @@ pub const WEB_FETCH_SECTION_TEXT: &str = r"web_fetch returns external, untrusted
 /// The `web_fetch` `url` parameter description (catalog-verbatim).
 pub const WEB_FETCH_URL_TEXT: &str = r"The HTTP(S) URL to fetch.";
 
-/// The `working_directory` tool description (catalog-verbatim).
-pub const WORKING_DIRECTORY_DESCRIPTION: &str = r"Read the current working directory, or change it with cd. Relative paths use the current directory. Existing shells and running processes keep their own directories.";
-
-/// The `working_directory` parameter table (the json block, verbatim).
-pub const WORKING_DIRECTORY_PARAMETERS_JSON: &str = r#"{
-  "type": "object",
-  "properties": {
-    "cd": {
-      "type": "string",
-      "description": "Existing directory to enter. Omit to read the current directory."
-    }
-  }
-}"#;
-
-/// The `working_directory` output schema's cwd row text (the dsh tool source's output.schema.properties.cwd.description, source-verbatim; the catalog carries the parameters block only).
-pub const WORKING_DIRECTORY_CWD_TEXT: &str = r"Current absolute working directory.";
-
-/// The `working_directory` `cd` parameter description (catalog-verbatim).
-pub const WORKING_DIRECTORY_CD_TEXT: &str =
-    r"Existing directory to enter. Omit to read the current directory.";
-
-/// The `cordis_inspect_list` tool description (catalog-verbatim).
-pub const CORDIS_INSPECT_LIST_DESCRIPTION: &str = r"List every Cordis Inspect Provider currently known to the Host, including local Host Providers and the latest manifests synchronized from the Client. Each entry includes its platform, purpose, read-only methods, and input/output schemas. Call this Tool before writing or configuring a plugin, then select the provider and method for cordis_inspect_query from its result. Do not guess names or treat an Inspect method as a business Service that Plugin code can call.";
-
-/// The `cordis_inspect_list` parameter table (the json block, verbatim).
-pub const CORDIS_INSPECT_LIST_PARAMETERS_JSON: &str = r#"{
-  "type": "object",
-  "properties": {}
-}"#;
-
-/// The `cordis_inspect_query` tool description (catalog-verbatim).
-pub const CORDIS_INSPECT_QUERY_DESCRIPTION: &str = r"Run a read-only query declared by an Inspect Provider. platform, provider, and method must come from cordis_inspect_list, and input must satisfy that method's schema. Use this Tool before writing plugin code to read exact Service methods, Event modes, plugin Config schemas, Tool schemas, theme tokens, or live Slot trees and props. Host queries run locally. A Client query waits for the first valid page response within the configured timeout; otherwise it reports a Client failure or asks you to reconnect and retry. This Tool cannot invoke business Service methods or modify the runtime.";
-
-/// The `cordis_inspect_query` parameter table (the json block, verbatim).
-pub const CORDIS_INSPECT_QUERY_PARAMETERS_JSON: &str = r#"{
-  "type": "object",
-  "properties": {
-    "platform": {
-      "type": "string",
-      "description": "Runtime platform that owns the Provider.",
-      "enum": [
-        "host",
-        "client"
-      ]
-    },
-    "provider": {
-      "type": "string",
-      "description": "Exact Provider ID returned by cordis_inspect_list."
-    },
-    "method": {
-      "type": "string",
-      "description": "Exact method name declared by the Provider manifest."
-    },
-    "input": {
-      "description": "Optional query input; it must satisfy the method input schema."
-    }
-  },
-  "required": [
-    "platform",
-    "provider",
-    "method"
-  ]
-}"#;
-
-/// The `cordis_inspect_query` `platform` parameter description (catalog-verbatim).
-pub const CORDIS_INSPECT_QUERY_PLATFORM_TEXT: &str = r"Runtime platform that owns the Provider.";
-
-/// The `cordis_inspect_query` `provider` parameter description (catalog-verbatim).
-pub const CORDIS_INSPECT_QUERY_PROVIDER_TEXT: &str =
-    r"Exact Provider ID returned by cordis_inspect_list.";
-
-/// The `cordis_inspect_query` `method` parameter description (catalog-verbatim).
-pub const CORDIS_INSPECT_QUERY_METHOD_TEXT: &str =
-    r"Exact method name declared by the Provider manifest.";
-
-/// The `cordis_inspect_query` `input` parameter description (catalog-verbatim).
-pub const CORDIS_INSPECT_QUERY_INPUT_TEXT: &str =
-    r"Optional query input; it must satisfy the method input schema.";
-
 /// The `load_workspace_dependencies` tool description (catalog-verbatim).
 pub const LOAD_WORKSPACE_DEPENDENCIES_DESCRIPTION: &str = r"Get absolute paths to bundled Python and library directories, plus bundled Python distribution versions. Node.js and pnpm paths are included when the payload provides them. Python includes numpy, pandas, python-docx, python-pptx, openpyxl, Pillow, lxml, and XlsxWriter. Use these libraries for Office files unless the user or workspace instructions select another environment. When Node.js and pnpm paths are returned, run pnpm with that Node executable and pnpm script path. This does not change PATH or package-manager settings.";
 
@@ -1682,7 +1454,7 @@ pub const LOAD_WORKSPACE_DEPENDENCIES_PARAMETERS_JSON: &str = r#"{
 }"#;
 
 /// The `plugin_manager` tool description (catalog-verbatim).
-pub const PLUGIN_MANAGER_DESCRIPTION: &str = r"List plugins or bundles in the current profile, enable or disable them, install a bundle, or remove an installed bundle. Every action requires danger-full-access permission or approval for this call. Approval does not change the session permission mode. Changes affect every session in this profile. List first to obtain exact identifiers. Package installation can execute allowed build scripts. Live profiles apply changes immediately, including upgrades of installed packages; a change result that is not applied carries nextStep, which says what to do or tell the user. Unmet FR version requirements (engines.fr, else FR peer dependencies) block installation and activation. Version exemptions risk crashes and data loss: warn the user and obtain explicit permission for the exact plugin and runtime versions before granting one.";
+pub const PLUGIN_MANAGER_DESCRIPTION: &str = r"List plugins or bundles in the current profile, enable or disable them, install a bundle, or remove an installed bundle. Every action requires danger-full-access permission or approval for this call. Approval does not change the session permission mode. Changes affect every session in this profile. List first to obtain exact identifiers. Package installation can execute allowed build scripts. The application field of a change result is authoritative: applied means the change is in effect and needs no restart; any other value carries nextStep, which says what to do or tell the user. Unmet FR version requirements (engines.fr, else FR peer dependencies) block installation and activation. Version exemptions risk crashes and data loss: warn the user and obtain explicit permission for the exact plugin and runtime versions before granting one.";
 
 /// The `plugin_manager` parameter table (the json block, verbatim).
 pub const PLUGIN_MANAGER_PARAMETERS_JSON: &str = r#"{
@@ -1744,7 +1516,7 @@ pub const PLUGIN_MANAGER_PARAMETERS_JSON: &str = r#"{
 }"#;
 
 /// The `present` tool description (catalog-verbatim).
-pub const PRESENT_DESCRIPTION: &str = r"Declare existing files as final deliverables for the user. Use it when the user needs a separate file, especially Office documents, spreadsheets, and slide decks; prefer your final response when that suffices. The user opens the current files; their contents are not copied.";
+pub const PRESENT_DESCRIPTION: &str = r"Declare existing files as final deliverables for the user. Hosts may show presented files only after your turn ends, so call it once the files are final. If the user needs to review files earlier, such as before a tool call that waits for their answer, link them in your message instead. Use it when the user needs a separate file, especially Office documents, spreadsheets, and slide decks; prefer your final response when that suffices. The user opens the current files; their contents are not copied.";
 
 /// The `present` parameter table (the json block, verbatim).
 pub const PRESENT_PARAMETERS_JSON: &str = r#"{

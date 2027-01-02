@@ -1375,7 +1375,7 @@ fn deviations_are_recorded_with_date_or_ruling() {
     );
 }
 
-/// 22c binding: the dsh reference is pinned at v0.2.1-rc.2 and the PRD
+/// 22c binding: the dsh reference is pinned at v0.4.0-rc.1 and the PRD
 /// records the same anchor.
 #[test]
 fn dsh_reference_pins_the_recorded_version() {
@@ -1395,11 +1395,11 @@ fn dsh_reference_pins_the_recorded_version() {
             })
         })
         .expect("a version field in package.json");
-    assert_eq!(version, "0.2.1-rc.2", "the dsh reference version pin");
+    assert_eq!(version, "0.4.0-rc.1", "the dsh reference version pin");
     let prd = std::fs::read_to_string(workspace_root().join("doc/prd.md")).expect("PRD readable");
     assert!(
-        prd.contains("0.2.1-rc.2"),
-        "the PRD records the v0.2.1-rc.2 anchor"
+        prd.contains("0.4.0-rc.1"),
+        "the PRD records the v0.4.0-rc.1 anchor"
     );
 }
 

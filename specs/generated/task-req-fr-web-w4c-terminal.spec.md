@@ -9,7 +9,7 @@ Web 右栏用户终端与 composer 任务菜单的后端与前端承载：fr-she
 
 ## 决策
 
-- browser 底座（用户裁决②③）：fr-shell 同 artifact 扩 4000+ band（一个导出表、artifact-unique 方法空间——jobs 1000+/shell 2000+/terminals 3000+ 判例）；域经既有 TerminalRegistry spawn（backend_type=`shell`），滚动缓冲快照=屏幕投影（PRD 19.2 登记：plain-text，无 xterm 仿真）；输入经 start_send(text, submit=false) 窄化臂；resize 走 TerminalHandle 新 registry 面 `resize`。
+- browser 底座（用户裁决②③）：fr-shell 同 artifact 扩 4000+ band（一个导出表、artifact-unique 方法空间——jobs 1000+/shell 2000+/terminals 3000+ 判例）；BrowserTerminals 直持 LocalPtySession（不经 TerminalRegistry spawn），滚动缓冲快照=屏幕投影（PRD 19.2 登记：plain-text，无 xterm 仿真）；输入经 start_send(text, submit=false) 窄化臂；resize 走 TerminalHandle 新 registry 面 `resize`。
 - 挂载开关：fr-shell rail 增 `terminal-backend` 布尔（默认 false = dsh base bundle 无终端行），web bundle fr-shell 行置 true；`BAKED_TERMINAL_BACKEND` bake 常量删除（行值即挂载判据），`ShellService::new` 增 `mount_terminal` 参数。
 - 限值常量=dsh Config 默认逐字（maxTerminals 8 / maxCols 500 / maxRows 200 / scrollback 1000 / maxBufferedBytes 2MiB / maxInputBytes 64KiB）；错误码三词逐字（terminal/unavailable、terminal/control-unavailable{reason}、terminal/limit-reached{limit}）；closedIds 永拒 create；close/rename 幂等与校验文本逐字。
 - retention 简化真实臂（PRD 19.2 登记）：hold=流存在即持、流断开即 close 主臂；dsh unattended 7.2h 空闲回收 + activity 观察不接（fr 无 shellActivity 观察面）；清理归 session/disposed 与显式 close。

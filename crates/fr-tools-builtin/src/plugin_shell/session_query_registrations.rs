@@ -188,7 +188,7 @@ impl crate::session_search_tools::SessionSearchWire for WireSessionQuery {
 pub fn session_search_registration() -> Value {
     json!({
         "name": "session_search",
-        "description": crate::session_search_v4::SESSION_SEARCH_DESCRIPTION,
+        "description": crate::catalog_gen::SESSION_SEARCH_DESCRIPTION,
         "parameters": crate::schema::session_search_parameters(),
         "output": {
             "schema": { "type": "string" },
@@ -215,7 +215,7 @@ pub fn session_search_registration() -> Value {
 pub fn session_event_search_registration() -> Value {
     json!({
         "name": "session_event_search",
-        "description": crate::session_search_v4::SESSION_EVENT_SEARCH_DESCRIPTION,
+        "description": crate::catalog_gen::SESSION_EVENT_SEARCH_DESCRIPTION,
         "parameters": crate::schema::session_event_search_parameters(),
         "output": {
             "schema": { "type": "string" },

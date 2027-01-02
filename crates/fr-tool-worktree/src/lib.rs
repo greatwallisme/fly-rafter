@@ -11,7 +11,6 @@ pub mod catalog_gen;
 pub mod dialect;
 pub mod plugin_shell;
 pub mod schema;
-pub mod tool_texts_v4;
 
 // The dylib export table lives in its own module (the 18b CGU
 // co-location finding): the version script promotes the export symbol to

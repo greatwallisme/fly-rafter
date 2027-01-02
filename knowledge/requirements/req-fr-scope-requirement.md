@@ -16,7 +16,7 @@ PRD 第 19 节记录了用户确认的裁剪与有意偏差。为防止范围蔓
 - [REQ-FR-SCOPE-1] MUST NOT 实现 PRD 19.1 排除清单全部条目：语音输入全家；Agent Teams 9 工具；浏览器/计算机使用 6 工具；ralph；遥测（OTel、匿名用户 ID、dsh_session_log 回传）；HMR 热重载；插件市场 plugin_market；Electron 桌面端；PTC Python 后端；Python SDK 客户端；会话格式迁移链 v0→v3；子代理 claude-code / codex 委派桥。PRD 19.2 条 134 移出排除清单的范围扩展域（Hooks 桥、workflow、create_worktree、webhook、SSH 远程与 terminal/persistent-shell/LSP 工具族）按各自 REQ 落地，不在此排除面内。
 - [REQ-FR-SCOPE-2] 有意偏差 MUST 限于 PRD 19.2 已记录清单（!!js 受限子集、品牌/命名替换、配置键 kebab-case，及 2026-10-21 源码核对产生的勘误与补遗记录条 5）；实现中发现新的不可避免偏差 MUST 先记录到 PRD 19.2 并经用户确认后才可继续。
 - [REQ-FR-SCOPE-3] 与 DeepSeek 官方 API 交互 MUST 仅使用标准 Anthropic Messages 协议；MUST NOT 实现 dsh_session_log 回传、dsh_plugin_packages 上报与 x-deepseek-harness-* 头。
-- [REQ-FR-SCOPE-4] dsh 源码漂移 MUST 视为显式决策：PRD 锚定 v0.2.1-rc.2，参照物路径固定。
+- [REQ-FR-SCOPE-4] dsh 源码漂移 MUST 视为显式决策：PRD 锚定 v0.4.0-rc.1，参照物路径固定。
 
 ## Scenarios
 
@@ -44,7 +44,7 @@ Rule: REQ-FR-SCOPE-4 — 参照物锚定
 
 场景: dsh 版本锚定
   当 检查参照物路径与版本时
-  那么 文件锚定 v0.2.1-rc.2 与固定路径，升级需显式决策
+  那么 文件锚定 v0.4.0-rc.1 与固定路径，升级需显式决策
 
 Rule: REQ-FR-SCOPE-1 — 排除工具负向枚举（catalog 生成）
 

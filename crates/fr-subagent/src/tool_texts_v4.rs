@@ -1,10 +1,9 @@
 // Rust guideline compliant 2026-12-30
 //! The dsh 0.4.0-rc.1 subagent tool texts and schemas (source-verbatim).
 //!
-//! The generated `catalog_gen.rs` stays pinned to the 0.2.1 extraction
-//! surface (Phase 12 regenerates it from the 0.4.0 anchor); this module
-//! carries the 0.4.0-rc.1 texts and parameter tables the delegation and
-//! control tools register today:
+//! The generated `catalog_gen.rs` carries the catalog-documented descriptions
+//! and parameter tables from the 0.4.0-rc.1 anchor; this module carries the
+//! source-verbatim texts the catalog does not document:
 //!
 //! - `tool-subagent/src/index.ts` (`providerWording`, the runtime
 //!   suffix, the guidance section template, the route fields);

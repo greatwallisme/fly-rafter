@@ -110,6 +110,7 @@ pub struct SystemPromptSectionState {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum SystemPromptSectionStatus {
     /// Active: attributed text sits at `contentIndex`.
+    #[serde(rename_all = "camelCase")]
     Active {
         /// The section's order among the message's sources (signed: the
         /// harness identity sits at -1000).
@@ -120,6 +121,7 @@ pub enum SystemPromptSectionStatus {
     /// Retired: the named source no longer applies; readers ignore an
     /// `order` that older retirement records carry, and admission refuses a
     /// retired record that carries `contentIndex`.
+    #[serde(rename_all = "camelCase")]
     Retired {
         /// Present only on older retirement records.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -461,6 +463,36 @@ mod tests {
             serde_json::to_value(&message).unwrap_or_else(|_| serde_json::Value::Null),
             raw
         );
+    }
+
+    #[test]
+    fn system_prompt_sections_decode_camel_case_active_and_retired_rows() {
+        let source: MessageSource = serde_json::from_value(serde_json::json!({
+            "kind": "system-prompt",
+            "sections": [
+                { "name": "harness:identity", "order": -1000, "state": "active", "contentIndex": 0 },
+                { "name": "retired", "state": "retired" }
+            ]
+        }))
+        .expect("sections decode");
+        let MessageSource::Known(KnownMessageSource::SystemPrompt {
+            sections: Some(sections),
+            ..
+        }) = source
+        else {
+            panic!("sections source must decode as known");
+        };
+        assert!(matches!(
+            sections[0].status,
+            SystemPromptSectionStatus::Active {
+                order: -1000,
+                content_index: 0
+            }
+        ));
+        assert!(matches!(
+            sections[1].status,
+            SystemPromptSectionStatus::Retired { .. }
+        ));
     }
 }
 

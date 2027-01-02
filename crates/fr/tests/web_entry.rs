@@ -1913,8 +1913,8 @@ fn assert_web_log_matches_golden(home: &Path) {
     );
     let golden_shapes = web_shapes(&golden);
     let live_shapes = web_shapes(&live);
-    // Web-only records absent from the headless golden: `agent-preset/selected`
-    // (the 9g create append) and `environment/change` (session-environment).
+    // Web-only records absent from the headless golden: `agent-preset/selected`,
+    // `environment/change`, and fixture-only `model/selection` (dsh cli-mock-llm).
     let live_types: std::collections::BTreeSet<&str> = live_shapes
         .keys()
         .map(String::as_str)
@@ -1927,11 +1927,15 @@ fn assert_web_log_matches_golden(home: &Path) {
         golden_shapes
             .keys()
             .map(String::as_str)
+            .filter(|event_type| *event_type != "model/selection")
             .collect::<std::collections::BTreeSet<_>>(),
         "the web event-type set differs from the golden"
     );
     let optional: std::collections::BTreeSet<&str> = WEB_OPTIONAL_PATHS.iter().copied().collect();
     for (event_type, golden_paths) in &golden_shapes {
+        if event_type == "model/selection" {
+            continue;
+        }
         let live_paths = live_shapes
             .get(event_type)
             .unwrap_or_else(|| panic!("{event_type} present in both logs"));

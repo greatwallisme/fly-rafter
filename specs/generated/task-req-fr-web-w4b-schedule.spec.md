@@ -5,7 +5,7 @@ tags: [web, entry, rpc, schedule, dsh-0.4]
 ---
 ## 意图
 
-按 dsh 0.4.0-rc.1 把 fr-schedule 升级为 Host 级任务服务：任务属于 Host、跨 Session 按 id 管理；`schedule_create/list/view/edit` 四个模型工具（`schedule_delete`/`schedule_update` 退役）；`rrule`（RFC 5545 子集）+ `target`（`this_session`/`new_once`/`new`）；存储 domain v3（compatibleVersions [1,2]，legacy `sessionId` 绑定、`inactive`→`ended`、缺失 history 默认）；`workspaceId`/`cwd`/`agentPreset` 创建目标；`newSessionIntervalSeconds` 配置；web 适配器对齐 9 个 `@Remote` 方法并保留旧 web 客户端的兼容垫片（list/catalog/history/delete），旧客户端在 Phase 10 切换。
+按 dsh 0.4.0-rc.1 把 fr-schedule 升级为 Host 级任务服务：任务属于 Host、跨 Session 按 id 管理；`schedule_create/list/view/edit` 四个模型工具（`schedule_delete`/`schedule_update` 退役）；`rrule`（RFC 5545 子集）+ `target`（`this_session`/`new_once`/`new`）；存储 domain v3（compatibleVersions [1,2]，legacy `sessionId` 绑定、`inactive`→`ended`、缺失 history 默认）；`workspaceId`/`cwd`/`agentPreset` 创建目标；`newSessionIntervalSeconds` 配置；web 适配器对齐 9 个 `@Remote` 方法；Phase 10 移除旧 web 客户端兼容垫片后，catalog 为裸数组、list 为分页参数、history 为 id-only、删除经 edit action:'delete'。
 
 ## 决策
 
@@ -15,7 +15,7 @@ tags: [web, entry, rpc, schedule, dsh-0.4]
 - 工具面：四个注册行 `schedule_create/list/view/edit`（描述/参数/output schema 逐字 0.4；`tool:schedule` guidance order 2500 挂在 create/edit）；执行先委派深度守卫（`subagent_session`），再本地 edit 参数校验（`invalid_selector`），再转发；未声明错误码收敛 `internal_error`。
 - 目标解析：`this_session`→已有 Session；`new_once`/`new`→捕获调用者 workspaceId 或 cwd + 当前 composed preset；服务端校验 session 存在/非 archived/非子代理、workspace 存在、创建 provider；`new` 先落 `pendingDelivery` 再创建，`new_once` 首次投递转 `session`；新建 Session 命名/归属与 legacy 目录目标归属。
 - 运行时：同一 Session 的到期 recurring 合批 `[SCHEDULE REMINDER BATCH]`；每任务投递下限 60s，`new` 用 `newSessionIntervalSeconds`；执行槽由 `agent/status` idle 释放；变更通知经队列注入 involved Sessions（除 actor）。
-- 偏差登记（task_plan）：archive admission/stop 挂接延后 Phase 10；Source `submit` 无 fr 生产者未实现；重启 outstanding-delivery 恢复简化为 live running；`schedule_create` target 描述动态间隔文案按默认 60 秒；web 旧客户端兼容垫片（list/catalog/history/delete）在 Phase 10 移除。
+- 偏差登记（task_plan）：archive admission/stop 挂接已由 Phase 10 交付；Source `submit` 无 fr 生产者未实现；重启 outstanding-delivery 恢复简化为 live running；`schedule_create` target 描述动态间隔文案按默认 60 秒；web 旧客户端兼容垫片（list/catalog/history/delete）已由 Phase 10 移除（0.4 wire：裸 catalog 数组、分页 list、id-only history、edit delete）。
 
 ## 边界
 
@@ -36,7 +36,7 @@ tags: [web, entry, rpc, schedule, dsh-0.4]
 - 不改 dsh 0.4 逐字文案（工具描述/参数描述/错误诊断/reminder framing）
 - 不给 fr-tools-builtin 增加对 fr-schedule 的 rlib 依赖
 - 不用 `--write-baseline` 掩盖增长；基线只允许下降
-- 不删除旧 web 客户端仍依赖的 RPC 垫片（Phase 10 再移除）
+- 不得恢复已移除的旧 web 客户端 RPC 垫片（`schedule/list{sessionId}`、`schedule/delete`）
 
 ## 排除范围
 
@@ -294,7 +294,7 @@ tags: [web, entry, rpc, schedule, dsh-0.4]
   当 检查 schedule 行
   那么 全部 unary/global/无 cancellation，参数名集合匹配
 
-### Rule: frontend-consumption — 旧 web 客户端兼容
+### Rule: frontend-consumption — Web 0.4 消费面
 
 场景: header 触发器计数与 overdue 行
   测试:
@@ -309,5 +309,5 @@ tags: [web, entry, rpc, schedule, dsh-0.4]
     Package: fr
     Filter: web_assembly_serves_the_schedule_face
   假设 web profile boot
-  当 schedule/catalog → schedule/list{sessionId} → schedule/delete{sessionId,id} → schedule/pause
-  那么 空 catalog/records、not-found 值形、owned-unknown 拒绝
+  当 schedule/catalog → schedule/list{} → schedule/edit{id,action:'delete'} → schedule/pause
+  那么 裸 catalog 数组、空分页 list、not-found 值形、owned-unknown 拒绝

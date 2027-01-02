@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::tool_texts_v4;
+use crate::catalog_gen;
 
 /// The `enter_worktree` parameter table (dsh `defineTool` parameters).
 #[must_use]
@@ -14,11 +14,11 @@ pub fn enter_worktree_parameters() -> Value {
         "properties": {
             "name": {
                 "type": "string",
-                "description": tool_texts_v4::ENTER_WORKTREE_NAME_TEXT,
+                "description": catalog_gen::ENTER_WORKTREE_NAME_TEXT,
             },
             "from": {
                 "type": "string",
-                "description": tool_texts_v4::ENTER_WORKTREE_FROM_TEXT,
+                "description": catalog_gen::ENTER_WORKTREE_FROM_TEXT,
             },
         },
     })
@@ -81,12 +81,12 @@ mod tests {
         assert_eq!(properties["name"]["type"], json!("string"));
         assert_eq!(
             properties["name"]["description"],
-            json!(tool_texts_v4::ENTER_WORKTREE_NAME_TEXT)
+            json!(catalog_gen::ENTER_WORKTREE_NAME_TEXT)
         );
         assert_eq!(properties["from"]["type"], json!("string"));
         assert_eq!(
             properties["from"]["description"],
-            json!(tool_texts_v4::ENTER_WORKTREE_FROM_TEXT)
+            json!(catalog_gen::ENTER_WORKTREE_FROM_TEXT)
         );
         assert!(parameters.get("required").is_none());
     }

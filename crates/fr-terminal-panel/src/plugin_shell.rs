@@ -55,9 +55,9 @@ pub const DEFAULT_MAX_READ_BYTES: u64 = 262_144;
 /// The prompt section name (dsh `terminal-panel/src/index.ts`).
 pub const SECTION_NAME: &str = "tool:pty-panel";
 
-/// The shared `TOOL_PTY_PANEL` order (dsh `system-prompt` orders table:
-/// 1710; the fixed extraction anchor does not carry the 0.4 entry yet).
-pub const SECTION_ORDER: f64 = 1710.0;
+/// The stable dsh section placement name this plugin asks the
+/// `system-prompt` service to resolve (`getSectionOrder('TOOL_PTY_PANEL')`).
+pub const SECTION_ORDER_NAME: &str = "TOOL_PTY_PANEL";
 
 /// The sidebar terminal guidance (dsh `GUIDANCE` source-verbatim).
 pub const GUIDANCE: &str = "Terminals you open with terminal_open appear in the user's side panel. The user can watch them and type into them; once the user types into one, you can only read it until the user hands it back; terminal_list shows control=user for such a terminal and control=agent once it is yours again. After a hand-back, read the terminal before you send, because the user may have left a program running or text on the input line. terminal_close on a terminal the user controls only removes it from your terminal list: its shell and processes keep running for the user, and it can no longer be handed back. Use visible terminals for long-running processes the user should see, such as dev servers and watchers; keep using bash for short commands whose output you need now. Commands in these terminals run in the session sandbox and cannot request more access; when one is denied permission, run it with bash instead. Never type passwords or one-time codes; ask the user to enter them in the terminal.";
@@ -574,6 +574,15 @@ fn tool_registrations() -> Vec<Value> {
     ]
 }
 
+/// Parses the `system-prompt` section-order reply (`{order}` number).
+fn parse_section_order(reply: &[u8]) -> Result<f64, String> {
+    serde_json::from_slice::<Value>(reply)
+        .ok()
+        .and_then(|document| document.get("order").and_then(Value::as_f64))
+        .filter(|order| order.is_finite())
+        .ok_or_else(|| "section order reply carries no finite order".to_owned())
+}
+
 /// The per-activation shell state.
 struct ShellState {
     link: HostLink,
@@ -612,7 +621,20 @@ impl ShellState {
         );
     }
 
+    fn section_order(link: &HostLink) -> Result<f64, String> {
+        let request = json!({ "name": SECTION_ORDER_NAME });
+        let reply = link
+            .require(
+                system_prompt::SERVICE_NAME,
+                system_prompt::METHOD_GET_SECTION_ORDER,
+                request.to_string().as_bytes(),
+            )
+            .map_err(|error| format!("section order lookup failed: {error}"))?;
+        parse_section_order(&reply)
+    }
+
     fn setup(link: HostLink, config: RowConfig) -> Result<Self, String> {
+        let section_order = Self::section_order(&link)?;
         let mut tool_ids = Vec::new();
         if config.read_user_terminals {
             for registration in tool_registrations() {
@@ -649,7 +671,7 @@ impl ShellState {
         }
         let section = json!({
             "name": SECTION_NAME,
-            "order": SECTION_ORDER,
+            "order": section_order,
             "text": GUIDANCE,
         });
         let section_bytes = serde_json::to_vec(&section)

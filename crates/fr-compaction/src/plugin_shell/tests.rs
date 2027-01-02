@@ -923,7 +923,7 @@ fn summarize_request_composes_the_cacheable_prefix() {
     assert_eq!(directive["kind"], "user-input");
     assert_eq!(
         directive["content"][0]["text"],
-        crate::prompts_v4::COMPACTION_INSTRUCTION,
+        crate::prompts::COMPACTION_INSTRUCTION,
         "exactly one final user message carries the instruction"
     );
     assert_eq!(

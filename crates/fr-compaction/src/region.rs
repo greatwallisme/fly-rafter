@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::brand::CompactionId;
 use crate::checkpoint::compact_checkpoint_source;
-use crate::prompts_v4::OMISSION_NOTE;
+use crate::prompts::OMISSION_NOTE;
 use crate::pruner::{PruneConfig, prune_content};
 use crate::recent_messages::recent_messages;
 use crate::summarizer::{

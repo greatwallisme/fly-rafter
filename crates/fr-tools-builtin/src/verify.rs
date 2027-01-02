@@ -888,7 +888,7 @@ fn schedule_registrations_match_the_frozen_catalog() {
 fn interaction_registrations_match_the_frozen_catalog() {
     assert_eq!(
         crate::catalog_gen::ASK_USER_QUESTION_DESCRIPTION,
-        "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding."
+        "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission."
     );
     assert_eq!(
         crate::catalog_gen::EXIT_PLAN_MODE_DESCRIPTION,
@@ -981,11 +981,11 @@ fn interaction_registrations_match_the_frozen_catalog() {
 #[test]
 fn session_query_registrations_match_the_frozen_catalog() {
     assert_eq!(
-        crate::session_search_v4::SESSION_SEARCH_DESCRIPTION,
+        crate::catalog_gen::SESSION_SEARCH_DESCRIPTION,
         "Search titles, prompts, responses, thinking, and tool activity of prior sessions in the caller workspace and return one representative match per session."
     );
     assert_eq!(
-        crate::session_search_v4::SESSION_EVENT_SEARCH_DESCRIPTION,
+        crate::catalog_gen::SESSION_EVENT_SEARCH_DESCRIPTION,
         "Search titles, prompts, responses, thinking, and tool activity in one authorized session; the current session excludes the step performing this call."
     );
     assert_eq!(
@@ -1003,11 +1003,11 @@ fn session_query_registrations_match_the_frozen_catalog() {
     for (composed, frozen) in [
         (
             crate::schema::session_search_parameters(),
-            crate::session_search_v4::SESSION_SEARCH_PARAMETERS_JSON,
+            crate::catalog_gen::SESSION_SEARCH_PARAMETERS_JSON,
         ),
         (
             crate::schema::session_event_search_parameters(),
-            crate::session_search_v4::SESSION_EVENT_SEARCH_PARAMETERS_JSON,
+            crate::catalog_gen::SESSION_EVENT_SEARCH_PARAMETERS_JSON,
         ),
         (
             crate::schema::session_trace_parameters(),
@@ -1093,7 +1093,7 @@ fn present_registration_matches_the_frozen_catalog() {
     let registration = crate::plugin_shell::present_registration();
     assert_eq!(
         registration["description"],
-        Value::String(crate::tool_texts_v4::PRESENT_DESCRIPTION.to_owned())
+        Value::String(catalog_gen::PRESENT_DESCRIPTION.to_owned())
     );
     assert_eq!(registration["parameters"], frozen);
     assert!(

@@ -13,10 +13,10 @@ satisfies: [REQ-FR-HEADLESS]
 - `startup` 解析 MUST 支持 `--permission-mode <preset>`（必填值；空白值拒绝 `error: --permission-mode requires a non-empty preset name`；交付前 trim）、`--approval-policy <policy>`（choices 仅 `ask`/`never`，非法值按 commander 文案 `error: option '--approval-policy <policy>' argument '<v>' is invalid. Allowed choices are ask, never.`）、`--add-dir <path>`（必填值、可重复；拼接/去重后拒绝非绝对路径或含 NUL 的值，文案 `error: --add-dir requires an absolute directory path in the execution environment`；去重保留首次出现顺序）。
 - 解析 MUST 支持长选项 `--flag=value` 附加形式（含 `--permission-mode=` 空值走 action 空白校验、`--approval-policy=` 空值走 choices 拒绝）；缺值错误按 dsh 文案 `error: option '--<flag> <name>' argument missing` 并在循环内立即拒绝；未知长选项建议候选包含全部可见长 flag。
 - action 校验顺序 MUST 与 dsh 一致：裸 `-` 唯一性 → 非空任务 → TTY 任务必需 → `--session-id` 空白 → `--permission-mode` 空白 → `--add-dir` 绝对性；`--json` 原始扫描 MUST 在 `--` 停止并跳过 `--session-id`/`--permission-mode`/`--approval-policy`/`--add-dir` 的操作数。
-- `--help` 输出 MUST 是 dsh 0.4.0-rc.1 `docs/cli-help.md` 的 headless 块经品牌映射（`dsh --profile headless` → `fr headless`，残余 `dsh` → `fr`）后的逐字文本：因固定抽取 anchor 仍为 0.2.1-rc.2，0.4 文本先落在 `help_text_v4.rs`（由抽取脚本同款规则从 0.4 checkout 生成），Phase 12 anchor 迁移后并入 `help_text.rs` 并删除该文件。
-- runner MUST 在读取/解析任务文本之前验证并预解析权限预设与 `--add-dir` 配置：`permission-presets#resolve {name}` 失败 MUST 原样作为运行错误返回（非 TTY/`--json` 面按其约定输出）且不创建 Agent；`--add-dir` 非空时经 `sandbox-policy#resolve {}` 校验每个请求目录都在配置级 `additional_writable_roots` 中，缺失 MUST 返回 `headless --add-dir requires the sandbox-policy row to include headlessStartup.additionalWritableRoots; check the profile overlays` 且不读取任务/不创建 Agent；`--approval-policy` 与 `--add-dir` 依赖的服务在本组合中由静态 inject 声明（dsh 的服务缺席运行期错误在 fr 变为激活期依赖，记为偏差）。
+- `--help` 输出 MUST 是 dsh 0.4.0-rc.1 `docs/cli-help.md` 的 headless 块经品牌映射（`dsh --profile headless` → `fr headless`，残余 `dsh` → `fr`）后的逐字文本：Phase 10.8 已将抽取 anchor 升到 0.4.0-rc.1，`help_text.rs` 由脚本从 0.4 checkout 生成（`help_text_v4.rs` 已删除）。
+- runner MUST 在读取/解析任务文本之前验证并预解析权限预设与 `--add-dir` 配置：`permission-presets#resolve {name}` 失败 MUST 原样作为运行错误返回（非 TTY/`--json` 面按其约定输出）且不创建 Agent；`--add-dir` 非空时经 `sandbox-policy#resolve {}` 校验每个请求目录都在配置级 `additional_writable_roots` 中，缺失 MUST 返回 `headless --add-dir requires the sandbox-policy row to include headlessStartup.additionalWritableRoots; check the profile overlays` 且不读取任务/不创建 Agent；`--approval-policy` 与 `--add-dir` 依赖的服务在 Phase 10.3 已迁 descriptor `optional`，缺服务时按下方 Phase 10.3 更新条目返回 dsh 运行期错误文案。
 - runner MUST 在 Agent 创建/采纳、首次 whenIdle 与 resume 复查之后，且在读取运行区间起始 seq 之前应用：`--permission-mode` 经 `permission-presets#set {session,name}` 写持久预设与 knob；`--approval-policy` 先经 `approval#override-of {session_id}` 读取会话 override，与请求不同时经 `session-persistence#session-append` 追加 `{type:"approval/policy",data:{policy}}`（无用户通知，等同 dsh `setApprovalPolicy`；相同则 no-op）；`--add-dir` 不再做会话级 `register-writable-root` 注册（Phase 10.1：配置级 `additional-writable-roots` 经 `!!js ctx.headlessStartup.additionalWritableRoots` 在编译期写入 `sandbox-policy` 行，因此子代理子会话继承）；任一写入失败 MUST 使本次运行失败。
-- 已知偏差（更新·Phase 10.1）：`fr-headless` 静态 inject `permission-presets`/`approval`/`sandbox-policy`，dsh 的 `headless --permission-mode requires the permissionPresets service` / `headless --approval-policy requires the approval service` 运行期缺服务错误变为插件不激活；`fr-config` 的受限条件子集新增 `ctx.headlessStartup.additionalWritableRoots` 操作数并由 host 以保守 argv 扫描提供 facts。
+- 已知偏差（更新·Phase 10.3）：`fr-headless` descriptor 将 `permission-presets`/`approval`/`sandbox-policy` 迁 optional；缺服务时 `--permission-mode`/`--approval-policy`/`--add-dir` 在预检分别返回 dsh 运行期缺服务错误文案（`headless --permission-mode requires the permissionPresets service` / `headless --approval-policy requires the approval service` / `headless --add-dir requires the sandbox-policy row ...`），无 flag 照常运行；`fr-config` 的受限条件子集新增 `ctx.headlessStartup.additionalWritableRoots` 操作数并由 host 以保守 argv 扫描提供 facts。
 
 ## Boundaries
 
@@ -89,8 +89,8 @@ Scenario: json 原始扫描跳过全部取值选项操作数
 Scenario: help 输出 0.4 branded 文本
   Test:
     Package: fr-headless
-    Filter: startup::tests::help_text_v4_is_the_branded_zero_four_block
-  假设 读取编译期 HEADLESS_HELP_V4 常量
+    Filter: startup::tests::help_text_is_the_branded_zero_four_block
+  假设 读取编译期 HEADLESS_HELP 常量
   当 检查帮助文本
   那么 包含 0.4 新增的三个 flags 与示例，`fr headless` 开头，且不含未映射的 `dsh`
 

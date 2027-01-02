@@ -4,7 +4,7 @@ use super::{
     read_total, require, resolve_agent, summarize,
 };
 use crate::adopt::assert_adoptable;
-use crate::help_text_v4::HEADLESS_HELP_V4;
+use crate::help_text::HEADLESS_HELP;
 use crate::json_stream::JsonProjection;
 use crate::json_stream::JsonSink;
 use crate::json_stream::bound_json_line;
@@ -645,7 +645,7 @@ pub fn run<O: JsonSink + Clone, E: JsonSink>(
     let outcome = parse(argv, tty);
     match outcome {
         StartupOutcome::Help => {
-            JsonSink::write(&mut io.out, HEADLESS_HELP_V4);
+            JsonSink::write(&mut io.out, HEADLESS_HELP);
             request_exit(deps, 0);
         }
         StartupOutcome::Usage(usage) => {

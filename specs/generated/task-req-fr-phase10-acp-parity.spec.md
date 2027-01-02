@@ -18,7 +18,7 @@ satisfies: [REQ-FR-ACP]
 - `session/list` 与 `session/resume` MUST 接受普通 fork（含带历史 `parentSession` 头的会话）并 MUST 继续排除 `origin: subagent` 会话；resume 仍拒绝活动会话与 cwd 不匹配会话。
 - `session/new` MUST 通过 `fs#resolve` + `fs#process-path` 解析请求的绝对 cwd，并把规范化路径写入 create 请求的 `cwd` 与 `meta.cwd`（即会话头 `cwd`）；fs 主体 `{error:{code,message}}` 拒绝 MUST 作为含 code/message 的内部错误透传；MCP server 声明仍按请求的 cwd 校验。
 - `fr-acp` 插件 descriptor MUST 注入新增依赖服务 `session-projections` 与 `fs`（随 shipped acp bundle 已有的行提交）。
-- 已知偏差（记录）：`knowledge/requirements/req-fr-acp-acp.md` 的 REQ-FR-ACP-4/7 仍描述 0.2.1 的“prompt 准入 pin 整个 turn / resume 优先日志请求头路由”口径，Phase 12 统一更新 intake/PRD 后再生成；本切片不修改 knowledge。
+- 已知偏差（已解决于 Phase 10.8）：`knowledge/requirements/req-fr-acp-acp.md` 的 REQ-FR-ACP-4/7 已更新为 0.4 的“会话记录 `modelSelection` 唯一状态 / prompt 准入不 pin / 下一 model step 生效 / resume 接受普通 fork”口径并重新生成 knowledge 与本 spec。
 
 ## Boundaries
 

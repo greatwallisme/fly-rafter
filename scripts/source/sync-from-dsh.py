@@ -73,6 +73,7 @@ Outputs (both regenerated together):
 
         # `${expr}` text inside an extracted template literal -> placeholder name.
         PLACEHOLDERS = {
+            "path": "path",
             "file.displayPath": "display_path",
             "file.content": "content",
             "change.path": "path",
@@ -80,9 +81,12 @@ Outputs (both regenerated together):
             "body": "body",
             "maxBytes": "max_bytes",
             "parts.join('; ')": "parts",
+            "omitted.map(file => path(file.displayPath)).join(', ')": "omitted_paths",
+            "truncated.map(item => `${path(item.displayPath)} from ${item.originalBytes} to ${item.includedBytes} bytes`).join(', ')": "truncated_items",
             "omitted.map(file => file.displayPath).join(', ')": "omitted_paths",
             "truncated.map(item => `${item.displayPath} from ${item.originalBytes} to ${item.includedBytes} bytes`).join(', ')": "truncated_items",
             "item.displayPath": "display_path",
+            "path(item.displayPath)": "display_path",
             "item.originalBytes": "original_bytes",
             "item.includedBytes": "included_bytes",
         }
@@ -536,7 +540,7 @@ Outputs (both regenerated together):
                 const_doc(
                     "MARKER_ITEMS_SEPARATOR",
                     "Budget marker list separator (dsh render.ts `markerText` join)",
-                    join_separator(render_ts, "omitted.map(file => file.displayPath).join("),
+                    join_separator(render_ts, "omitted.map(file => path(file.displayPath)).join("),
                 ),
                 const_doc(
                     "PLAN_MODE_SECTION",
@@ -1309,10 +1313,8 @@ Output:
         # The lsp tool now ships in its own plugin (fr-tool-lsp): the frozen row
         # lives beside the tool (the per-plugin catalog judgment).
         OUT_LSP = os.path.join(REPO_ROOT, "crates", "fr-tool-lsp", "src", "catalog_gen.rs")
-        # The create_worktree tool ships in its own plugin (fr-tool-worktree).
+        # The enter_worktree/exit_worktree tools ship in their own plugin (fr-tool-worktree).
         OUT_WORKTREE = os.path.join(REPO_ROOT, "crates", "fr-tool-worktree", "src", "catalog_gen.rs")
-        # The workflow tool ships in its own plugin (fr-tool-workflow).
-        OUT_WORKFLOW_TOOL = os.path.join(REPO_ROOT, "crates", "fr-tool-workflow", "src", "catalog_gen.rs")
 
         CATALOG = os.path.join("docs", "tool-catalog.md")
 
@@ -1323,12 +1325,12 @@ Output:
             "read": os.path.join("packages", "fs", "tool-fs", "src", "read.ts"),
             "write": os.path.join("packages", "fs", "tool-fs", "src", "write.ts"),
             "edit": os.path.join("packages", "fs", "tool-fs", "src", "edit.ts"),
+            "apply_patch": os.path.join("packages", "fs", "tool-fs", "src", "apply-patch.ts"),
             "glob": os.path.join("packages", "fs", "tool-fs-search", "src", "glob.ts"),
             "grep": os.path.join("packages", "fs", "tool-fs-search", "src", "grep.ts"),
             "web_search": os.path.join("packages", "web", "tool-web", "src", "search.ts"),
             "web_fetch": os.path.join("packages", "web", "tool-web", "src", "fetch.ts"),
             "lsp": os.path.join("packages", "lsp", "tool-lsp", "src", "index.ts"),
-            "workflow": os.path.join("packages", "workflow", "tool-workflow", "src", "index.ts"),
         }
 
         # The extracted tools: the Rust constant stem, the parameter-text keys
@@ -1365,7 +1367,7 @@ Output:
                     ("offset", "OFFSET_TEXT"),
                     ("limit", "LIMIT_TEXT"),
                 ],
-                "segments",
+                "guidance",
             ),
             "write": (
                 "WRITE",
@@ -1373,7 +1375,7 @@ Output:
                     ("file_path", "FILE_PATH_TEXT"),
                     ("content", "CONTENT_TEXT"),
                 ],
-                "segments",
+                "guidance",
             ),
             "edit": (
                 "EDIT",
@@ -1383,7 +1385,14 @@ Output:
                     ("new_string", "NEW_STRING_TEXT"),
                     ("replace_all", "REPLACE_ALL_TEXT"),
                 ],
-                "segments",
+                "guidance",
+            ),
+            "apply_patch": (
+                "APPLY_PATCH",
+                [
+                    ("input", "INPUT_TEXT"),
+                ],
+                "guidance",
             ),
             "glob": (
                 "GLOB",
@@ -1391,7 +1400,7 @@ Output:
                     ("pattern", "PATTERN_TEXT"),
                     ("path", "PATH_TEXT"),
                 ],
-                "segments",
+                "guidance",
             ),
             "grep": (
                 "GREP",
@@ -1400,7 +1409,7 @@ Output:
                     ("path", "PATH_TEXT"),
                     ("include", "INCLUDE_TEXT"),
                 ],
-                "segments",
+                "guidance",
             ),
             "read_image": (
                 "READ_IMAGE",
@@ -1488,8 +1497,8 @@ Output:
                 [],
                 "none",
             ),
-            "schedule_delete": (
-                "SCHEDULE_DELETE",
+            "schedule_edit": (
+                "SCHEDULE_EDIT",
                 [],
                 "none",
             ),
@@ -1498,8 +1507,8 @@ Output:
                 [],
                 "none",
             ),
-            "schedule_update": (
-                "SCHEDULE_UPDATE",
+            "schedule_view": (
+                "SCHEDULE_VIEW",
                 [],
                 "none",
             ),
@@ -1532,12 +1541,11 @@ Output:
                 [
                     ("session_id", "SESSION_ID_TEXT"),
                     ("query", "QUERY_TEXT"),
+                    ("fields", "FIELDS_TEXT"),
                     ("seq_from", "SEQ_FROM_TEXT"),
                     ("seq_to", "SEQ_TO_TEXT"),
                     ("time_from", "TIME_FROM_TEXT"),
                     ("time_to", "TIME_TO_TEXT"),
-                    ("event_types", "EVENT_TYPES_TEXT"),
-                    ("surfaces", "SURFACES_TEXT"),
                 ],
                 "none",
             ),
@@ -1558,13 +1566,11 @@ Output:
                     ("created_at_to", "CREATED_AT_TO_TEXT"),
                     ("parent_session_ids", "PARENT_SESSION_IDS_TEXT"),
                     ("include_root_sessions", "INCLUDE_ROOT_SESSIONS_TEXT"),
-                    ("availability", "AVAILABILITY_TEXT"),
+                    ("fields", "FIELDS_TEXT"),
                     ("event_seq_from", "EVENT_SEQ_FROM_TEXT"),
                     ("event_seq_to", "EVENT_SEQ_TO_TEXT"),
                     ("event_time_from", "EVENT_TIME_FROM_TEXT"),
                     ("event_time_to", "EVENT_TIME_TO_TEXT"),
-                    ("event_types", "EVENT_TYPES_TEXT"),
-                    ("event_surfaces", "EVENT_SURFACES_TEXT"),
                 ],
                 "none",
             ),
@@ -1619,28 +1625,6 @@ Output:
                 ],
                 "segments",
             ),
-            "working_directory": (
-                "WORKING_DIRECTORY",
-                [
-                    ("cd", "CD_TEXT"),
-                ],
-                "none",
-            ),
-            "cordis_inspect_list": (
-                "CORDIS_INSPECT_LIST",
-                [],
-                "none",
-            ),
-            "cordis_inspect_query": (
-                "CORDIS_INSPECT_QUERY",
-                [
-                    ("platform", "PLATFORM_TEXT"),
-                    ("provider", "PROVIDER_TEXT"),
-                    ("method", "METHOD_TEXT"),
-                    ("input", "INPUT_TEXT"),
-                ],
-                "none",
-            ),
             "lsp": (
                 "LSP",
                 [
@@ -1669,28 +1653,6 @@ Output:
                 [],
                 "none",
             ),
-            # The workflow orchestration tool (PRD 19.2 entry 134: workflow moved out
-            # of the 19.1 exclusion).
-            "workflow": (
-                "WORKFLOW",
-                [
-                    ("script", "SCRIPT_TEXT"),
-                    ("meta", "META_TEXT"),
-                    ("args", "ARGS_TEXT"),
-                    ("run_in_background", "RUN_IN_BACKGROUND_TEXT"),
-                ],
-                "workflow",
-            ),
-            # The worktree creation tool (PRD 19.2 entry 134: create-worktree moved
-            # out of the 19.1 exclusion with the experimental worktree pair).
-            "create_worktree": (
-                "CREATE_WORKTREE",
-                [
-                    ("name", "NAME_TEXT"),
-                    ("from", "FROM_TEXT"),
-                ],
-                "none",
-            ),
         }
 
         # The persistent-shell pair reuses the `bash`/`pwsh` tool names inside
@@ -1701,7 +1663,22 @@ Output:
             ("@deepseek-ai/dsh-tool-pwsh-persistent", "pwsh"): "PWSH_PERSISTENT",
         }
 
-        # The subagent five-tool family (fr-subagent owns the definitions; Q2A):
+        # The worktree enter/exit pair (the 0.4 experimental-tool-worktree face).
+        WORKTREE_TOOLS = {
+            "enter_worktree": (
+                "ENTER_WORKTREE",
+                [
+                    ("name", "NAME_TEXT"),
+                    ("from", "FROM_TEXT"),
+                ],
+            ),
+            "exit_worktree": (
+                "EXIT_WORKTREE",
+                [],
+            ),
+        }
+
+        # The subagent tool family (fr-subagent owns the definitions; Q2A):
         # the package scoping skips the excluded experimental agent-team duplicates.
         SUBAGENT_TOOLS = {
             "subagent": ("SUBAGENT", "@deepseek-ai/dsh-tool-subagent"),
@@ -1709,6 +1686,7 @@ Output:
             "interrupt_agent": ("INTERRUPT_AGENT", "@deepseek-ai/dsh-tool-subagent-control"),
             "list_agents": ("LIST_AGENTS", "@deepseek-ai/dsh-tool-subagent-control"),
             "send_message": ("SEND_MESSAGE", "@deepseek-ai/dsh-tool-subagent-control"),
+            "wait_agent": ("WAIT_AGENT", "@deepseek-ai/dsh-tool-subagent-control"),
         }
 
         HEADER = """\
@@ -1820,6 +1798,43 @@ Output:
             return "".join(out)
 
 
+        def skip_ws(text, index):
+            while index < len(text) and text[index] in " \t\r\n":
+                index += 1
+            return index
+
+
+        def parse_template_parts(text, index):
+            """Parses a TS template literal into static strings and placeholder expressions."""
+            assert text[index] == "`"
+            index += 1
+            parts = [""]
+            escapes = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "`": "`", "$": "$"}
+            while index < len(text) and text[index] != "`":
+                if text[index] == "\\":
+                    escape = text[index + 1]
+                    parts[-1] += escapes.get(escape, escape)
+                    index += 2
+                elif text[index] == "$" and index + 1 < len(text) and text[index + 1] == "{":
+                    index += 2
+                    depth = 1
+                    start = index
+                    while depth and index < len(text):
+                        if text[index] == "{":
+                            depth += 1
+                        elif text[index] == "}":
+                            depth -= 1
+                        index += 1
+                    parts.append(("ph", text[start:index - 1].strip()))
+                    parts.append("")
+                else:
+                    parts[-1] += text[index]
+                    index += 1
+            if index >= len(text):
+                raise ExtractError("a template literal never closes")
+            return parts, index + 1
+
+
         def extract_plan_mode_section(source_root):
             """Extracts the plan-mode deployment guidance (the dsh-base
     `cordis.patch.yml` plan-mode row's `config.section` YAML block scalar,
@@ -1862,10 +1877,66 @@ Output:
             if marker < 0:
                 raise ExtractError(f"the `tool:{tool}` section call carries no text")
             expression = body[marker + len("text:"):]
+            retirement = expression.find("retirement:")
+            if retirement >= 0:
+                expression = expression[:retirement]
             segments = re.findall(r"'((?:[^'\\]|\\.)*)'", expression)
             if not segments:
                 raise ExtractError(f"the `tool:{tool}` section text parses no literals")
             return "".join(ts_unescape(segment) for segment in segments)
+
+
+        def extract_guidance_text(source, tool):
+            """Extracts a tool's `guidance.text` literal or template segments."""
+            anchor = source.find(f"name: '{tool}'")
+            if anchor < 0:
+                raise ExtractError(f"tool source carries no `{tool}` registration")
+            guidance = source.find("guidance:", anchor)
+            if guidance < 0:
+                raise ExtractError(f"tool source carries no guidance for `{tool}`")
+            retirement = source.find("retirement:", guidance)
+            block = source[guidance:retirement if retirement > 0 else None]
+            marker = block.find("text:")
+            if marker < 0:
+                raise ExtractError(f"the `{tool}` guidance carries no text")
+            value_start = skip_ws(block, marker + len("text:"))
+            if block[value_start] == "'":
+                pieces = []
+                position = value_start
+                while position < len(block) and block[position] == "'":
+                    end = position + 1
+                    while end < len(block):
+                        if block[end] == "\\":
+                            end += 2
+                            continue
+                        if block[end] == "'":
+                            break
+                        end += 1
+                    if end >= len(block):
+                        raise ExtractError(f"the `{tool}` guidance literal never closes")
+                    pieces.append(ts_unescape(block[position + 1:end]))
+                    position = skip_ws(block, end + 1)
+                    if position >= len(block) or block[position] != "+":
+                        break
+                    position = skip_ws(block, position + 1)
+                return "literal", "".join(pieces)
+            if block[value_start] != "`":
+                raise ExtractError(f"the `{tool}` guidance text is neither a literal nor a template")
+            parts, _ = parse_template_parts(block, value_start)
+            segments = []
+            for part in parts:
+                if isinstance(part, str):
+                    segments.append(part)
+                else:
+                    expression = part[1]
+                    literals = re.findall(r"'((?:[^'\\]|\\.)*)'", expression)
+                    if not literals:
+                        raise ExtractError(f"the `{tool}` guidance placeholder parses no literal")
+                    segments.extend(ts_unescape(literal) for literal in literals)
+            kept = [segment for segment in segments if segment]
+            if not kept:
+                raise ExtractError(f"the `{tool}` guidance template carries no literals")
+            return "segments", kept
 
 
         def extract_section_text_segments(source, tool):
@@ -1887,7 +1958,10 @@ Output:
             if marker < 0:
                 raise ExtractError(f"the `tool:{tool}` section call carries no text")
             expression = body[marker + len("text:"):]
-            stripped = re.sub(r"ctx\.tools\.get\('[^']+', scope\)", "", expression)
+            retirement = expression.find("retirement:")
+            if retirement >= 0:
+                expression = expression[:retirement]
+            stripped = re.sub(r"(?:ctx\.)?tools\.get\('[^']+', scope\)", "", expression)
             literals = re.findall(r"'((?:[^'\\]|\\.)*)'", stripped)
             segments = [ts_unescape(segment) for segment in literals]
             kept = [segment for segment in segments if segment]
@@ -1909,45 +1983,6 @@ Output:
             if not literals:
                 raise ExtractError("LSP_PROMPT_TEXT parses no literals")
             return "".join(ts_unescape(segment) for segment in literals)
-
-
-        def extract_workflow_section_template(source):
-            """Extracts the `tool:${toolName}` section template's head and tail
-    around the `${toolName}` interpolation (dsh tool-workflow source)."""
-            anchor = source.find("name: `tool:${toolName}`")
-            if anchor < 0:
-                raise ExtractError("tool-workflow source carries no tool-name section")
-            text_anchor = source.find("text:", anchor)
-            if text_anchor < 0:
-                raise ExtractError("tool-workflow section carries no text")
-            start = source.find("`", text_anchor)
-            end = source.find("`", start + 1)
-            if start < 0 or end < 0:
-                raise ExtractError("tool-workflow section template never opens or closes")
-            template = source[start + 1:end]
-            marker = "${toolName}"
-            if marker not in template:
-                raise ExtractError("tool-workflow section template carries no ${toolName}")
-            head, tail = template.split(marker, 1)
-            return head, tail
-
-
-        def extract_working_directory_output_texts(source):
-            """Extracts the `working_directory` output schema's cwd row text (the
-    dsh tool source's output.schema.properties.cwd.description; the
-    catalog carries the parameters block only)."""
-            anchor = source.find("cwd: {")
-            if anchor < 0:
-                raise ExtractError("tool-working-directory source carries no cwd output row")
-            end = source.find("}", anchor)
-            row = source[anchor:end]
-            marker = row.find("description:")
-            if marker < 0:
-                raise ExtractError("the cwd output row carries no description")
-            literals = re.findall(r"'((?:[^'\\]|\\.)*)'", row[marker + len("description:"):])
-            if len(literals) != 1:
-                raise ExtractError(f"the cwd description parses {len(literals)} literals, expected 1")
-            return ts_unescape(literals[0])
 
 
         def extract_todo_description_segments(source):
@@ -2035,24 +2070,6 @@ Output:
                     f"the overCapDescription ternary parses {len(literals)} literals, expected 2"
                 )
             return literals[0], literals[1]
-
-
-        def extract_subagent_section(source):
-            """Extracts the `tool:${toolName}` section template's head and tail
-    around the visible-names interpolation."""
-            anchor = source.find("Start independent delegations with")
-            if anchor < 0:
-                raise ExtractError("tool-subagent source carries no delegation section text")
-            start = source.rfind("`", 0, anchor)
-            end = source.find("`", anchor)
-            if start < 0 or end < 0:
-                raise ExtractError("the delegation section template never opens or closes")
-            template = source[start + 1:end]
-            marker = "${names}"
-            if marker not in template:
-                raise ExtractError("the delegation section template carries no ${names}")
-            head, tail = template.split(marker, 1)
-            return head, tail
 
 
         def extract_subagent_delegation_context(source):
@@ -2146,26 +2163,14 @@ Output:
             ]
             worktree_blocks = [
                 HEADER,
-                "\n// The create_worktree tool's frozen catalog rows (dsh\n"
+                "\n// The enter_worktree/exit_worktree tool rows (dsh\n"
                 "// experimental-tool-worktree; the plugin owns its extraction face).\n",
-            ]
-            workflow_blocks = [
-                HEADER,
-                "\n// The workflow tool's frozen catalog rows (dsh tool-workflow; the\n"
-                "// plugin owns its extraction face).\n",
             ]
             extracted = {}
             for tool, (stem, keys, section_kind) in TOOLS.items():
                 # The lsp row moved to its own plugin crate: its constants ride the
                 # separate output file instead of the builtin catalog.
-                if tool == "lsp":
-                    out = lsp_blocks
-                elif tool == "create_worktree":
-                    out = worktree_blocks
-                elif tool == "workflow":
-                    out = workflow_blocks
-                else:
-                    out = blocks
+                out = lsp_blocks if tool == "lsp" else blocks
                 description, _, parsed = extract_tool(catalog, tool)
                 description = brand_map(description)
                 parameters = brand_map(json.dumps(parsed, indent=2, ensure_ascii=False))
@@ -2182,22 +2187,27 @@ Output:
                     source_root_tool = os.path.join(source_root, TOOL_SOURCES[tool])
                     with open(source_root_tool, encoding="utf-8") as handle:
                         source = handle.read()
-                    if section_kind == "workflow":
-                        head, tail = extract_workflow_section_template(source)
-                        out.append(
-                            "\n/// The `tool:workflow` prompt-section text before the tool-name"
-                            " interpolation (source-verbatim).\n"
-                        )
-                        out.append(
-                            f"pub const {stem}_SECTION_TEXT_HEAD: &str = {raw_literal(brand_map(head))};\n"
-                        )
-                        out.append(
-                            "\n/// The `tool:workflow` prompt-section text after the tool-name"
-                            " interpolation (source-verbatim).\n"
-                        )
-                        out.append(
-                            f"pub const {stem}_SECTION_TEXT_TAIL: &str = {raw_literal(brand_map(tail))};\n"
-                        )
+                    if section_kind == "guidance":
+                        kind, guidance = extract_guidance_text(source, tool)
+                        if kind == "literal":
+                            out.append(
+                                f"\n/// The `{tool}` tool guidance (dsh `guidance.text`, source-verbatim).\n"
+                            )
+                            out.append(
+                                f"pub const {stem}_SECTION_TEXT: &str = {raw_literal(brand_map(guidance))};\n"
+                            )
+                        else:
+                            rendered = ", ".join(
+                                raw_literal(brand_map(segment)) for segment in guidance
+                            )
+                            out.append(
+                                f"\n/// The `{tool}` tool guidance segments (dsh `guidance.text`"
+                                f" template, source-verbatim; the consumer composes them with the"
+                                f" source's conditional rule).\n"
+                            )
+                            out.append(
+                                f"pub const {stem}_SECTION_TEXTS: [&str; {len(guidance)}] = [{rendered}];\n"
+                            )
                     elif section_kind == "lsp":
                         section_text = brand_map(extract_lsp_section_text(source))
                         out.append(
@@ -2319,18 +2329,6 @@ Output:
                     blocks.append(
                         f"pub const JOBS_SECTION_TEXT: &str = {raw_literal(section_text)};\n"
                     )
-                if tool == "working_directory":
-                    with open(os.path.join(source_root, "packages", "session", "tool-working-directory", "src", "index.ts"), encoding="utf-8") as handle:
-                        source = handle.read()
-                    cwd_text = extract_working_directory_output_texts(source)
-                    blocks.append(
-                        "\n/// The `working_directory` output schema's cwd row text (the dsh tool"
-                        " source's output.schema.properties.cwd.description, source-verbatim; the"
-                        " catalog carries the parameters block only).\n"
-                    )
-                    blocks.append(
-                        f"pub const WORKING_DIRECTORY_CWD_TEXT: &str = {raw_literal(cwd_text)};\n"
-                    )
                 if tool == "exit_plan_mode":
                     blocks.append(
                         "\n/// The `plan:policy` prompt-section text (the dsh-base deployment"
@@ -2406,27 +2404,30 @@ Output:
                 subagent_blocks.append(
                     f"pub const {stem}_PARAMETERS_JSON: &str = {raw_literal(parameters)};\n"
                 )
-            with open(
-                os.path.join(source_root, "packages", "subagent", "tool-subagent", "src", "index.ts"),
-                encoding="utf-8",
-            ) as handle:
-                source = handle.read()
-            head, tail = extract_subagent_section(source)
-            subagent_blocks.append(
-                "\n/// The `tool:subagent` prompt-section text before the visible-names"
-                " interpolation (the dsh source template, source-verbatim; the consumer"
-                " composes HEAD + the visible names + TAIL).\n"
-            )
-            subagent_blocks.append(
-                f"pub const SUBAGENT_SECTION_TEXT_HEAD: &str = {raw_literal(brand_map(head))};\n"
-            )
-            subagent_blocks.append(
-                "\n/// The `tool:subagent` prompt-section text after the visible-names"
-                " interpolation (the dsh source template, source-verbatim).\n"
-            )
-            subagent_blocks.append(
-                f"pub const SUBAGENT_SECTION_TEXT_TAIL: &str = {raw_literal(brand_map(tail))};\n"
-            )
+            for tool, (stem, keys) in WORKTREE_TOOLS.items():
+                description, _, parsed = extract_tool(catalog, tool)
+                description = brand_map(description)
+                parameters = brand_map(json.dumps(parsed, indent=2, ensure_ascii=False))
+                worktree_blocks.append(
+                    f"\n/// The `{tool}` tool description (catalog-verbatim).\n"
+                )
+                worktree_blocks.append(
+                    f"pub const {stem}_DESCRIPTION: &str = {raw_literal(description)};\n"
+                )
+                worktree_blocks.append(
+                    f"\n/// The `{tool}` parameter table (the json block, verbatim).\n"
+                )
+                worktree_blocks.append(
+                    f"pub const {stem}_PARAMETERS_JSON: &str = {raw_literal(parameters)};\n"
+                )
+                for key, suffix in keys:
+                    text = brand_map(parameter_text(parsed, key))
+                    worktree_blocks.append(
+                        f"\n/// The `{tool}` `{key}` parameter description (catalog-verbatim).\n"
+                    )
+                    worktree_blocks.append(
+                        f"pub const {stem}_{suffix}: &str = {raw_literal(text)};\n"
+                    )
             with open(
                 os.path.join(source_root, "packages", "subagent", "subagent", "src", "child-agent.ts"),
                 encoding="utf-8",
@@ -2448,10 +2449,6 @@ Output:
                 return status
             worktree_generated = "".join(worktree_blocks)
             status = write_or_check(rustfmt(worktree_generated, ".rs"), OUT_WORKTREE)
-            if status != 0:
-                return status
-            workflow_generated = "".join(workflow_blocks)
-            status = write_or_check(rustfmt(workflow_generated, ".rs"), OUT_WORKFLOW_TOOL)
             if status != 0:
                 return status
             return write_or_check(rustfmt(subagent_generated, ".rs"), OUT_SUBAGENT)

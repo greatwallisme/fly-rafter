@@ -11,7 +11,7 @@ use fr_wire::call_config::FinishReason;
 use fr_wire::content::KnownContentBlock;
 use fr_wire::{ContentBlock, Message, ToolSchema};
 
-use crate::prompts_v4::{
+use crate::prompts::{
     CHECKPOINT_PREAMBLE, RECENT_CLOSE_TAG, RECENT_MESSAGES_NOTE_INCLUDED,
     RECENT_MESSAGES_NOTE_OMITTED, RECENT_OPEN_TAG, SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG,
 };
@@ -260,7 +260,7 @@ impl std::error::Error for CompactionFailure {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prompts_v4::COMPACTION_INSTRUCTION;
+    use crate::prompts::COMPACTION_INSTRUCTION;
     use fr_wire::call_config::FinishReasonKind;
 
     fn text(value: &str) -> ContentBlock {

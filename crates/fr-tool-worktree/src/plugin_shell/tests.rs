@@ -161,7 +161,7 @@ fn worktree_registrations_pin_the_rows() {
     assert_eq!(enter["name"], json!("enter_worktree"));
     assert_eq!(
         enter["description"],
-        json!(crate::tool_texts_v4::ENTER_WORKTREE_DESCRIPTION)
+        json!(crate::catalog_gen::ENTER_WORKTREE_DESCRIPTION)
     );
     assert_eq!(
         enter["parameters"],
@@ -177,7 +177,7 @@ fn worktree_registrations_pin_the_rows() {
     assert_eq!(exit["name"], json!("exit_worktree"));
     assert_eq!(
         exit["description"],
-        json!(crate::tool_texts_v4::EXIT_WORKTREE_DESCRIPTION)
+        json!(crate::catalog_gen::EXIT_WORKTREE_DESCRIPTION)
     );
     assert_eq!(
         exit["parameters"],

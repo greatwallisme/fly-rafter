@@ -14,6 +14,7 @@ pub mod orders;
 pub mod plugin_shell;
 pub mod prompts;
 pub mod registry;
+pub mod section_order;
 pub mod service;
 pub mod tool_order;
 

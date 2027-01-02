@@ -51,7 +51,6 @@ pub mod llm_face;
 pub mod meter;
 pub mod plugin_shell;
 pub mod prompts;
-pub mod prompts_v4;
 pub mod pruner;
 pub mod recent_messages;
 pub mod region;

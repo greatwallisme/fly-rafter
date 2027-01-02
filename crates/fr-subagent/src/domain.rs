@@ -333,7 +333,10 @@ mod tests {
              started and cannot be widened from inside this session — operations that require \
              approval are rejected automatically. When the task needs access beyond that \
              scope, do not retry the denied operation; state the limitation in your reply so \
-             the delegating agent can handle it."
+             the delegating agent can handle it. Messages from other agents begin with \"Agent \
+             <name> sent a message:\". Other user messages come from the human user, who reads \
+             this conversation directly. You can still message other agents to coordinate, but \
+             answer the human user in your reply."
         );
     }
 

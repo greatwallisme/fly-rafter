@@ -6,7 +6,7 @@
 | 日期 | 2026-12-17（初版 2026-10-21） |
 | 状态 | 定稿（需求访谈完成，全部决策经用户逐项确认） |
 | 交付口径 | 本文档为唯一需求真源；实现阶段除本文档显式标注“实现时核对”的条目外，不得引入未记录的行为 |
-| 上游参照 | deepseek-harness v0.2.1-rc.2（下称 dsh），本地 `~/project/reference/cordis/deepseek-harness` |
+| 上游参照 | deepseek-harness v0.4.0-rc.1（下称 dsh），本地 `~/project/reference/cordis/deepseek-harness` |
 | 基座 | dougong 0.13.0（现行，ABI v11；初版决策基线 0.3.0，内核随里程碑发版，下称“内核”），本地 `~/project/dougong`，crates.io 已发布 |
 
 ---
@@ -818,7 +818,7 @@ Web 入口实现依据（2026-11-22 详案附录 v3 已随 2026-12-21 过期文�
 | node 运行时依赖（仅 PTC） | fail-closed + 明确报错；CI 装 node 覆盖 PTC 测试；文档声明可选依赖 |
 | bubblewrap 缺失（Linux 沙箱） | 后端链降级 Landlock；两者皆缺 → `sandbox-unavailable` fail-closed，不静默放行 |
 | ripgrep 分发 | 运行时解析 PATH / `FR_RIPGREP`；打包期捆绑；缺失时 `grep` 工具明确报错 |
-| dsh 源码漂移（上游更新） | 本 PRD 锚定 v0.2.1-rc.2；参照物路径固定；升级为显式决策 |
+| dsh 源码漂移（上游更新） | 本 PRD 锚定 v0.4.0-rc.1；参照物路径固定；升级为显式决策 |
 | 全插件化下循环性能（事件分发开销；插件边界跨越全部为 C-ABI Invoker 通道，JSON 字节序列化） | 会话内热路径（assistant-stream chunk）批量分发为硬性要求；基准测试进 M1 验收 |
 | 提示词文本抄录错误 | 提示词全部以脚本从 dsh 源文件抽取生成常量，禁止手抄 |
 

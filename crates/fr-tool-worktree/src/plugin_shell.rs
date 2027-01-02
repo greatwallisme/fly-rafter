@@ -20,11 +20,11 @@ use fr_wire::services::worktrees::{
 };
 use serde_json::{Value, json};
 
+use crate::catalog_gen::{ENTER_WORKTREE_DESCRIPTION, EXIT_WORKTREE_DESCRIPTION};
 use crate::schema::{
     enter_worktree_output_schema, enter_worktree_parameters, exit_worktree_output_schema,
     exit_worktree_parameters,
 };
-use crate::tool_texts_v4::{ENTER_WORKTREE_DESCRIPTION, EXIT_WORKTREE_DESCRIPTION};
 
 /// The plugin name (the loader row's `name` field).
 const PLUGIN_NAME: &str = "fr-tool-worktree";

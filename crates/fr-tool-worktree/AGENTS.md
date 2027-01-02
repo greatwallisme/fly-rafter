@@ -12,8 +12,7 @@
 
 ## 关键文件
 
-- `src/catalog_gen.rs` — 0.2.1 抽取面生成的 `create_worktree` 常量（禁止手改；Phase 12 随 anchor 迁移重生成）。
-- `src/tool_texts_v4.rs` — dsh 0.4 `enter_worktree`/`exit_worktree` 描述与参数文案（逐字）。
+- `src/catalog_gen.rs` — 0.4.0-rc.1 抽取面生成的 `enter_worktree`/`exit_worktree` 描述与参数文案（禁止手改）。
 - `src/schema.rs` — 两个工具的入参与输出 schema。
 - `src/dialect.rs` — `required: true` 作者方言到标准 `required` 数组的转换。
 - `src/plugin_shell.rs` — dylib 壳：setup 注册两行工具并 grant 端点面；enter execute 先尝试 `worktrees.enter`（仅 `WORKTREE_NOT_FOUND` 时回落 `worktrees.create`，`created` 标记真/假）；exit execute 转发 `worktrees.exit`；render 输出紧凑 JSON 文本；presentCall 返回 generic 卡片；teardown 注销两行。

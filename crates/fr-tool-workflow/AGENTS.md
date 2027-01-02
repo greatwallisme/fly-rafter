@@ -1,6 +1,6 @@
 # fr-tool-workflow（crates/fr-tool-workflow/）
 
-workflow 模型工具插件：注册 `workflow` 工具与 `tool:workflow` prompt section（dsh `packages/workflow/tool-workflow` 1:1；PRD 19.2 条 134/140）。
+workflow 模型工具插件：注册 `workflow` 工具与 `tool:workflow` prompt section（fr 自有扩展，冻结 dsh 0.2.1 `tool-workflow` 文案；dsh 0.4 已移除该工具；PRD 19.2 条 134/140）。
 
 ## 形态与契约
 
@@ -8,12 +8,12 @@ workflow 模型工具插件：注册 `workflow` 工具与 `tool:workflow` prompt
 - inject：`tools`, `workflowEngine`, `system-prompt`；listen 空。
 - 服务方法：execute=0 / render=1 / presentCall=2（`fr_wire::services::workflow_tool`）。
 - 行 config kebab-case：`tool-name`(workflow) / `max-result-chars`(50000) / `enable-run-in-background`(true)。
-- 注册面：工具参数 script/meta/args/run_in_background（关闭后台时隐藏）、output oneOf background/foreground（foreground `result` 无类型 required）、render/presentCall/execute 端点、order 2600 且 requiresTool=<tool-name> 的 `tool:<tool-name>` section（模板由 `scripts/source/sync-from-dsh.py tool-catalog` 抽取）；setup grant `workflow-tool` 给 tools。
+- 注册面：工具参数 script/meta/args/run_in_background（关闭后台时隐藏）、output oneOf background/foreground（foreground `result` 无类型 required）、render/presentCall/execute 端点、order 2600 且 requiresTool=<tool-name> 的 `tool:<tool-name>` section（fr 自有 workflow 扩展的冻结文案，dsh 0.4 已移除该工具）；setup grant `workflow-tool` 给 tools。
 
 ## 关键文件
 
 - `src/plugin_shell.rs` — dylib 壳：注册工具/section/grant 与失败回滚、execute（start→poll→dispose，abort 转发 cancel）、render（前台完成信封/后台提示）、presentCall、teardown 注销。
-- `src/schema.rs` / `src/dialect.rs` / `src/config.rs` / `src/catalog_gen.rs` — 参数/输出 schema、authoring→标准 required 折叠、行配置、生成目录常量（禁止手改）。
+- `src/schema.rs` / `src/dialect.rs` / `src/config.rs` / `src/workflow_texts.rs` — 参数/输出 schema、authoring→标准 required 折叠、行配置、fr 自有 workflow 扩展的冻结文案（dsh 0.4 已移除该工具，不从 0.4 目录再生）。
 - `src/lib.rs` / `src/export.rs` — 模块导出与 CGU 隔离。
 
 ## 数据流与不变量

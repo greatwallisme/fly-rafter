@@ -614,6 +614,9 @@ pub mod system_prompt {
     /// Release every section registration owned by one activation
     /// (`{owner}`; the ABI v8 `watch` delivery target).
     pub const METHOD_RELEASE_BY_OWNER: u32 = 10;
+    /// Resolve one centrally allocated section placement (`{name}` →
+    /// `{order}`); dsh `getSectionOrder`.
+    pub const METHOD_GET_SECTION_ORDER: u32 = 11;
 }
 
 /// The `'builtin-tools'` service face (owner crate `fr-tools-builtin`).

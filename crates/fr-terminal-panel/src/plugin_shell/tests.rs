@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use super::{
     DEFAULT_MAX_READ_BYTES, METHOD_EXECUTE_LIST, METHOD_PRESENT_READ, METHOD_RENDER_LIST,
-    METHOD_RENDER_READ, PLUGIN_NAME, RowConfig, descriptor_json, dispatch, resolve_config,
-    tool_registrations,
+    METHOD_RENDER_READ, PLUGIN_NAME, RowConfig, descriptor_json, dispatch, parse_section_order,
+    resolve_config, tool_registrations,
 };
 
 fn link() -> HostLink {
@@ -29,6 +29,20 @@ fn the_descriptor_names_the_face_and_the_four_injected_services() {
         json!(["tools", "terminals", "session-persistence", "system-prompt"])
     );
     assert_eq!(descriptor["listen"], json!({}));
+}
+
+#[test]
+fn section_order_reply_parses_a_finite_number_and_refuses_malformed_shapes() {
+    assert_eq!(parse_section_order(b"{\"order\":1710}"), Ok(1710.0));
+    for malformed in [
+        &b"{}"[..],
+        &b"{\"order\":\"1710\"}"[..],
+        &b"{\"order\":null}"[..],
+        &b"not json"[..],
+    ] {
+        let failure = parse_section_order(malformed).expect_err("malformed order reply refuses");
+        assert!(failure.contains("no finite order"), "{failure}");
+    }
 }
 
 #[test]

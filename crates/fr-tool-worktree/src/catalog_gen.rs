@@ -11,31 +11,38 @@
     clippy::doc_markdown,
     reason = "generated provenance comments quote catalog paths verbatim"
 )]
-// The create_worktree tool's frozen catalog rows (dsh
+// The enter_worktree/exit_worktree tool rows (dsh
 // experimental-tool-worktree; the plugin owns its extraction face).
 
-/// The `create_worktree` tool description (catalog-verbatim).
-pub const CREATE_WORKTREE_DESCRIPTION: &str = r"Create a new Git branch and worktree from a local commit, branch, or tag, then change this session's working directory to it. Defaults to HEAD and a generated name. Uncommitted files stay in the source checkout. Existing names fail. Use working_directory with cd to leave; the checkout and branch remain.";
+/// The `enter_worktree` tool description (catalog-verbatim).
+pub const ENTER_WORKTREE_DESCRIPTION: &str = r"Change this session's working directory to a Git worktree of the checkout it is in. An existing worktree named name is entered as it is. Otherwise a new branch and worktree are created from a local commit, branch, or tag, and uncommitted files stay in the source checkout. exit_worktree returns to the source checkout.";
 
-/// The `create_worktree` parameter table (the json block, verbatim).
-pub const CREATE_WORKTREE_PARAMETERS_JSON: &str = r#"{
+/// The `enter_worktree` parameter table (the json block, verbatim).
+pub const ENTER_WORKTREE_PARAMETERS_JSON: &str = r#"{
   "type": "object",
   "properties": {
     "name": {
       "type": "string",
-      "description": "New branch name, also used as the checkout directory. Omit to generate a unique name."
+      "description": "Worktree to enter, also the branch name and checkout directory of a new one: a few lowercase words joined by hyphens that describe the task, such as fix-login-retry. Omit to create a worktree with a generated name."
     },
     "from": {
       "type": "string",
-      "description": "Local commit, branch, or tag to start from. Defaults to HEAD; no fetch is performed."
+      "description": "Local commit, branch, or tag a new worktree starts from. Defaults to HEAD; no fetch is performed. Fails when the worktree already exists."
     }
   }
 }"#;
 
-/// The `create_worktree` `name` parameter description (catalog-verbatim).
-pub const CREATE_WORKTREE_NAME_TEXT: &str =
-    r"New branch name, also used as the checkout directory. Omit to generate a unique name.";
+/// The `enter_worktree` `name` parameter description (catalog-verbatim).
+pub const ENTER_WORKTREE_NAME_TEXT: &str = r"Worktree to enter, also the branch name and checkout directory of a new one: a few lowercase words joined by hyphens that describe the task, such as fix-login-retry. Omit to create a worktree with a generated name.";
 
-/// The `create_worktree` `from` parameter description (catalog-verbatim).
-pub const CREATE_WORKTREE_FROM_TEXT: &str =
-    r"Local commit, branch, or tag to start from. Defaults to HEAD; no fetch is performed.";
+/// The `enter_worktree` `from` parameter description (catalog-verbatim).
+pub const ENTER_WORKTREE_FROM_TEXT: &str = r"Local commit, branch, or tag a new worktree starts from. Defaults to HEAD; no fetch is performed. Fails when the worktree already exists.";
+
+/// The `exit_worktree` tool description (catalog-verbatim).
+pub const EXIT_WORKTREE_DESCRIPTION: &str = r"Change this session's working directory from the worktree it is in back to the checkout it entered that worktree from, and report the worktree left. The worktree and its branch remain.";
+
+/// The `exit_worktree` parameter table (the json block, verbatim).
+pub const EXIT_WORKTREE_PARAMETERS_JSON: &str = r#"{
+  "type": "object",
+  "properties": {}
+}"#;
