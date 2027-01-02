@@ -120,7 +120,7 @@
     "crates/fr-tools-builtin/src/plugin_manager_tools.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1658
+      "lines": 1632
     },
     "crates/fr-tools-builtin/src/plugin_shell/tests.rs": {
       "kind": "rust-test",

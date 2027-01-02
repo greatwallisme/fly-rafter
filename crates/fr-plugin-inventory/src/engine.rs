@@ -507,7 +507,14 @@ pub fn manager_set_plugin_enabled(
         ));
     };
     let rows = plugin_rows(profile)?;
-    let Some(row) = rows.iter().find(|row| row["entryId"] == json!(id)) else {
+    let name = if let Some(row) = rows.iter().find(|row| row["entryId"] == json!(id)) {
+        row["moduleName"].as_str().unwrap_or_default().to_owned()
+    } else if let Some(name) = bundle_module_names(profile).get(id).cloned() {
+        // A bundle-shipped row (an optional bundle such as
+        // `session-auto-resume`) is addressable before the patch names it:
+        // the shipped bundle layer supplies the module name.
+        name
+    } else {
         return Ok(change_result(
             false,
             "enable",
@@ -516,9 +523,24 @@ pub fn manager_set_plugin_enabled(
             Some(management_error("unknown-plugin", None)),
         ));
     };
-    let name = row["moduleName"].as_str().unwrap_or_default().to_owned();
     let changed = write_plugin_enabled(&profile.patch, id, &name, enabled)?;
-    Ok(change_result(changed, "enable", id, Some(enabled), None))
+    let mut result = change_result(changed, "enable", id, Some(enabled), None);
+    // The higher home layer can override the profile patch row: the saved
+    // write is then not in effect (the dsh `overridden` application outcome).
+    let effective = plugin_rows(profile)?
+        .into_iter()
+        .find(|row| row["entryId"] == json!(id))
+        .and_then(|row| row["enabled"].as_bool());
+    if effective.is_some_and(|current| current != enabled) {
+        result["application"] = json!("overridden");
+        if let Some(map) = result.as_object_mut() {
+            map.remove("restartReason");
+        }
+        result["nextStep"] = json!(
+            "Saved, but a higher-priority layer such as the agent preset overrides it; tell the user it is not in effect."
+        );
+    }
+    Ok(result)
 }
 
 /// The `pluginManager.setBundleEnabled` face: every enable — and every
@@ -656,6 +678,58 @@ mod tests {
             manifest,
         };
         (root, profile)
+    }
+
+    #[test]
+    fn bundle_shipped_optional_row_is_addressable_before_the_patch_names_it() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "fr-plugin-inventory-web-{}-{unique}",
+            std::process::id()
+        ));
+        let dir = root.join("profiles").join("web");
+        std::fs::create_dir_all(&dir).expect("profile directory");
+        let manifest = dir.join("profile.yml");
+        std::fs::write(&manifest, "bundles: []\n").expect("profile manifest");
+        let patch = dir.join("fr.patch.yml");
+        std::fs::write(&patch, "[]\n").expect("profile patch");
+        let profile = Profile {
+            dir,
+            patch: patch.clone(),
+            home_patch: root.join("fr.patch.yml"),
+            manifest,
+        };
+        let reply = super::manager_set_plugin_enabled(Some(&profile), "session-auto-resume", true)
+            .expect("set answer");
+        assert_eq!(reply["changed"], serde_json::json!(true), "{reply}");
+        assert!(reply.get("error").is_none(), "{reply}");
+        let text = std::fs::read_to_string(&patch).expect("patch read");
+        assert!(text.contains("session-auto-resume"), "{text}");
+        assert!(text.contains("disabled: false"), "{text}");
+        // A home-layer override wins over the profile patch write.
+        std::fs::write(
+            &profile.home_patch,
+            "- id: session-auto-resume\n  disabled: true\n",
+        )
+        .expect("home patch");
+        let overridden =
+            super::manager_set_plugin_enabled(Some(&profile), "session-auto-resume", true)
+                .expect("overridden answer");
+        assert_eq!(
+            overridden["application"],
+            serde_json::json!("overridden"),
+            "{overridden}"
+        );
+        assert!(
+            overridden["nextStep"]
+                .as_str()
+                .is_some_and(|text| text.contains("higher-priority layer")),
+            "{overridden}"
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]

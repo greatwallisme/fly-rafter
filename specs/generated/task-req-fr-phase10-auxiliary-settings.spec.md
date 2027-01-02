@@ -18,7 +18,7 @@ satisfies: [REQ-FR-WEB]
 - `fr-wire` MUST：转发白名单增加 `auxiliary-model/changed`（`Emit`、global、`Live`），web 前端事件表与订阅路由同步（32 行、16 条可转发 emit）。
 - Web 客户端 MUST：`ModelCatalogValue` 携带 `auxiliarySlots?`/`auxiliaryAutomatic?` 与 `readModelCatalog`/`resolveLocalizedText`；`ModelsSettingsStore` 在 `auxiliary-model` 命名空间存在时读取 catalog，派生 `auxiliary` 状态（catalog 失败记录 `{error}`，无 slots 省略），提供 `slotLabel` 与 `reloadAuxiliary`；Models 页面渲染共享默认行，Plugins 页面对内建任务渲染 `AuxiliaryModels` 任务页；写操作走 `settings.mutate` 修订校验并刷新 store。
 - Web 设置页 MUST：失效订阅包含 `auxiliary-model/changed`（转发路由使订阅可用）。
-- 已知偏差（记录）：fr 无可选注入，无法调用 dsh `settings.configure({auto:false})`；fr 设置页不按 namespace 自动生成表单且 `autoGenerate` 恒为 true，行为上辅助模型行只由自定义页面渲染；`auxiliary-model` 首次渲染/重载仍按 fr 现有 store 流程读取 catalog。
+- 已知偏差（记录）：Phase 10.4 起 `autoGenerate` 不再恒为 true：fr-schema registry 的 `auto_generate(plugin)` 对 `fr-auxiliary-model`/`fr-auxiliary-model-slot` 报 `false`（对齐 dsh `settings.configure({auto:false})` 的自定义页语义，见 `task-req-fr-phase10-4-runtime-config.spec.md`）；`auxiliary-model` 首次渲染/重载仍按 fr 现有 store 流程读取 catalog。
 
 ## Boundaries
 

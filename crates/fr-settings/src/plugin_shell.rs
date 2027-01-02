@@ -18,11 +18,8 @@
 //! profile selection) ride the process environment like fr-storage's baked
 //! root (the `baked_storage_root` precedent).
 
-use fr_host_link::HostLink;
-
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
@@ -55,10 +52,6 @@ pub const METHOD_REPLACE: u32 = wire::METHOD_REPLACE;
 pub const METHOD_MUTATE: u32 = wire::METHOD_MUTATE;
 /// Method selector: materialize + hand the document to the opener.
 pub const METHOD_OPEN_DOCUMENT: u32 = wire::METHOD_OPEN_DOCUMENT;
-
-/// The engine is built once per activation from the baked environment; the
-/// shell state only carries the copied vtable (emit rides it).
-static ENGINE: OnceLock<crate::document::SettingsEngine> = OnceLock::new();
 
 /// Resolves the fr home the document lives under (the fr-config judgment
 /// chain: `FR_HOME` > `~/.fly-rafter`). `FR_PROFILE_DIR` is the active
@@ -115,11 +108,6 @@ fn build_engine() -> crate::document::SettingsEngine {
     crate::document::SettingsEngine::new_degraded(snapshot, home, eval, degraded)
 }
 
-/// The engine handle (lazily built once per activation).
-fn engine() -> &'static crate::document::SettingsEngine {
-    ENGINE.get_or_init(build_engine)
-}
-
 /// The static descriptor the loader consumes.
 fn descriptor_json() -> String {
     json!({
@@ -142,20 +130,24 @@ struct WireFailure {
 
 /// Serves one settings method; the reply is the wire document or the
 /// structured failure.
-fn serve(method: u32, payload: &[u8]) -> Result<Vec<u8>, WireFailure> {
-    serve_inner(method, payload)
+fn serve(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, WireFailure> {
+    serve_inner(state, method, payload)
 }
 
 /// The test face of [`serve`] (the W3-b 移交项一 shell 校验臂钉测驱动；
 /// production callers ride the C-ABI dispatch).
 #[cfg(test)]
 pub(crate) fn serve_for_test(method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-    serve_inner(method, payload).map_err(|failure| failure.message)
+    let state = ShellState {
+        host: None,
+        engine: build_engine(),
+    };
+    serve_inner(&state, method, payload).map_err(|failure| failure.message)
 }
 
 /// The dispatch body (the serve arms the C-ABI call path and the test
 /// face share).
-fn serve_inner(method: u32, payload: &[u8]) -> Result<Vec<u8>, WireFailure> {
+fn serve_inner(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, WireFailure> {
     let request: Value = if payload.is_empty() {
         Value::Object(serde_json::Map::new())
     } else {
@@ -177,16 +169,20 @@ fn serve_inner(method: u32, payload: &[u8]) -> Result<Vec<u8>, WireFailure> {
             "abiVersion": ABI_VERSION,
         }),
         METHOD_LIST_NAMESPACES => {
-            let views = engine().describe().map_err(failure)?;
+            let views = state.engine.describe().map_err(failure)?;
             json!({
                 "writable": true,
-                "hasDocument": engine().document_usable(),
+                "hasDocument": state.engine.document_usable(),
                 "namespaces": views.iter().map(crate::document::NamespaceView::to_value).collect::<Vec<_>>(),
             })
         }
-        METHOD_UPDATE => write_arm(&request, "patch", |payload| Ok(update_change(payload)))?,
-        METHOD_REPLACE => write_arm(&request, "section", |payload| Ok(replace_change(payload)))?,
-        METHOD_MUTATE => write_arm(&request, "ops", |ops| {
+        METHOD_UPDATE => write_arm(state, &request, "patch", |payload| {
+            Ok(update_change(payload))
+        })?,
+        METHOD_REPLACE => write_arm(state, &request, "section", |payload| {
+            Ok(replace_change(payload))
+        })?,
+        METHOD_MUTATE => write_arm(state, &request, "ops", |ops| {
             crate::document::decode_ops(&ops)
                 .map(mutate_change)
                 .map_err(|error| WireFailure {
@@ -196,7 +192,7 @@ fn serve_inner(method: u32, payload: &[u8]) -> Result<Vec<u8>, WireFailure> {
                 })
         })?,
         METHOD_OPEN_DOCUMENT => {
-            let path = engine().document_path().to_path_buf();
+            let path = state.engine.document_path().to_path_buf();
             open_document(&path).map_err(|message| WireFailure {
                 code: "gateway/internal",
                 message,
@@ -224,6 +220,7 @@ fn serve_inner(method: u32, payload: &[u8]) -> Result<Vec<u8>, WireFailure> {
 /// view (the dsh `namespaceView` reply: bumped revision + secrets), and emit
 /// the update event.
 fn write_arm(
+    state: &ShellState,
     request: &Value,
     field: &str,
     build: impl Fn(Value) -> Result<crate::document::Change, WireFailure>,
@@ -240,12 +237,18 @@ fn write_arm(
         message: error.message,
         details: error.details,
     };
-    let (_, _, revision) = engine().write(&ns, &change, expected).map_err(failure)?;
+    let (merged, _, revision) = state
+        .engine
+        .write(&ns, &change, expected)
+        .map_err(failure)?;
     // The reply is the whole namespace view (the dsh `settings.update`
     // contract): the client folds it straight into its describe mirror, so
     // the bumped revision and the secret slots must ride, not just `value`.
-    let view = engine().view_after_write(&ns).map_err(failure)?;
-    emit_document_updated(&ns, revision);
+    let view = state.engine.view_after_write(&ns).map_err(failure)?;
+    emit_document_updated(state.host, &ns, revision);
+    if let Some(name) = state.engine.primary_plugin_of(&ns) {
+        emit_applied(state.host, &ns, &name, &merged);
+    }
     Ok(view.to_value())
 }
 
@@ -287,8 +290,8 @@ fn expected_revision(request: &Value) -> Result<Option<i64>, WireFailure> {
 /// Emits `settings/document-updated` on the bus (enqueue-and-return; a
 /// failed emit is dropped with a stderr diagnostic — the event is advisory
 /// state-coherence, the document write itself is already durable).
-fn emit_document_updated(ns: &str, revision: u64) {
-    let Some(host) = HOST.get() else {
+fn emit_document_updated(host: Option<HostExports>, ns: &str, revision: u64) {
+    let Some(host) = host.map(fr_host_link::HostLink::new) else {
         let _ = writeln!(
             std::io::stderr(),
             "{PLUGIN_NAME}: document-updated dropped (no host link)"
@@ -305,8 +308,27 @@ fn emit_document_updated(ns: &str, revision: u64) {
     }
 }
 
-/// The copied host vtable the emit arm reads.
-static HOST: OnceLock<HostLink> = OnceLock::new();
+/// Emits `settings/applied` for a successful write on the plugin's primary
+/// row: the composed new row config (fr-internal runtime-config seam; a
+/// failed emit is dropped with a stderr diagnostic — the write is already
+/// durable and the consumer reads its activation config on the next boot).
+fn emit_applied(host: Option<HostExports>, ns: &str, name: &str, value: &Value) {
+    let Some(host) = host.map(fr_host_link::HostLink::new) else {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{PLUGIN_NAME}: applied event dropped (no host link)"
+        );
+        return;
+    };
+    let payload = json!({ "ns": ns, "name": name, "value": value }).to_string();
+    let status = host.emit(wire::EVENT_APPLIED, payload.as_bytes());
+    if status != STATUS_OK {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{PLUGIN_NAME}: applied event emit failed with host status {status}"
+        );
+    }
+}
 
 /// Hands the materialized document to the desktop opener (PRD 19.2 条 49):
 /// a head-environment gate first (fail-closed, no doomed spawn), then
@@ -343,8 +365,8 @@ fn open_document(path: &std::path::Path) -> Result<(), String> {
 ///
 /// Returns the failure text (the structured document when the payload was
 /// decodable, else the plain text) the host surfaces as `STATUS_FAILED`.
-pub fn dispatch(_state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-    match serve(method, payload) {
+pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    match serve(state, method, payload) {
         Ok(reply) => Ok(reply),
         Err(failure) => {
             let body = json!({
@@ -390,15 +412,15 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the vtable contract guarantees validity for this call;
         // copying by value is the sanctioned pattern (dylib-plugin.md).
-        let value = unsafe { *host };
-        let _ = HOST.set(HostLink::new(value));
-        Some(value)
+        Some(unsafe { *host })
     };
-    // The engine builds on first serve, not here: `setup` runs inside the
-    // loader's activation sequence where a stderr diagnostic is fine but a
-    // slow first compose would delay every row; lazy keeps setup symmetrical
-    // with the W0 skeleton.
-    let state = Box::new(ShellState { host: copied });
+    // The engine belongs to this activation: a runtime reconcile can retire
+    // and re-activate the settings row inside the same process (the engine
+    // must re-read the current home/profile document, not a stale one).
+    let state = Box::new(ShellState {
+        host: copied,
+        engine: build_engine(),
+    });
     Box::into_raw(state).cast::<std::ffi::c_void>()
 }
 
@@ -479,11 +501,14 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
 }
 
-/// The shell state: one copied host vtable.
+/// The shell state: one copied host vtable and this activation's document
+/// engine (per-activation so a live reconcile re-activation builds fresh).
 #[derive(Debug)]
 pub struct ShellState {
-    /// One copied host vtable (the emit arm reads the static copy).
+    /// One copied host vtable the emit arm reads.
     pub host: Option<HostExports>,
+    /// This activation's settings engine (snapshot + document path + lock).
+    pub engine: crate::document::SettingsEngine,
 }
 
 /// Export table for the `fr-settings` dylib artifact.

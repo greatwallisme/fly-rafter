@@ -50,7 +50,7 @@ pub enum ToolLoading {
 
 /// The automatic reconnect policy as configured (every field optional;
 /// [`ResolvedReconnectPolicy`] carries the frozen result).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct ReconnectConfig {
     /// Whether reconnect runs at all (default true).
@@ -68,7 +68,7 @@ pub struct ReconnectConfig {
 }
 
 /// One resolved server configuration (the dsh `Config` union).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(
     tag = "transport",
     rename_all = "kebab-case",

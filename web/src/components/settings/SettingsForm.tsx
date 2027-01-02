@@ -35,7 +35,7 @@ export const DEFAULT_FORM_LABELS: SettingsFormLabels = {
   unavailable: '此设置在内核中不可用',
   readOnly: '设置文档当前只读；修改不会落盘',
   saveFailed: '保存未生效，请修正后重试',
-  saved: '已保存，重启后生效',
+  saved: '已保存',
   save: '保存',
   saving: '保存中…',
 }

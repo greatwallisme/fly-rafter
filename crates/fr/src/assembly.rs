@@ -31,6 +31,7 @@ use crate::diagnostics::BootFatal;
 use crate::exit_watcher;
 use crate::manifest;
 use crate::pump;
+use crate::reconcile_bridge;
 use crate::signals;
 
 /// One parsed boot invocation (the fr shape of dsh's profile boot).
@@ -160,7 +161,7 @@ const SDK_ENTRY_ROW_ID: &str = "sdk-entry";
 const WEB_ENTRY_ROW_ID: &str = "web-entry";
 
 /// The entry row id of one entry kind.
-const fn entry_row_id(kind: EntryKind) -> &'static str {
+pub(crate) const fn entry_row_id(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Headless => HEADLESS_ENTRY_ROW_ID,
         EntryKind::Tui => TUI_ENTRY_ROW_ID,
@@ -195,7 +196,7 @@ const fn entry_service_name(kind: EntryKind) -> &'static str {
 /// Whether one row id belongs to the bootstrap-required set (agent-loop
 /// plus the current entry plugin). Every other row is tolerated: an
 /// activation failure warns, a pending fiber stays pending.
-fn is_required_row(kind: EntryKind, id: &str) -> bool {
+pub(crate) fn is_required_row(kind: EntryKind, id: &str) -> bool {
     if id == "agent-loop" || id == entry_row_id(kind) {
         return true;
     }
@@ -204,7 +205,7 @@ fn is_required_row(kind: EntryKind, id: &str) -> bool {
 
 /// The startup warning sink: one stderr line per tolerated slot failure
 /// (the non-required arm of the required-id audit).
-fn warn_startup(message: &str) {
+pub(crate) fn warn_startup(message: &str) {
     let _ = writeln!(std::io::stderr(), "{message}");
 }
 
@@ -541,7 +542,7 @@ const METHOD_GATEWAY_REGISTER_EVENTS: u32 = 3;
 /// for the headless profile, the conservative app-argv scan the
 /// `ctx.headlessStartup.additionalWritableRoots` expression reads (dsh's
 /// `headlessStartup` service feeds the same sandbox-policy row).
-fn boot_eval_context(invocation: &BootInvocation) -> EvalContext {
+pub(crate) fn boot_eval_context(invocation: &BootInvocation) -> EvalContext {
     let ctx = EvalContext::process(true);
     if EntryKind::for_profile(invocation.profile()) == EntryKind::Headless {
         ctx.with_headless_startup(fr_config::headless_startup_facts(invocation.app_argv()))
@@ -619,8 +620,11 @@ pub async fn boot_and_serve_observed(
 pub struct LiveTree {
     /// The kernel root context.
     pub ctx: Context,
-    /// The reconciler holding every live slot.
-    pub reconciler: Reconciler,
+    /// The reconciler holding every live slot (shared with the reconcile
+    /// bridge listener, so `fr/assembly/reconcile` can hot-apply patch edits).
+    pub reconciler: Arc<tokio::sync::Mutex<Reconciler>>,
+    /// The in-process reconcile bridge fiber (disposed before shutdown retire).
+    pub bridge: dougong::FiberHandle,
     /// The host pump lane thread and its stop flag.
     pub pump: (std::thread::JoinHandle<()>, crate::pump::PumpStop),
     /// The headless exit request lane (the 退出守望): the receiver side of
@@ -668,23 +672,7 @@ pub async fn boot_observed(
     let _ = stage.slot_count;
     // The required-id audit over the compile stage: a required row that
     // failed to resolve is fatal; every other row warns (PRD 6.3).
-    let mut required_failures: Vec<String> = Vec::new();
-    for failure in &stage.failures {
-        if is_required_row(entry, &failure.id) {
-            required_failures.push(format!("{}: {}", failure.id, failure.reason));
-        } else {
-            warn_startup(&format!(
-                "fr: slot {} did not resolve: {} (non-required; continuing)",
-                failure.id, failure.reason
-            ));
-        }
-    }
-    if !required_failures.is_empty() {
-        return Err(fatal(format!(
-            "fr: required slots failed: {}",
-            required_failures.join("; ")
-        )));
-    }
+    reconcile_bridge::audit_compile_failures(entry, &stage.failures)?;
     let kernel_ctx = Context::new();
     // The kernel's default sink writes every record; the CLI keeps warnings
     // and errors on stderr unless FR_LOG raises the level explicitly.
@@ -756,10 +744,15 @@ pub async fn boot_observed(
     if entry == EntryKind::Web {
         attach_web_api(&kernel_ctx).await?;
     }
+    let (reconciler, bridge) =
+        reconcile_bridge::install(&kernel_ctx, reconciler, invocation, home, environment)
+            .await
+            .map_err(|error| fatal(format!("fr: cannot install the reconcile bridge: {error}")))?;
     let pump = pump::spawn(tokio::runtime::Handle::current(), kernel_ctx.clone());
     Ok(LiveTree {
         ctx: kernel_ctx,
         reconciler,
+        bridge,
         pump,
         exit,
     })
@@ -1148,11 +1141,17 @@ pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
     if let Ok(invoker) = live.ctx.require::<Invoker>("session-projection-cache") {
         let _ = invoker.call(6, b"{}".to_vec()).await;
     }
+    // Remove the reconcile listener first so no live reconcile can re-mount
+    // slots while the tree retires.
+    live.bridge.dispose().await;
     let ctx = live.ctx.clone();
-    let mut reconciler = std::mem::replace(
-        &mut live.reconciler,
-        Reconciler::new(std::collections::HashMap::new(), None),
-    );
+    let mut reconciler = {
+        let mut guard = live.reconciler.lock().await;
+        std::mem::replace(
+            &mut *guard,
+            Reconciler::new(std::collections::HashMap::new(), None),
+        )
+    };
     reconciler.replace(Config {
         plugins: Vec::new(),
     });

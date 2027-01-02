@@ -60,3 +60,6 @@
 - `goal_tools` 的 pause 动作走 `pause_from_model`。
 
 - teardown 在状态释放前发 `goals/unavailable` 事件（dsh `inject` effect 卸载回调的 fr 载体），让 SDK QueryActivity 以 `The goal service was unloaded before the goal finished.` 结束仍在等待的 goal 查询。
+
+## Phase 10.4 运行期插件开关
+- `src/plugin_manager_live.rs`：`plugin_manager` 工具的 `set_plugin` 在写入 profile patch 后经插件自有线程 dispatch waterfall `fr/assembly/reconcile` 请求宿主运行期 reconcile；成功改 `application: "applied"`（移除 `restartReason`/`nextStep`），失败改 `failed` + `operation-error`；home 层覆盖时改 `overridden`（跳过 reconcile）；无 host link 保持 `restart-required`/`no-hmr` 形状。bundle 层可选行（`session-auto-resume`）在 patch 未点名时可由内置 bundle 层解析模块名并寻址。

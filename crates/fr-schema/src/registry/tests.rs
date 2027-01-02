@@ -1,4 +1,4 @@
-use super::lookup;
+use super::{auto_generate, lookup};
 use crate::schema::{Schema, to_json_schema, validate};
 
 fn violations_empty(schema: &Schema, value: &serde_json::Value) -> bool {
@@ -2150,5 +2150,22 @@ fn first_prompt_llm_rail_pins_targets_and_execution_controls() {
         )
         .is_empty(),
         "a ceiling overrun refuses"
+    );
+}
+
+#[test]
+fn auxiliary_model_rows_suppress_the_auto_generated_settings_form() {
+    assert!(
+        !auto_generate("fr-auxiliary-model"),
+        "the auxiliary-model row renders its custom page"
+    );
+    assert!(
+        !auto_generate("fr-auxiliary-model-slot"),
+        "every auxiliary-model task row renders its custom page"
+    );
+    assert!(auto_generate("fr-web"), "other rows keep the schema form");
+    assert!(
+        auto_generate("fr-mcp-manager"),
+        "other rows keep the schema form"
     );
 }

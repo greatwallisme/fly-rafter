@@ -210,6 +210,9 @@ impl Drop for ActiveGuard {
 pub struct Worktrees {
     outbound: Outbound,
     config: Config,
+    /// The live `retain-on-archive` switch (dsh Volatile config; the
+    /// `settings/applied` event updates it without a restart).
+    retain_on_archive: Arc<AtomicBool>,
     lifetime: Arc<Lifetime>,
     reclamation: Arc<Reclamation>,
 }
@@ -241,13 +244,40 @@ impl Worktrees {
     /// Builds the service over one outbound face and resolved config.
     #[must_use]
     pub fn new(outbound: Outbound, config: Config) -> Self {
-        let host = Arc::new(WireReclamationHost::new(outbound, config.clone()));
+        let retain_on_archive = Arc::new(AtomicBool::new(config.retain_on_archive));
+        let host = Arc::new(WireReclamationHost::new(
+            outbound,
+            config.clone(),
+            Arc::clone(&retain_on_archive),
+        ));
         Self {
             outbound,
             config,
+            retain_on_archive,
             lifetime: Arc::new(Lifetime::default()),
             reclamation: Arc::new(Reclamation::new(host)),
         }
+    }
+
+    /// Applies a live row-config update: parses the full config and stores
+    /// only the volatile `retain-on-archive` switch (the other fields stay
+    /// activation-time, matching dsh's non-volatile placement).
+    ///
+    /// # Errors
+    ///
+    /// Returns the constructor refusal when the updated config is invalid
+    /// (the live switch then keeps its previous value).
+    pub fn apply_config(&self, value: &Value) -> Result<(), String> {
+        let config = Config::parse(value)?;
+        self.retain_on_archive
+            .store(config.retain_on_archive, Ordering::Release);
+        Ok(())
+    }
+
+    /// Whether archive cleanup currently keeps every checkout.
+    #[must_use]
+    pub fn retain_on_archive(&self) -> bool {
+        self.retain_on_archive.load(Ordering::Acquire)
     }
 
     /// The archive-triggered cleanup domain (the shell's event face).

@@ -454,6 +454,16 @@ describe('PluginsMainPanel list (B2)', () => {
     // Install affordance is absent by construction (fr has no npm carrier).
     expect(html).not.toContain('Add plugin')
   })
+
+  it('lists the experimental bundle store with the session auto-resume switch', () => {
+    const html = renderToStaticMarkup(createElement(PluginsMainPanel, {
+      rpc: idleRpc,
+      invalidations: undefined,
+    }))
+    expect(html).toContain('实验功能')
+    expect(html).toContain('会话自动恢复')
+    expect(html).toContain('data-experimental="session-auto-resume"')
+  })
 })
 
 describe('schedule catalog row model (B4 source)', () => {

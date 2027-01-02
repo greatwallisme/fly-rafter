@@ -25,7 +25,7 @@
 ## 数据流与状态机
 
 - 消费方 encode JSON 字节 → `require` 动态通道 → 提供方 decode → 领域处理 → 回包字节。
-- 事件面：插件 descriptor 的 listen 表只登记事件名与本地 id；事件名在 `services::events`，载荷形状由生产方 crate 定义，消费方以镜像结构与测试钉住。
+- 事件面：插件 descriptor 的 listen 表只登记事件名与本地 id；事件名在 `services::events`，载荷形状由生产方 crate 定义，消费方以镜像结构与测试钉住。`services::settings::EVENT_APPLIED`（`settings/applied`，`{ns,name,value}`）为 fr 内部运行期配置事件（不转发 Web）；`services::ASSEMBLY_RECONCILE_EVENT`（`fr/assembly/reconcile`，waterfall）为插件请求宿主重编译 reconcile 的控制事件。
 
 ## 失败路径与不变量
 

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use serde_yaml_ng::Value as Yaml;
 
+pub(crate) use crate::plugin_manager_live::set_plugin;
 use crate::tools::BodyError;
 
 /// The baked gate: the dsh base bundle mounts the `tool-plugin-manager`
@@ -460,7 +461,7 @@ fn flatten_rows(rows: Vec<Yaml>) -> Vec<Yaml> {
 /// The composed patch view: the profile patch rows first, the
 /// home-root rows last (the dsh `readProfilePatches` order minus the
 /// invisible layers — the bundle patches and the launch overlays).
-fn composed_rows(profile: &ProfilePaths) -> Result<Vec<Yaml>, BodyError> {
+pub(crate) fn composed_rows(profile: &ProfilePaths) -> Result<Vec<Yaml>, BodyError> {
     let mut rows = Vec::new();
     for layer in [
         read_patch_rows(&profile.patch)?,
@@ -477,7 +478,7 @@ fn composed_rows(profile: &ProfilePaths) -> Result<Vec<Yaml>, BodyError> {
 }
 
 /// Reads one string field off a patch row.
-fn row_string<'a>(row: &'a Yaml, key: &str) -> Option<&'a str> {
+pub(crate) fn row_string<'a>(row: &'a Yaml, key: &str) -> Option<&'a str> {
     row.get(key).and_then(Yaml::as_str)
 }
 
@@ -521,7 +522,7 @@ fn plugin_row(id: &str, row: &Yaml) -> Option<Value> {
 
 /// The list rows for the patch view: the winner rows that carry a
 /// module name, in composition order.
-fn plugin_rows(profile: &ProfilePaths) -> Result<Vec<Value>, BodyError> {
+pub(crate) fn plugin_rows(profile: &ProfilePaths) -> Result<Vec<Value>, BodyError> {
     let rows = winner_rows(composed_rows(profile)?);
     Ok(rows
         .into_iter()
@@ -531,7 +532,7 @@ fn plugin_rows(profile: &ProfilePaths) -> Result<Vec<Value>, BodyError> {
 
 /// The row's literal `disabled` value (`!!js` rows never match, so
 /// their override is kept — the dsh comment, carried).
-fn literal_disabled(row: &Yaml) -> Option<bool> {
+pub(crate) fn literal_disabled(row: &Yaml) -> Option<bool> {
     row.get("disabled").and_then(Yaml::as_bool)
 }
 
@@ -577,7 +578,7 @@ fn only_switch(row: &Yaml) -> bool {
 /// # Errors
 ///
 /// The read, parse, or write refusal.
-fn write_plugin_enabled(
+pub(crate) fn write_plugin_enabled(
     patch: &Path,
     id: &str,
     name: &str,
@@ -642,35 +643,6 @@ fn write_plugin_enabled(
         serde_yaml_ng::to_string(&document).map_err(|error| BodyError::plain(error.to_string()))?;
     std::fs::write(patch, rendered).map_err(|error| BodyError::plain(error.to_string()))?;
     Ok(true)
-}
-
-/// Executes the `set_plugin` action (dsh `setPluginEnabled` over the
-/// disk face): the list-row lookup, the unknown-plugin refusal, and
-/// the profile patch write.
-///
-/// # Errors
-///
-/// The patch view or write refusal.
-fn set_plugin(profile: &ProfilePaths, target: &str, enabled: bool) -> Result<Value, BodyError> {
-    let rows = plugin_rows(profile)?;
-    let Some(row) = rows.iter().find(|row| row["entryId"] == json!(target)) else {
-        return Ok(change_result(
-            false,
-            "enable",
-            target,
-            Some(enabled),
-            Some(management_error("unknown-plugin", None)),
-        ));
-    };
-    let name = row["moduleName"].as_str().unwrap_or_default().to_owned();
-    let changed = write_plugin_enabled(&profile.patch, target, &name, enabled)?;
-    Ok(change_result(
-        changed,
-        "enable",
-        target,
-        Some(enabled),
-        None,
-    ))
 }
 
 /// Reads the profile manifest document and its bundle selection (the
@@ -862,6 +834,7 @@ pub fn execute(
     arguments: &Value,
     agent: Option<&str>,
     call_id: &str,
+    link: Option<crate::plugin_shell::HostLink>,
 ) -> Result<Value, BodyError> {
     let standing = policy.resolve_policy(agent).map_err(BodyError::plain)?;
     let effective = fr_sandbox::seam::SandboxMode::parse(
@@ -922,7 +895,7 @@ Host code runs outside the workspace sandbox."
         }
         "set_plugin" => {
             let (target, enabled) = require_target_enabled(arguments)?;
-            set_plugin(&profile, &target, enabled).map(|value| json_string(&value))
+            set_plugin(&profile, &target, enabled, link).map(|value| json_string(&value))
         }
         "set_bundle" => {
             let (target, enabled) = require_target_enabled(arguments)?;
@@ -1427,7 +1400,7 @@ true\n",
         let before = std::fs::read_to_string(&paths.patch).expect("read");
 
         // The no-op disable: the literal already equals the request.
-        let reply = set_plugin(&paths, "web", false).expect("no-op set");
+        let reply = set_plugin(&paths, "web", false, None).expect("no-op set");
         assert_eq!(reply["changed"], json!(false));
         assert_eq!(reply["application"], "restart-required");
         assert_eq!(reply["restartReason"], "no-hmr");
@@ -1439,7 +1412,7 @@ only at startup."
         assert_eq!(std::fs::read_to_string(&paths.patch).expect("read"), before);
 
         // The real flip.
-        let reply = set_plugin(&paths, "web", true).expect("flip");
+        let reply = set_plugin(&paths, "web", true, None).expect("flip");
         assert_eq!(reply["changed"], json!(true));
         let text = std::fs::read_to_string(&paths.patch).expect("read");
         assert!(
@@ -1452,7 +1425,7 @@ only at startup."
         );
 
         // An id outside the list view refuses without touching the file.
-        let reply = set_plugin(&paths, "ghost", true).expect("unknown set");
+        let reply = set_plugin(&paths, "ghost", true, None).expect("unknown set");
         assert_eq!(reply["application"], "failed");
         assert_eq!(reply["error"]["code"], "unknown-plugin");
         assert_eq!(
@@ -1463,7 +1436,7 @@ only at startup."
 
         // An id outside the list view refuses without touching the file.
         std::fs::write(&paths.patch, "- id: web\n  disabled: true\n").expect("reset");
-        let reply = set_plugin(&paths, "web", false).expect("name-less winner");
+        let reply = set_plugin(&paths, "web", false, None).expect("name-less winner");
         assert_eq!(reply["error"]["code"], "unknown-plugin");
     }
 
@@ -1620,6 +1593,7 @@ machinery to query"
             &json!({ "action": "list_plugins" }),
             None,
             "call-1",
+            None,
         )
         .unwrap_err();
         assert_ne!(error.message, String::new());

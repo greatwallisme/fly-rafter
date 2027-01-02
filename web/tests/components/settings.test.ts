@@ -526,7 +526,7 @@ describe('settings sections render', () => {
       onDiscard: () => {},
       children: null,
     }))
-    expect(markup).toContain('已保存，重启后生效')
+    expect(markup).toContain('已保存')
   })
 })
 

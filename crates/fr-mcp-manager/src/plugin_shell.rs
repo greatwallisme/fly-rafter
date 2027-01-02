@@ -27,6 +27,8 @@ pub const PLUGIN_NAME: &str = "fr-mcp-manager";
 /// The routing listen ids (the descriptor's `listen` map).
 const LISTEN_ID_TOOLS_ROUTE: u32 = 1;
 const LISTEN_ID_RESOURCES_REQUEST: u32 = 2;
+/// The live-config listen id (`settings/applied`).
+const LISTEN_ID_SETTINGS_APPLIED: u32 = 3;
 
 /// The static descriptor the loader consumes.
 fn descriptor_json() -> String {
@@ -35,7 +37,7 @@ fn descriptor_json() -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "provide": [wire::SERVICE_NAME],
         "inject": ["tools", "system-prompt", "mcp-resources", "attachments", "llm"],
-        "listen": {"mcp-tools/route": 1, "mcp-resources/request": 2},
+        "listen": {"mcp-tools/route": 1, "mcp-resources/request": 2, "settings/applied": 3},
     })
     .to_string()
 }
@@ -161,18 +163,55 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
+/// The exclusive lifecycle lock shared by service calls and the config
+/// reconcile worker (dsh's serialized operation tail).
+type Lifecycle = Arc<Mutex<()>>;
+
 /// One activation's shell state.
 pub struct ShellState {
     link: HostLink,
     host: HostExports,
     inner: Arc<Mutex<Inner>>,
     /// Serializes lifecycle operations (`restart`/`probe`/`register`/
-    /// `unregister`/`release-by-owner`) the way dsh's operation tail does:
-    /// acquired before `inner`, never while holding it.
-    lifecycle: Mutex<()>,
+    /// `unregister`/`release-by-owner` and live config reconciliation) the
+    /// way dsh's operation tail does: acquired before `inner`, never while
+    /// holding it.
+    lifecycle: Lifecycle,
+    /// The live config reconcile worker (the `settings/applied` listener
+    /// posts the newest row config; teardown joins it).
+    reconcile: ReconcileLane,
 }
 
 impl ShellState {
+    /// Builds a test state over one prepared inner table (no worker lane;
+    /// pure service arms).
+    #[cfg(test)]
+    fn for_test(inner: Inner, host: HostExports) -> Self {
+        Self {
+            link: HostLink::new(host),
+            host,
+            inner: Arc::new(Mutex::new(inner)),
+            lifecycle: Arc::new(Mutex::new(())),
+            reconcile: ReconcileLane::inert(),
+        }
+    }
+
+    /// Builds a test state with a live reconcile worker lane.
+    #[cfg(test)]
+    fn for_test_with_lane(inner: Inner, host: HostExports) -> Result<Self, String> {
+        let inner = Arc::new(Mutex::new(inner));
+        let lifecycle: Lifecycle = Arc::new(Mutex::new(()));
+        let link = HostLink::new(host);
+        let reconcile = ReconcileLane::spawn(Arc::clone(&inner), link, Arc::clone(&lifecycle))?;
+        Ok(Self {
+            link,
+            host,
+            inner,
+            lifecycle,
+            reconcile,
+        })
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner
             .lock()
@@ -192,6 +231,275 @@ impl ShellState {
             .self_activation()
             .and_then(|id| self.link.activation_alive(id))
             .is_none_or(|alive| alive)
+    }
+}
+
+/// The live-config inbox: the newest posted row config waiting for the
+/// reconcile worker, plus the teardown stop flag.
+struct ReconcileInbox {
+    pending: Option<Value>,
+    stop: bool,
+}
+
+/// The plugin-owned config reconcile worker (dsh `entriesChanged` →
+/// `reconcileOnce`): foreign entries only post the newest config; the
+/// dedicated thread performs the lifecycle reconciliation with the shared
+/// lifecycle lock, so no event handler blocks and teardown joins cleanly.
+struct ReconcileLane {
+    inbox: Arc<(Mutex<ReconcileInbox>, Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ReconcileLane {
+    #[cfg(test)]
+    fn inert() -> Self {
+        Self {
+            inbox: Arc::new((
+                Mutex::new(ReconcileInbox {
+                    pending: None,
+                    stop: false,
+                }),
+                Condvar::new(),
+            )),
+            handle: None,
+        }
+    }
+
+    fn spawn(
+        inner: Arc<Mutex<Inner>>,
+        link: HostLink,
+        lifecycle: Lifecycle,
+    ) -> Result<Self, String> {
+        let inbox = Arc::new((
+            Mutex::new(ReconcileInbox {
+                pending: None,
+                stop: false,
+            }),
+            Condvar::new(),
+        ));
+        let thread_inbox = Arc::clone(&inbox);
+        let handle = std::thread::Builder::new()
+            .name("fr-mcp-manager-reconcile".to_owned())
+            .spawn(move || {
+                let host = link.vtable.0;
+                let (lock, cv) = &*thread_inbox;
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                loop {
+                    while guard.pending.is_none() && !guard.stop {
+                        guard = cv
+                            .wait(guard)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    }
+                    if guard.stop {
+                        break;
+                    }
+                    let Some(value) = guard.pending.take() else {
+                        continue;
+                    };
+                    drop(guard);
+                    reconcile_config(&inner, link, host, &lifecycle, &value);
+                    guard = lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            })
+            .map_err(|error| format!("mcp-manager reconcile thread failed: {error}"))?;
+        Ok(Self {
+            inbox,
+            handle: Some(handle),
+        })
+    }
+
+    /// Posts the newest row config (an older pending one is superseded).
+    fn post(&self, value: Value) {
+        let (lock, cv) = &*self.inbox;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.pending = Some(value);
+        cv.notify_all();
+        drop(guard);
+    }
+
+    /// Stops and joins the worker (teardown contract: no thread outlives
+    /// the activation).
+    fn stop_and_join(&mut self) {
+        let (lock, cv) = &*self.inbox;
+        {
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.stop = true;
+            cv.notify_all();
+            drop(guard);
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for ReconcileLane {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
+/// Reconciles the configured server fleet against one new row config (dsh
+/// `entriesChanged` + `reconcileOnce`): unchanged servers keep their live
+/// connection; changed or removed configured servers are unmounted (cleanup
+/// failures stay retained and block replacement until the Host restarts);
+/// added or changed entries mount fresh connections; registered servers are
+/// untouched (a configured name colliding with a registration is refused
+/// with a stderr diagnostic, the dsh validation error).
+fn reconcile_config(
+    inner: &Arc<Mutex<Inner>>,
+    link: HostLink,
+    host: HostExports,
+    lifecycle: &Mutex<()>,
+    value: &Value,
+) {
+    let entries = match parse_config(value) {
+        Ok(entries) => entries,
+        Err(error) => {
+            eprintln!("fr: {PLUGIN_NAME}: config reconcile rejected: {error}");
+            return;
+        }
+    };
+    let next: BTreeMap<String, ManagedEntry> = entries
+        .into_iter()
+        .map(|entry| (entry.name.clone(), entry))
+        .collect();
+    let _lifecycle = lifecycle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let disposals = detach_configured(inner, &next);
+    dispose_detached(inner, link, disposals);
+    mount_reconciled(inner, link, host, &next);
+}
+
+/// Detaches changed or removed configured entries from the live tables and
+/// returns the connections to dispose (registered entries stay untouched).
+fn detach_configured(
+    inner: &Arc<Mutex<Inner>>,
+    next: &BTreeMap<String, ManagedEntry>,
+) -> Vec<(String, Arc<Connection>)> {
+    let mut disposals: Vec<(String, Arc<Connection>)> = Vec::new();
+    let mut guard = inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let configured: Vec<String> = guard
+        .entries
+        .iter()
+        .filter(|(_, slot)| slot.owner.is_none())
+        .map(|(name, _slot)| name.clone())
+        .collect();
+    for name in configured {
+        let unchanged = next
+            .get(&name)
+            .is_some_and(|entry| entry == &guard.entries[&name].entry);
+        if unchanged {
+            continue;
+        }
+        let removed = !next.contains_key(&name);
+        let connection = guard.connections.remove(&name);
+        guard.statuses.remove(&name);
+        guard.touch();
+        if removed {
+            guard.entries.remove(&name);
+        } else if let Some(slot) = guard.entries.get_mut(&name) {
+            slot.entry = next[&name].clone();
+        }
+        if let Some(connection) = connection {
+            disposals.push((name, connection));
+        }
+    }
+    for (name, entry) in next {
+        match guard.entries.get(name) {
+            Some(slot) if slot.owner.is_some() => {
+                eprintln!(
+                    "fr: {PLUGIN_NAME}: servers.{name}: a plugin already registers this server name — rename the entry key"
+                );
+            }
+            Some(_slot) => {}
+            None => {
+                guard.entries.insert(
+                    name.clone(),
+                    EntrySlot {
+                        entry: entry.clone(),
+                        owner: None,
+                    },
+                );
+                guard.touch();
+            }
+        }
+    }
+    drop(guard);
+    disposals
+}
+
+/// Disposes detached connections and retains incomplete cleanups (the
+/// failure status is emitted back to the bus).
+fn dispose_detached(
+    inner: &Arc<Mutex<Inner>>,
+    link: HostLink,
+    disposals: Vec<(String, Arc<Connection>)>,
+) {
+    for (name, connection) in disposals {
+        if let Some(close) = dispose(Some(connection)) {
+            let retained = {
+                let mut guard = inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                settle_dispose(&mut guard, &name, &close)
+            };
+            if let Some(merged) = retained {
+                emit_status(link, &name, &cleanup_status(&merged));
+            }
+        }
+    }
+}
+
+/// Mounts configured entries that need a connection and publishes retained
+/// cleanup failure statuses (failed entries stay unmounted until restart).
+fn mount_reconciled(
+    inner: &Arc<Mutex<Inner>>,
+    link: HostLink,
+    host: HostExports,
+    next: &BTreeMap<String, ManagedEntry>,
+) {
+    let mut names = Vec::new();
+    let mut retained_status: Vec<(String, Value)> = Vec::new();
+    let mut guard = inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (name, entry) in next {
+        let Some(slot) = guard.entries.get(name) else {
+            continue;
+        };
+        if slot.owner.is_some() || slot.entry != *entry {
+            continue;
+        }
+        if let Some(failure) = guard.failures.get(name).cloned() {
+            let status = cleanup_status(&failure);
+            if publish_status(&mut guard, name, &status) {
+                retained_status.push((name.clone(), status));
+            }
+            continue;
+        }
+        if guard.connections.contains_key(name) {
+            continue;
+        }
+        names.push(name.clone());
+    }
+    drop(guard);
+    for (name, status) in retained_status {
+        emit_status(link, &name, &status);
+    }
+    for name in names {
+        mount(inner, link, host, &name);
     }
 }
 
@@ -904,11 +1212,21 @@ pub(crate) unsafe extern "C" fn setup(
             guard.entries.insert(name, EntrySlot { entry, owner: None });
         }
     }
+    let link = HostLink::new(host_exports);
+    let lifecycle: Lifecycle = Arc::new(Mutex::new(()));
+    let reconcile = match ReconcileLane::spawn(Arc::clone(&inner), link, Arc::clone(&lifecycle)) {
+        Ok(lane) => lane,
+        Err(error) => {
+            report_setup_failure(&error);
+            return std::ptr::null_mut();
+        }
+    };
     let state = ShellState {
-        link: HostLink::new(host_exports),
+        link,
         host: host_exports,
         inner,
-        lifecycle: Mutex::new(()),
+        lifecycle,
+        reconcile,
     };
     let names: Vec<String> = state.lock().entries.keys().cloned().collect();
     for name in names {
@@ -979,6 +1297,19 @@ pub(crate) unsafe extern "C" fn on_event(
         // SAFETY: `in_len` readable bytes per the host contract.
         unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
+    if event == LISTEN_ID_SETTINGS_APPLIED {
+        if let Ok(parsed) = serde_json::from_slice::<Value>(payload)
+            && parsed.get("name").and_then(Value::as_str) == Some(PLUGIN_NAME)
+        {
+            let value = parsed.get("value").cloned().unwrap_or(Value::Null);
+            state.reconcile.post(value);
+        }
+        // SAFETY: host buffer contract; the emit reply is ignored.
+        if unsafe { write_out(b"{}", out, cap, out_len) } {
+            return STATUS_OK;
+        }
+        return STATUS_CAPACITY;
+    }
     if event != LISTEN_ID_TOOLS_ROUTE && event != LISTEN_ID_RESOURCES_REQUEST {
         let body = error_body(&format!("unknown {PLUGIN_NAME} event {event}"));
         // SAFETY: host buffer contract.
@@ -1013,7 +1344,10 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut c_void) {
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly
     // once.
-    let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    let mut state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    // Stop and join the reconcile worker before touching the fleet: no
+    // worker may remount a server after teardown clears the state.
+    state.reconcile.stop_and_join();
     let connections: Vec<Arc<Connection>> = {
         let mut guard = state.lock();
         guard.statuses.clear();

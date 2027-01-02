@@ -286,3 +286,26 @@ fn the_web_components_contract_pins_the_model_listing_and_provider_events() {
     let plugins = read_web("src/components/plugins/PluginsMainPanel.tsx");
     assert!(plugins.contains("'llm/models-updated'"));
 }
+
+/// The Phase 10.4 experimental bundle store: the Plugins page lists the
+/// shipped optional bundle and flips it through the plugin manager's
+/// `setPluginEnabled` face (the host reconcile applies the change live).
+#[test]
+fn the_web_components_contract_pins_the_experimental_bundle_store() {
+    let plugins = read_web("src/components/plugins/PluginsMainPanel.tsx");
+    for anchor in [
+        "实验功能",
+        "会话自动恢复",
+        "session-auto-resume",
+        "pluginManagerSetPluginEnabled",
+        "data-experimental=",
+    ] {
+        assert!(
+            plugins.contains(anchor),
+            "the plugins panel carries {anchor}"
+        );
+    }
+    let api = read_web("src/api/plugins.ts");
+    assert!(api.contains("pluginManager/setPluginEnabled"));
+    assert!(api.contains("PluginManagerChangeResult"));
+}

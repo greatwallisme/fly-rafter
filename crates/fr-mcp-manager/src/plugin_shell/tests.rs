@@ -27,12 +27,7 @@ fn state_with_disabled() -> ShellState {
         .entries
         .insert("github".to_owned(), EntrySlot { entry, owner: None });
     let host = fr_wire::vtable::inert_host_exports();
-    ShellState {
-        link: fr_host_link::HostLink::new(host),
-        host,
-        inner: Arc::new(Mutex::new(inner)),
-        lifecycle: Mutex::new(()),
-    }
+    ShellState::for_test(inner, host)
 }
 
 #[test]
@@ -53,7 +48,7 @@ fn the_descriptor_names_the_service_and_the_two_routing_events() {
     );
     assert_eq!(
         descriptor["listen"],
-        json!({ "mcp-tools/route": 1, "mcp-resources/request": 2 })
+        json!({ "mcp-tools/route": 1, "mcp-resources/request": 2, "settings/applied": 3 })
     );
 }
 
@@ -187,12 +182,7 @@ fn when_settled_waits_natively_and_validates_the_timeout() {
         .entries
         .insert("slow".to_owned(), EntrySlot { entry, owner: None });
     let host = fr_wire::vtable::inert_host_exports();
-    let state = ShellState {
-        link: fr_host_link::HostLink::new(host),
-        host,
-        inner: Arc::new(Mutex::new(inner)),
-        lifecycle: Mutex::new(()),
-    };
+    let state = ShellState::for_test(inner, host);
     let error = dispatch(
         &state,
         fr_wire::services::mcp_manager::METHOD_WHEN_SETTLED,
@@ -407,4 +397,150 @@ fn watch_open_and_poll_coalesce_list_changes() {
     assert_eq!(dispatched["cursor"], json!(next));
     let polled = dispatch(&state, wire::METHOD_WATCH_POLL, br#"{"cursor":0}"#).expect("watch poll");
     assert_eq!(polled["frames"][0][0]["name"], json!("github"));
+}
+
+#[test]
+fn reconcile_config_replaces_configured_entries_and_leaves_registered_servers() {
+    let entry = |name: &str, command: &str| {
+        crate::config::parse_entry(
+            name,
+            &json!({ "transport": "stdio", "command": command, "enabled": false }),
+        )
+        .expect("entry")
+    };
+    let mut inner = Inner::default();
+    inner.entries.insert(
+        "keep".to_owned(),
+        EntrySlot {
+            entry: entry("keep", "npx"),
+            owner: None,
+        },
+    );
+    inner.entries.insert(
+        "changed".to_owned(),
+        EntrySlot {
+            entry: entry("changed", "npx"),
+            owner: None,
+        },
+    );
+    inner.entries.insert(
+        "removed".to_owned(),
+        EntrySlot {
+            entry: entry("removed", "npx"),
+            owner: None,
+        },
+    );
+    inner.entries.insert(
+        "registered".to_owned(),
+        EntrySlot {
+            entry: entry("registered", "npx"),
+            owner: Some(7),
+        },
+    );
+    let host = fr_wire::vtable::inert_host_exports();
+    let link = fr_host_link::HostLink::new(host);
+    let lifecycle = Mutex::new(());
+    let inner = Arc::new(Mutex::new(inner));
+    let value = json!({
+        "servers": {
+            "keep": { "transport": "stdio", "command": "npx", "enabled": false },
+            "changed": { "transport": "stdio", "command": "/usr/bin/true", "enabled": false },
+            "added": { "transport": "stdio", "command": "npx", "enabled": false },
+        }
+    });
+    super::reconcile_config(&inner, link, host, &lifecycle, &value);
+    let guard = inner.lock().expect("inner lock");
+    assert!(guard.entries.contains_key("keep"));
+    assert!(guard.entries.contains_key("changed"));
+    assert_eq!(
+        guard.entries["changed"].entry.server.server_name(),
+        "changed"
+    );
+    assert!(
+        !guard.entries.contains_key("removed"),
+        "removed entry is unmounted"
+    );
+    assert!(
+        guard.entries.contains_key("added"),
+        "added entry is mounted"
+    );
+    assert_eq!(
+        guard.entries["registered"].owner,
+        Some(7),
+        "registered server is untouched"
+    );
+}
+
+#[test]
+fn a_settings_applied_event_reconciles_the_configured_fleet_live() {
+    let mut inner = Inner::default();
+    let initial = crate::config::parse_entry(
+        "github",
+        &json!({ "transport": "stdio", "command": "npx", "enabled": false }),
+    )
+    .expect("entry");
+    inner.entries.insert(
+        "github".to_owned(),
+        EntrySlot {
+            entry: initial,
+            owner: None,
+        },
+    );
+    let host = fr_wire::vtable::inert_host_exports();
+    let state =
+        Box::new(ShellState::for_test_with_lane(inner, host).expect("reconcile lane spawns"));
+    let inner = Arc::clone(&state.inner);
+    let handle = Box::into_raw(state).cast::<std::ffi::c_void>();
+    let payload = json!({
+        "ns": "mcp-manager",
+        "name": PLUGIN_NAME,
+        "value": {
+            "servers": {
+                "added": { "transport": "stdio", "command": "npx", "enabled": false }
+            }
+        }
+    })
+    .to_string();
+    let mut out = vec![0_u8; 4096];
+    let mut out_len = 0_usize;
+    // SAFETY: handle is the live shell state; payload/out are caller-owned.
+    let status = unsafe {
+        super::on_event(
+            handle,
+            super::LISTEN_ID_SETTINGS_APPLIED,
+            0,
+            payload.as_ptr(),
+            payload.len(),
+            0,
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut out_len,
+        )
+    };
+    assert_eq!(status, dougong_abi::STATUS_OK);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut guard = inner.lock().expect("inner lock");
+    loop {
+        let listed = guard.entries.keys().cloned().collect::<Vec<_>>();
+        if listed == vec!["added".to_owned()] {
+            break;
+        }
+        let now = std::time::Instant::now();
+        assert!(
+            now < deadline,
+            "the reconcile worker applies the posted config: {listed:?}"
+        );
+        let cv = Arc::clone(&guard.cv);
+        let (next, _timeout) = cv
+            .wait_timeout(
+                guard,
+                (deadline - now).min(std::time::Duration::from_millis(50)),
+            )
+            .expect("cv wait");
+        guard = next;
+    }
+    drop(guard);
+    // SAFETY: the shell state is torn down exactly once here; teardown joins
+    // the reconcile worker before clearing the fleet.
+    unsafe { super::teardown(handle) };
 }

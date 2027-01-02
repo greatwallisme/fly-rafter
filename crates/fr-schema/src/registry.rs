@@ -57,6 +57,17 @@ pub fn lookup(plugin: &str) -> Option<&'static Schema> {
         .map(|(_, schema)| schema)
 }
 
+/// Whether the settings surface may auto-generate a schema form for rows of
+/// `plugin` (the dsh `settings.configure({auto:false})` presentation flag).
+///
+/// dsh's `auxiliary-model` and its slot plugin call `settings.configure({
+/// auto: false }, fiber)`: their pages are custom, so the generic schema card
+/// never appears. Every other first-party plugin keeps the default (`true`).
+#[must_use]
+pub fn auto_generate(plugin: &str) -> bool {
+    !matches!(plugin, "fr-auxiliary-model" | "fr-auxiliary-model-slot")
+}
+
 /// The table, built once at first lookup: the `Properties` construction is
 /// fallible only against duplicate keys, which the compile-time-known table
 /// cannot carry (a duplicate would be a programmer error; the panic text

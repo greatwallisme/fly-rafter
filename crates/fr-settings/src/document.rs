@@ -223,6 +223,10 @@ fn apply_path_op(section: &Map<String, Value>, op: &PathOp) -> Result<Value, Set
 pub struct NamespaceView {
     /// The composed assembly row id (the dsh profile entry id slot).
     pub ns: String,
+    /// Whether the UI may auto-generate a schema form for this row (dsh
+    /// `settings.configure({auto:false})`; false for the auxiliary-model
+    /// rows whose pages are custom).
+    pub auto_generate: bool,
     /// The fr-schema JSON Schema projection of the row's declaration.
     pub schema: Value,
     /// The composed config (PRD 19.2 条 48: the immediate document fact).
@@ -314,7 +318,7 @@ impl NamespaceView {
         }
         json!({
             "ns": self.ns,
-            "autoGenerate": true,
+            "autoGenerate": self.auto_generate,
             "schema": self.schema,
             "value": value,
             "base": self.base,
@@ -481,6 +485,19 @@ impl AssemblySnapshot {
     pub fn name_of(&self, ns: &str) -> Option<String> {
         self.row(ns).map(|row| row.name.clone())
     }
+
+    /// The plugin name when `ns` is the primary (fiber-carrying) row of its
+    /// plugin: the first composed row that names it, which is the row whose
+    /// config the loader activation receives (`compile_to_loader_doc`).
+    #[must_use]
+    pub fn primary_plugin_of(&self, ns: &str) -> Option<String> {
+        let row = self.row(ns)?;
+        let first = self
+            .rows
+            .iter()
+            .find(|candidate| candidate.name == row.name)?;
+        (first.id == ns).then(|| row.name.clone())
+    }
 }
 
 /// Reads the settings document's raw patch layer (the user layer).
@@ -547,6 +564,13 @@ impl SettingsEngine {
     #[must_use]
     pub const fn document_usable(&self) -> bool {
         !self.degraded
+    }
+
+    /// The plugin name when `ns` is its primary (fiber-carrying) row; the
+    /// live-apply event addresses only that row (loader semantics).
+    #[must_use]
+    pub fn primary_plugin_of(&self, ns: &str) -> Option<String> {
+        self.snapshot.primary_plugin_of(ns)
     }
 
     /// The settings document path.
@@ -662,6 +686,10 @@ impl SettingsEngine {
         );
         Ok(Some(NamespaceView {
             ns: ns.to_owned(),
+            auto_generate: self
+                .snapshot
+                .name_of(ns)
+                .is_none_or(|name| fr_schema::auto_generate(&name)),
             schema: self.snapshot.schema_of(ns).unwrap_or(Value::Null),
             value,
             // The base face (W3-b 移交项三; 用户裁决「快照行 config 即

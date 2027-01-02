@@ -22,7 +22,6 @@ mod goal;
 mod plan;
 mod schedule;
 pub(crate) mod sidechat;
-
 /// The service name this face provides.
 pub const SERVICE_NAME: &str = "builtin-tools";
 
@@ -757,6 +756,7 @@ impl BuiltinTools {
                     &arguments,
                     agent,
                     call_id,
+                    self.schedule_link,
                 ) {
                     Ok(value) => serde_json::to_vec(&json!({ "value": value }))
                         .map_err(|error| format!("body reply encode failed: {error}")),

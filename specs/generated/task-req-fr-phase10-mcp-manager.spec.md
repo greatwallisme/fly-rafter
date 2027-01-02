@@ -6,7 +6,7 @@ satisfies: [REQ-FR-MCP, REQ-FR-WEB]
 
 ## Intent
 
-补齐 dsh 0.4.0-rc.1 `mcpManager` 的 Web 管理面：管理器保留清理失败记录（dsh `ManagedRecord.failure`）并阻止替换/probe；提供 `mcpManager/watch` 的完整列表快照/合并变更流与 `restart`/`probe` 的 Remote 转发；Web 客户端暴露 watch/restart/probe 并让设置页通过 `mcp-manager` 命名空间编辑 `servers`（行值重启生效，PRD 19.2 条 48）。`mcp-manager/status` 在 dsh 0.4 `API_REMOTE_FORWARDED_EVENTS` 中不存在，故不加入浏览器转发白名单。
+补齐 dsh 0.4.0-rc.1 `mcpManager` 的 Web 管理面：管理器保留清理失败记录（dsh `ManagedRecord.failure`）并阻止替换/probe；提供 `mcpManager/watch` 的完整列表快照/合并变更流与 `restart`/`probe` 的 Remote 转发；Web 客户端暴露 watch/restart/probe 并让设置页通过 `mcp-manager` 命名空间编辑 `servers`（Phase 10.4 起 `servers` 经 `settings/applied` 实时 reconcile，无需重启）。`mcp-manager/status` 在 dsh 0.4 `API_REMOTE_FORWARDED_EVENTS` 中不存在，故不加入浏览器转发白名单。
 
 ## Decisions
 
@@ -14,8 +14,8 @@ satisfies: [REQ-FR-MCP, REQ-FR-WEB]
 - `fr-mcp-manager` MUST：已移除但清理失败的条目继续出现在 `list()` 中，`configured: false`，状态为 cleanup 失败；成功清理移除状态与失败记录；状态监听在连接退役/移除后不复活记录。
 - `fr-mcp-manager` MUST：新增 `METHOD_WATCH_OPEN`/`METHOD_WATCH_POLL`（wire `service.mcp_manager` 选择子 9/10），open 返回完整 `McpManagedServerView[]` 帧与版本游标，poll 仅在版本变化时返回完整列表帧（合并未读变更），返回 `{frames, cursor, closed:false}`。
 - `fr-web-api` MUST：inject `mcpManager` 并在 descriptor 表注册 `mcpManager/watch`（stream、全局、无参数）、`mcpManager/restart` 与 `mcpManager/probe`（unary、全局、`name` 必填）；`watch` 经 adapter-poll 流（`mcp-watch`）打开与轮询；`restart`/`probe` 转发服务并把服务错误解包为 `gateway/internal`。
-- Web 客户端 MUST：`src/api/mcp.ts` 暴露 `watch`（mux 流 + 帧校验）、`restart`、`probe`，接入 `WebClient.mcpManager` 并在 `api/index.ts` 导出；设置页注册 `mcp-manager` 命名空间分区，表单把 object/array 字段渲染为 JSON textarea（`settingsJsonField`），保存仍走 `settings.mutate` 并提示重启生效。
-- 已知偏差（记录）：`mcp-manager/status` 不加入转发白名单（dsh 0.4 白名单无此事件，管理面读取 `watch`/`list`）；设置页编辑 `servers` 落盘后重启生效（PRD 19.2 条 48，fr 无 loader watcher 热 reconcile）；未移植实验性 Connectors 自定义服务器页与 OAuth/账号面（account 排除）。
+- Web 客户端 MUST：`src/api/mcp.ts` 暴露 `watch`（mux 流 + 帧校验）、`restart`、`probe`，接入 `WebClient.mcpManager` 并在 `api/index.ts` 导出；设置页注册 `mcp-manager` 命名空间分区，表单把 object/array 字段渲染为 JSON textarea（`settingsJsonField`），保存仍走 `settings.mutate`（保存提示为中性「已保存」；`servers` 变更经 `settings/applied` 实时 reconcile）。
+- 已知偏差（记录）：`mcp-manager/status` 不加入转发白名单（dsh 0.4 白名单无此事件，管理面读取 `watch`/`list`）；设置页编辑 `servers` 经 Phase 10.4 `settings/applied` 实时 reconcile（未变连接保留、清理失败保留并阻塞替换至 Host 重启，见 `task-req-fr-phase10-4-runtime-config.spec.md`）；未移植实验性 Connectors 自定义服务器页与 OAuth/账号面（account 排除）。
 
 ## Boundaries
 

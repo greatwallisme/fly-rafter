@@ -6,6 +6,7 @@
 //! unconfined, outside any sandbox policy (dsh
 //! `archive-worktrees-without-sandbox-policy`).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -42,14 +43,22 @@ const OBSERVED_TYPES: [&str; 2] = [crate::service::CREATED_RECORD, "workspace-ro
 pub(crate) struct WireReclamationHost {
     link: HostLink,
     config: Config,
+    /// The live `retain-on-archive` switch: the settings `settings/applied`
+    /// event flips it without restarting the plugin (dsh Volatile config).
+    retain_on_archive: Arc<AtomicBool>,
 }
 
 impl WireReclamationHost {
-    /// Builds the host.
-    pub(crate) const fn new(outbound: Outbound, config: Config) -> Self {
+    /// Builds the host over the shared live `retain-on-archive` switch.
+    pub(crate) const fn new(
+        outbound: Outbound,
+        config: Config,
+        retain_on_archive: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             link: HostLink::new(outbound.host_exports()),
             config,
+            retain_on_archive,
         }
     }
 
@@ -81,7 +90,7 @@ impl WireReclamationHost {
 
 impl ReclamationHost for WireReclamationHost {
     fn retain_on_archive(&self) -> bool {
-        self.config.retain_on_archive
+        self.retain_on_archive.load(Ordering::Acquire)
     }
 
     fn list_headers(&self) -> Result<Vec<Value>, String> {

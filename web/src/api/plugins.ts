@@ -90,3 +90,26 @@ export function inventoryCounts(entries: readonly PluginInventoryEntry[]): { tot
     enabled: entries.filter((entry) => entry.enabled).length,
   }
 }
+
+/** One `pluginManager` change result (the dsh `ChangeResult` fr shape). */
+export interface PluginManagerChangeResult {
+  readonly changed: boolean
+  readonly application: string
+  readonly stage?: string
+  readonly target?: string
+  readonly enabled?: boolean
+  readonly restartReason?: string
+  readonly nextStep?: string
+  readonly error?: { readonly code?: string, readonly diagnostic?: string }
+}
+
+/** Enable or disable one profile plugin row (the `pluginManager.setPluginEnabled`
+ * face; the live host reconcile answers `application: "applied"` when the row
+ * took effect without a restart). */
+export async function pluginManagerSetPluginEnabled(
+  rpc: RpcCaller,
+  id: string,
+  enabled: boolean,
+): Promise<PluginManagerChangeResult> {
+  return callApi<PluginManagerChangeResult>(rpc, 'pluginManager/setPluginEnabled', { id, enabled })
+}

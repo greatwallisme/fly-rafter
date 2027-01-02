@@ -2518,7 +2518,7 @@ fn the_settings_form_frame_carries_the_dsh_gates() {
         "role=\"status\"",
         "disabled={blocked}",
         "const blocked = !state.dirty || state.invalid || state.saving",
-        "saved: '已保存，重启后生效'",
+        "saved: '已保存'",
         "useEffect(() => () => {\n    discard.current()\n  }, [])",
     ] {
         assert!(frame.contains(anchor), "the form frame carries {anchor:?}");

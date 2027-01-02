@@ -17,7 +17,7 @@ pub const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_TIMER_DELAY_MS: u64 = 2_147_483_647;
 
 /// One validated managed-server entry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ManagedEntry {
     /// The configured `servers` key or registered name (the tool
     /// namespace).

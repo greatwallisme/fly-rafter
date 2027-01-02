@@ -10,7 +10,7 @@ satisfies: [REQ-FR-WEB-WORKSPACE, REQ-FR-WEB]
 
 ## Decisions
 
-- `fr-worktree` MUST：`Config` 增加布尔键 `retain-on-archive`（默认 false；非布尔值在激活验证与 schema 双双拒绝），schema 行与 `doc/catalog/config-catalog.md` 同步；`retain-on-archive=true` 时归档事件不登记任何清理尝试。
+- `fr-worktree` MUST：`Config` 增加布尔键 `retain-on-archive`（默认 false；非布尔值在激活验证与 schema 双双拒绝），schema 行与 `doc/catalog/config-catalog.md` 同步；`retain-on-archive=true` 时归档事件不登记任何清理尝试。Phase 10.4 起监听 `settings/applied`：`name=fr-worktree` 的更新经 `Worktrees::apply_config` 实时翻转 `retain-on-archive` 原子开关（无需重启；非法更新记 stderr 保留旧值；其他字段仍激活期静态）。
 - `fr-worktree` MUST：descriptor `listen` 仅声明 `workspace/session-archived` 与 `workspace/session-unarchiving`（parallel 事件）；`fr-worktree` MUST NOT 监听 `working-directory/access`——其 create/enter/exit 同步调用 working-directory，而同激活重入事件在 dougong 实例锁下自锁（worktree_e2e 实测挂起），故删除期间不阻塞其他会话的 ensure/set/setHost（记录为 task_plan 偏差）；静态 inject 不新增可选服务，`session-persistence` 沿用既有依赖读取会话列表/日志，`agent`/`workspace` 不加入静态依赖。
 - `fr-worktree` MUST：`plugin:worktree/created` 记录按 dsh 严格形状校验（仅四个非空字符串键 `path`/`branch`/`baseCommit`/`repositoryRoot`，缺键、空串、额外键或非对象都跳过），`seq >= inheritedEventCount` 的记录 `owned=true`、继承前缀内 `owned=false`；工作目录折叠为 header `cwd ?? null` 再被 `workspace-root/change` 的 `data.cwd` 覆盖（忽略退休的 `working-directory/change`），未记录目录的会话视为不在任何目录，不回落到默认目录。
 - `fr-worktree` MUST：归档事件收到 `archivedSessionIds` 时以其替换本地归档集合，缺省时仅把 `sessionId` 加入集合（保留既有本地集合）；活会话同步只读其当前日志判断自有创建（无自有创建时不登记尝试），冷会话登记 `scheduled` 占位并在后台经 `SESSION_READ` 优先、`PERSISTED_COLD_READ` 回退观察一次；冷会话无自有创建时移除占位且 `cleanupOf` 返回 null；不把冷会话变活或恢复运行。

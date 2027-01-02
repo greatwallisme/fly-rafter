@@ -47,3 +47,6 @@ cd web && npm run test         # 只 vitest run（不产 dist）
 - **FortuneSheet resize 反馈环**：documentpreview Excel 臂曾打爆 prod React 185（settle 窗+2px 阈值已修，勿拆）；Excel worker 加载必须 `?worker`（`?raw` 会把 TS 喂给 Worker = SyntaxError）
 - **首跑门**：welcome notice + get-started 持久化 key 在 fixtures/shell.ts 的 init script 里 seed；探针/新 spec 不 seed 会被 inert 根卡住（假象：菜单「不打开」）
 - **canary 纪律**：改 e2e harness 后先跑已知假断言证红再信绿（web-e2e-test 技能 v2）
+
+## Phase 10.4 实验插件开关
+- `PluginsMainPanel` 的「实验功能」区列出 fr 内置可选实验 bundle（当前 `session-auto-resume` / 会话自动恢复），读取 `pluginInventory/list` 的行启用态，点击经 `pluginManager/setPluginEnabled`（`src/api/plugins.ts` `pluginManagerSetPluginEnabled`）热启用/停用并由宿主 reconcile 立即生效；结果 `applied` 显示即时生效，其它结果展示 `nextStep`。组件测试在 `web/tests/components/shell-surfaces.test.ts`，API 测试 `web/tests/api/plugins.test.ts`，源码合约钉测 `crates/fr/tests/web_components_phase10.rs::the_web_components_contract_pins_the_experimental_bundle_store`。

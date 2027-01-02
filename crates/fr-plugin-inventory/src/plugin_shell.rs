@@ -49,7 +49,7 @@ pub struct ShellState {
 /// # Errors
 ///
 /// Returns the failure the host surfaces as `STATUS_FAILED`.
-pub fn dispatch(_state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
     use fr_wire::services::plugin_inventory as inventory_wire;
     use fr_wire::services::plugin_manager as manager_wire;
     // The launcher fact: without an active FR_PROFILE the engine
@@ -80,7 +80,8 @@ pub fn dispatch(_state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<
                     "{PLUGIN_NAME} payload requires non-empty string id and boolean enabled"
                 ));
             };
-            crate::engine::manager_set_plugin_enabled(profile.as_ref(), id, enabled)?
+            let result = crate::engine::manager_set_plugin_enabled(profile.as_ref(), id, enabled)?;
+            apply_live(state.host, result)
         }
         manager_wire::METHOD_SET_BUNDLE_ENABLED => {
             let request = decode(payload)?;
@@ -136,6 +137,81 @@ pub fn dispatch(_state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<
         other => return Err(format!("unknown {PLUGIN_NAME} method {other}")),
     };
     serde_json::to_vec(&reply).map_err(|error| format!("reply encode: {error}"))
+}
+
+/// Dispatches the host assembly reconcile waterfall from a plugin-owned
+/// thread (an inbound service call runs on a foreign entry thread, which
+/// dougong refuses for dispatch). The host recompiles the profile patch rows
+/// and reconciles the live tree, so enabling or disabling a row takes effect
+/// without a restart.
+fn request_assembly_reconcile(host: HostExports) -> Result<(), String> {
+    let link = fr_host_link::HostLink::new(host);
+    let reply = std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                link.dispatch(
+                    fr_wire::services::ASSEMBLY_RECONCILE_EVENT,
+                    dougong_abi::MODE_WATERFALL,
+                    b"{}",
+                )
+            })
+            .join()
+            .unwrap_or_else(|_| Err("assembly reconcile dispatch thread panicked".to_owned()))
+    })?;
+    // A successful dispatch answers the bridge's JSON report; a missing
+    // bridge leaves the identity `{}` echo, which must not read as applied.
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("assembly reconcile reply decode failed: {error}"))?;
+    if value.get("inserted").is_none() {
+        return Err("the host assembly reconcile bridge is unavailable".to_owned());
+    }
+    Ok(())
+}
+
+/// Rewrites one changed plugin result to the live-apply outcome: the host
+/// reconcile answer decides `applied` vs the dsh structured failure.
+fn apply_live(host: Option<HostExports>, mut result: Value) -> Value {
+    let Some(host) = host else {
+        return result;
+    };
+    if result.get("error").is_some()
+        || result.get("application").and_then(Value::as_str) == Some("overridden")
+    {
+        return result;
+    }
+    if result.get("changed").and_then(Value::as_bool) == Some(true) {
+        match request_assembly_reconcile(host) {
+            Ok(()) => {
+                result["application"] = json!("applied");
+                if let Some(map) = result.as_object_mut() {
+                    map.remove("restartReason");
+                    map.remove("nextStep");
+                }
+            }
+            Err(message) => {
+                result["application"] = json!("failed");
+                result["error"] = json!({
+                    "code": "operation-error",
+                    "diagnostic": message,
+                });
+                if let Some(map) = result.as_object_mut() {
+                    map.remove("restartReason");
+                }
+                result["nextStep"] = json!(
+                    "Report the diagnostic to the user; retry only after its cause is addressed."
+                );
+            }
+        }
+    } else if result.get("application").and_then(Value::as_str) == Some("restart-required") {
+        // A no-op change is already in effect; with the host reconcile bridge
+        // mounted there is no restart to ask for (the dsh-hmr answer).
+        result["application"] = json!("applied");
+        if let Some(map) = result.as_object_mut() {
+            map.remove("restartReason");
+            map.remove("nextStep");
+        }
+    }
+    result
 }
 
 /// Decodes one JSON payload (an empty payload is the empty object).

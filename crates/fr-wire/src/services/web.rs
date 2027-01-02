@@ -306,6 +306,12 @@ pub mod settings {
     /// The forwarded bus event a successful write emits
     /// (`{ns, revision}`; dsh `settings/document-updated` verbatim).
     pub const EVENT_DOCUMENT_UPDATED: &str = "settings/document-updated";
+    /// The live-apply bus event a successful write emits for the plugin's primary row.
+    ///
+    /// Payload (`{ns, name, value}`): the composed new row config, so a
+    /// runtime-config consumer applies its volatile fields without a restart
+    /// (fr-internal; not forwarded to the Web client).
+    pub const EVENT_APPLIED: &str = "settings/applied";
     /// Wire error code: every write refusal that is not a stale revision
     /// (dsh verbatim).
     pub const CODE_REJECTED: &str = "settings/rejected";

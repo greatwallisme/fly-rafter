@@ -7,7 +7,7 @@ Git worktree 服务插件（dsh `packages/experimental/worktree` 1:1；PRD 19.2 
 - 形态：cdylib 插件（ABI v11）。
 - provide：`worktrees`。
 - inject：`working-directory`, `fs`, `subprocess`, `sandbox`, `sandbox-policy`, `session-persistence`, `tools`（tools 为 fr 线缆取消探针载体；dsh 进程内 `AbortSignal` 不可跨动态通道）。
-- listen：`workspace/session-archived`（1）、`workspace/session-unarchiving`（2）。
+- listen：`workspace/session-archived`（1）、`workspace/session-unarchiving`（2）、`settings/applied`（3，`name=fr-worktree` 时热更新 `retain-on-archive`）。
 - 服务面常量单点在 `fr_wire::services::worktrees`（`cleanupOf`=4）；消费方不得链接本插件 rlib。
 
 ## 关键文件
@@ -36,7 +36,7 @@ Git worktree 服务插件（dsh `packages/experimental/worktree` 1:1；PRD 19.2 
 - 子进程清理 guard：离开命令作用域前 terminate → 等待 settled（grace + slack）→ dispose。
 - 无列表/删除/合并工具面；仅创建、进入与退出。
 - 归档清理：`retain-on-archive=true` 不登记尝试；活会话同步读取自有创建（无则跳过），冷会话登记 `scheduled` 占位并后台观察一次（无创建则移除占位）；`unused` 跳过归档集合与已归档子代理祖先，检查所有未归档会话的目录与创建记录；锁定路径内二次检查后由 `remove_checkout` 以 `git worktree remove` 删除（无沙箱、保留分支）；失败记警告并结算 `failed`，不回退归档；取消归档取消未获准删除并等待已获准删除。
-- fr 适配偏差：归档事件负载附加 `archivedSessionIds` 快照（避免回调 workspace）；`retain-on-archive` 为激活期静态配置（修改需重启）；检查 stdout 以固定 64 MiB 采集（超界 status 视为有变更、list 视为未登记 → retained）；无 `worktree` 投影注册（清理直接折叠过滤日志）；冷会话不回读投影缓存；不监听 `working-directory/access`（本插件 create/enter/exit 同步调用 working-directory，同激活重入事件会在 dougong 实例锁下自锁），删除期间不阻塞其他会话的 ensure/set/setHost。
+- fr 适配偏差：归档事件负载附加 `archivedSessionIds` 快照（避免回调 workspace）；`retain-on-archive` 为运行期 volatile 字段（`settings/applied` 事件经 `Worktrees::apply_config` 实时更新原子开关，其他行字段仍激活期静态；非法更新记 stderr 保留旧值）；检查 stdout 以固定 64 MiB 采集（超界 status 视为有变更、list 视为未登记 → retained）；无 `worktree` 投影注册（清理直接折叠过滤日志）；冷会话不回读投影缓存；不监听 `working-directory/access`（本插件 create/enter/exit 同步调用 working-directory，同激活重入事件会在 dougong 实例锁下自锁），删除期间不阻塞其他会话的 ensure/set/setHost。
 
 ## 测试与合约
 

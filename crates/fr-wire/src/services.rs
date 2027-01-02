@@ -57,6 +57,13 @@ pub use misc_family::{
     workspace_changes,
 };
 
+/// The host assembly reconcile request event name (waterfall, fr-internal).
+///
+/// A plugin that edited the profile patch dispatches it from a plugin-owned
+/// thread; the host bridge recomposes and reconciles the live tree, answering
+/// the settled chain value (`{"inserted": [...], ...}`).
+pub const ASSEMBLY_RECONCILE_EVENT: &str = "fr/assembly/reconcile";
+
 /// The `web/connection/attach` event name.
 ///
 /// `fr-web` emits it once after every row commits, so `fr-web-connection` can

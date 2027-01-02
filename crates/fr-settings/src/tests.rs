@@ -286,6 +286,35 @@ fn describe_is_idempotent_and_views_carry_the_dsh_key_order() {
 }
 
 #[test]
+fn auxiliary_model_namespaces_report_auto_generate_false() {
+    let (engine, _home) = engine("auto-generate");
+    let views = engine.describe().expect("describe");
+    let auxiliary: Vec<&crate::document::NamespaceView> = views
+        .iter()
+        .filter(|view| view.ns == "auxiliary-model" || view.ns.starts_with("auxiliary-model-"))
+        .collect();
+    assert!(
+        auxiliary.len() >= 2,
+        "the web bundle carries the auxiliary-model rows: {:?}",
+        views.iter().map(|view| &view.ns).collect::<Vec<_>>()
+    );
+    for view in auxiliary {
+        assert!(
+            !view.auto_generate,
+            "{} suppresses the auto-generated form (dsh settings.configure auto:false)",
+            view.ns
+        );
+        assert_eq!(view.to_value()["autoGenerate"], json!(false), "{}", view.ns);
+    }
+    let web = views
+        .iter()
+        .find(|view| view.ns == "web-entry")
+        .expect("web-entry view");
+    assert!(web.auto_generate, "ordinary rows keep autoGenerate true");
+    assert_eq!(web.to_value()["autoGenerate"], json!(true));
+}
+
+#[test]
 fn an_unknown_namespace_refuses_with_the_verbatim_text() {
     let (engine, _home) = engine("unknown");
     let payload = json!({});

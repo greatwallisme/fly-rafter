@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type JSX } from 'react'
 import { settingsDescribe } from '../../api/settings.ts'
+import { pluginInventoryList, pluginManagerSetPluginEnabled } from '../../api/plugins.ts'
 import { readModelCatalog, resolveLocalizedText } from '../../api/model-directory.ts'
 import type { AuxiliarySlotDescriptor } from '../../api/model-directory.ts'
 import { SettingsDescribeMirror } from '../../state/settings-mirror.ts'
@@ -28,6 +29,24 @@ import { createModelsOperations } from '../settings/models/operations.ts'
 import { schemaOperations } from '../settings/schema-operations.ts'
 import { zh as modelsZh, type ModelsKey } from '../settings/models/locales.ts'
 import { PluginInventoryCard } from '../PluginInventoryCard.tsx'
+
+/** One experimental bundle row the Plugins page can switch on live (the fr
+ * counterpart of dsh's shipped optional bundles; session-auto-resume is the
+ * one shipped experimental bundle in this build). */
+interface ExperimentalBundle {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+}
+
+/** The shipped experimental bundles (fr's optional-bundle store). */
+const EXPERIMENTAL_BUNDLES: readonly ExperimentalBundle[] = [
+  {
+    id: 'session-auto-resume',
+    name: '会话自动恢复',
+    description: '宿主重启后恢复被中断的会话，并在进程异常退出时询问。',
+  },
+]
 
 /** One built-in plugin card: a fr assembly namespace plus its copy. */
 interface BuiltInPlugin {
@@ -103,6 +122,41 @@ export function PluginsMainPanel(props: PluginsMainPanelProps): JSX.Element {
   const describeView = useMirrorView(mirror)
   const mutate = useMemo(() => makeMutate(rpc), [rpc])
 
+  const [experimentalEnabled, setExperimentalEnabled] = useState<Readonly<Record<string, boolean>>>({})
+  const [experimentalNotice, setExperimentalNotice] = useState<string | undefined>(undefined)
+  const refreshExperimental = useCallback(async () => {
+    if (rpc === undefined) return
+    try {
+      const snapshot = await pluginInventoryList(rpc)
+      setExperimentalEnabled(() => {
+        const next: Record<string, boolean> = {}
+        for (const bundle of EXPERIMENTAL_BUNDLES) {
+          next[bundle.id] = snapshot.entries.find(entry => entry.entryId === bundle.id)?.enabled ?? false
+        }
+        return next
+      })
+    } catch {
+      /* the last confirmed switch state stays when the inventory read fails */
+    }
+  }, [rpc])
+  useEffect(() => {
+    void refreshExperimental()
+  }, [refreshExperimental])
+  const toggleExperimental = useCallback(async (id: string) => {
+    if (rpc === undefined) return
+    const enabled = !(experimentalEnabled[id] ?? false)
+    try {
+      const result = await pluginManagerSetPluginEnabled(rpc, id, enabled)
+      setExperimentalNotice(
+        result.application === 'applied'
+          ? (enabled ? '已启用，立即生效。' : '已停用，立即生效。')
+          : (result.nextStep ?? result.application),
+      )
+      await refreshExperimental()
+    } catch (error) {
+      setExperimentalNotice(error instanceof Error ? error.message : String(error))
+    }
+  }, [rpc, experimentalEnabled, refreshExperimental])
   const [taskSlots, setTaskSlots] = useState<readonly AuxiliarySlotDescriptor[]>([])
   const [taskId, setTaskId] = useState<string | undefined>(undefined)
   useEffect(() => {
@@ -225,6 +279,35 @@ export function PluginsMainPanel(props: PluginsMainPanelProps): JSX.Element {
             )
           })}
         </div>
+      </section>
+      <section aria-labelledby="experimental-heading" style={{ marginTop: '20px' }}>
+        <h2 className="pluginsSectionTitle" id="experimental-heading">实验功能</h2>
+        <div className="pluginsCards">
+          {EXPERIMENTAL_BUNDLES.map((bundle) => {
+            const enabled = experimentalEnabled[bundle.id] ?? false
+            return (
+              <button
+                key={bundle.id}
+                type="button"
+                className="pluginsCard"
+                data-experimental={bundle.id}
+                data-enabled={enabled ? 'true' : 'false'}
+                aria-pressed={enabled}
+                disabled={rpc === undefined}
+                onClick={() => { void toggleExperimental(bundle.id) }}
+              >
+                <span className="pluginsGlyphBadge" aria-hidden="true"><PluginGlyph kind={bundle.id} /></span>
+                <span className="pluginsCardText">
+                  <span className="pluginsCardName">{bundle.name}</span>
+                  <span className="pluginsCardDesc">{enabled ? '已启用' : '已停用'} · {bundle.description}</span>
+                </span>
+              </button>
+            )
+          })}
+        </div>
+        {experimentalNotice !== undefined
+          ? <p role="status" className="pluginsHeadingDesc">{experimentalNotice}</p>
+          : null}
       </section>
       <section aria-labelledby="inventory-heading" style={{ marginTop: '20px' }}>
         <h2 className="pluginsSectionTitle" id="inventory-heading">已装配插件</h2>

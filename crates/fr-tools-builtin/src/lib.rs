@@ -58,6 +58,9 @@ pub mod observation;
 pub mod persistent;
 pub mod plan_controller;
 pub mod plan_mode;
+pub mod plugin_manager_live;
+#[cfg(test)]
+mod plugin_manager_live_tests;
 pub mod plugin_manager_tools;
 pub mod plugin_shell;
 pub mod present_tool;

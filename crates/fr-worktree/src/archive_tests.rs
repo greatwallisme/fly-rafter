@@ -916,5 +916,83 @@ fn shell_serves_cleanup_of_and_pins_archive_listeners() {
     let listen = descriptor["listen"].as_object().expect("listen object");
     assert_eq!(listen["workspace/session-archived"], json!(1));
     assert_eq!(listen["workspace/session-unarchiving"], json!(2));
-    assert_eq!(listen.len(), 2);
+    assert_eq!(listen["settings/applied"], json!(3));
+    assert_eq!(listen.len(), 3);
+}
+
+#[test]
+fn a_settings_applied_event_flips_retain_on_archive_live() {
+    let state = Box::new(ShellState::with_service(Worktrees::new(
+        Outbound::new(inert_host_exports()),
+        Config::default(),
+    )));
+    let handle = Box::into_raw(state).cast::<std::ffi::c_void>();
+    let retained = {
+        // SAFETY: handle is the live shell state until the teardown below.
+        let live = unsafe { &*handle.cast::<ShellState>() };
+        live.service_for_test().retain_on_archive()
+    };
+    assert!(!retained);
+    let payload = json!({
+        "ns": "worktree",
+        "name": "fr-worktree",
+        "value": { "retain-on-archive": true },
+    })
+    .to_string();
+    let mut out = vec![0_u8; 4096];
+    let mut out_len = 0_usize;
+    // SAFETY: handle is the live shell state; the payload and out buffer are
+    // caller-owned for the call.
+    let status = unsafe {
+        plugin_shell::on_event(
+            handle,
+            plugin_shell::EV_APPLIED,
+            0,
+            payload.as_ptr(),
+            payload.len(),
+            0,
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut out_len,
+        )
+    };
+    assert_eq!(status, dougong_abi::STATUS_OK);
+    let retained = {
+        // SAFETY: handle is the live shell state until the teardown below.
+        let live = unsafe { &*handle.cast::<ShellState>() };
+        live.service_for_test().retain_on_archive()
+    };
+    assert!(retained);
+    // Another plugin's namespace update never touches this switch.
+    let other = json!({
+        "ns": "mcp-manager",
+        "name": "fr-mcp-manager",
+        "value": { "servers": {} },
+    })
+    .to_string();
+    let mut out_len = 0_usize;
+    // SAFETY: handle is the live shell state; the payload and out buffer are
+    // caller-owned for the call.
+    let status = unsafe {
+        plugin_shell::on_event(
+            handle,
+            plugin_shell::EV_APPLIED,
+            0,
+            other.as_ptr(),
+            other.len(),
+            0,
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut out_len,
+        )
+    };
+    assert_eq!(status, dougong_abi::STATUS_OK);
+    let retained = {
+        // SAFETY: handle is the live shell state until the teardown below.
+        let live = unsafe { &*handle.cast::<ShellState>() };
+        live.service_for_test().retain_on_archive()
+    };
+    assert!(retained);
+    // SAFETY: the shell state is torn down exactly once here.
+    unsafe { plugin_shell::teardown(handle) };
 }

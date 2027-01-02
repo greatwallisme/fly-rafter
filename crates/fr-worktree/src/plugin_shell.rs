@@ -26,12 +26,14 @@ pub const PLUGIN_NAME: &str = "fr-worktree";
 pub const EV_ARCHIVED: u32 = 1;
 /// The descriptor listen id bound to `workspace/session-unarchiving`.
 pub const EV_UNARCHIVING: u32 = 2;
+/// The descriptor listen id bound to `settings/applied` (live row config).
+pub const EV_APPLIED: u32 = 3;
 
 /// The descriptor the loader consumes.
 const DESCRIPTOR: &str = concat!(
     r#"{"name":"fr-worktree","version":""#,
     env!("CARGO_PKG_VERSION"),
-    r#"","provide":["worktrees"],"inject":["working-directory","fs","subprocess","sandbox","sandbox-policy","session-persistence","tools"],"listen":{"workspace/session-archived":1,"workspace/session-unarchiving":2}}"#
+    r#"","provide":["worktrees"],"inject":["working-directory","fs","subprocess","sandbox","sandbox-policy","session-persistence","tools"],"listen":{"workspace/session-archived":1,"workspace/session-unarchiving":2,"settings/applied":3}}"#
 );
 
 /// The shell state: the owned worktree domain.
@@ -53,6 +55,12 @@ impl ShellState {
     #[cfg(test)]
     pub(crate) const fn with_service(service: Worktrees) -> Self {
         Self { service }
+    }
+
+    /// The hosted service (tests read live config state through it).
+    #[cfg(test)]
+    pub(crate) const fn service_for_test(&self) -> &Worktrees {
+        &self.service
     }
 
     /// Serves one method invocation.
@@ -374,6 +382,18 @@ pub(crate) unsafe extern "C" fn on_event(
             };
             state.service.reclamation().on_unarchiving(session_id);
         }
+        EV_APPLIED => {
+            let parsed = match event_payload(payload, fr_wire::services::settings::EVENT_APPLIED) {
+                Ok(value) => value,
+                Err(message) => return fail(out, cap, out_len, &message),
+            };
+            if parsed.get("name").and_then(Value::as_str) == Some(PLUGIN_NAME) {
+                let value = parsed.get("value").cloned().unwrap_or(Value::Null);
+                if let Err(message) = state.service.apply_config(&value) {
+                    eprintln!("fr: {PLUGIN_NAME}: ignored invalid settings update: {message}");
+                }
+            }
+        }
         other => {
             return fail(
                 out,
@@ -451,7 +471,8 @@ mod tests {
             descriptor["listen"],
             json!({
                 "workspace/session-archived": 1,
-                "workspace/session-unarchiving": 2
+                "workspace/session-unarchiving": 2,
+                "settings/applied": 3
             })
         );
     }

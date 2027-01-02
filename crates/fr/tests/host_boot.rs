@@ -939,7 +939,9 @@ fn missing_inject_pends_non_required_and_fails_required() {
         .await
         .expect("a non-required parked slot is tolerated");
         assert_eq!(
-            live.reconciler.live()["compaction"].handle.state(),
+            live.reconciler.lock().await.live()["compaction"]
+                .handle
+                .state(),
             dougong::FiberState::Pending,
             "the compaction slot stays parked"
         );

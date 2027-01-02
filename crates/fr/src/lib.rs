@@ -16,4 +16,5 @@ pub mod lane;
 pub mod logging;
 pub mod manifest;
 pub mod pump;
+pub mod reconcile_bridge;
 pub mod signals;

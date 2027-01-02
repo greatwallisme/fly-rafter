@@ -7,12 +7,12 @@
 - 形态：cdylib 插件（ABI v11）。
 - provide：`mcpManager`（方法 0 describe / 1 list / 2 status / 3 restart / 4 probe / 5 register / 6 unregister / 7 when-settled({timeoutMs?} 原生等待) / 8 release-by-owner / 9 watch-open / 10 watch-poll）。
 - inject：`tools`, `system-prompt`, `mcp-resources`, `attachments`, `llm`（与 `fr-mcp` 相同的连接接缝）。
-- listen：`mcp-tools/route`（id 1）、`mcp-resources/request`（id 2）。
+- listen：`mcp-tools/route`（id 1）、`mcp-resources/request`（id 2）、`settings/applied`（id 3，`name=fr-mcp-manager` 时把新 `servers` 配置投递到自有 reconcile 工作线程）。
 
 ## 关键文件
 
 - `src/config.rs` — `servers` 映射解析：每条 entry 解析为 `fr-mcp-core` 的 `ServerConfig`（`server-name` = 映射键；`enabled` 默认 true；`startup-timeout-ms` 默认 30000 上限 2^31-1 并下传 client；`tool-loading` eager/on-demand；`close-timeout-ms` 校验并下传 client 关闭屏障）；未知字段（含 `oauth` 与 entry 内 `server-name`）拒绝。
-- `src/plugin_shell.rs` — dylib 壳：`ShellState{link, host, inner}`；`mount` 用 `Connection::start_deferred` 挂载并安装状态监听（更新 statuses 并发 `mcp-manager/status` 事件）；`list`/`status`/`restart`/`probe`（临时连接 + 抑制注册的 `ProbeSeams`，`startup_within(startup_timeout_ms)` 有界）/`register`（owner = `caller_activation()`）/`unregister`/`when-settled`（`{timeoutMs?}`：在 `Inner.cv` 上原生等待，状态/条目变更 `touch()` 唤醒，预算耗尽或 activation 失活返回当前 pending 列表）/`release-by-owner`/`watch-open`/`watch-poll`（版本游标合并未读列表变更）；路由监听按 `server` 分派到对应连接的 `route_tool_frame`/`route_resources_frame`（带 session 的帧透传）。
+- `src/plugin_shell.rs` — dylib 壳：`ShellState{link, host, inner, lifecycle, reconcile}`；`ReconcileLane` 工作线程（脱离事件处理器，按最新配置合并投递，dsh `entriesChanged`/`reconcileOnce`）对配置舰队做热 reconcile：未变条目保留连接、变更/移除条目 dispose（清理失败保留并阻塞替换直到 Host 重启）、新增/变更条目 mount、插件注册条目不受影响（配置名与注册名冲突记 stderr）；teardown 先停并 join 线程再清理舰队。`mount` 用 `Connection::start_deferred` 挂载并安装状态监听（更新 statuses 并发 `mcp-manager/status` 事件）；`list`/`status`/`restart`/`probe`（临时连接 + 抑制注册的 `ProbeSeams`，`startup_within(startup_timeout_ms)` 有界）/`register`（owner = `caller_activation()`）/`unregister`/`when-settled`（`{timeoutMs?}`：在 `Inner.cv` 上原生等待，状态/条目变更 `touch()` 唤醒，预算耗尽或 activation 失活返回当前 pending 列表）/`release-by-owner`/`watch-open`/`watch-poll`（版本游标合并未读列表变更）；路由监听按 `server` 分派到对应连接的 `route_tool_frame`/`route_resources_frame`（带 session 的帧透传）。
 - `src/export.rs` — 导出表隔离（`#[cfg(not(test))]` 门控避免测试二进制链接 fr-mcp-core→fr-shell 的导出符号冲突）。
 
 ## 数据流与状态机
@@ -27,7 +27,7 @@
 - 未知 server 错误文本逐字：`mcp-manager: unknown server "<name>" — it is neither configured nor registered`。
 - 已配置 server 不可 `unregister`（错误 `mcp-manager: server "<name>" is configured and cannot be unregistered`）。
 - 不在持 `inner` 锁时调用 `Connection::dispose`（join 监督线程）以避免状态监听回调死锁。
-- 偏差（记入 task_plan Phase 8/10）：无 OAuth/凭据模板（`oauth` 字段拒绝）；`close-timeout-ms` 忽略；`startup-timeout-ms` 仅作 probe 等待界（连接尝试由 fr-mcp-core 自身握手/连接超时约束）；`mcp-manager/status` 不加入浏览器转发白名单（dsh 0.4 `API_REMOTE_FORWARDED_EVENTS` 无此事件；管理面走 `watch`）；设置页 `servers` 编辑重启生效（PRD 19.2 条 48）；实验性 Connectors 自定义服务器/OAuth 面未移植（account 排除）。
+- 偏差（记入 task_plan Phase 8/10）：无 OAuth/凭据模板（`oauth` 字段拒绝）；`close-timeout-ms` 忽略；`startup-timeout-ms` 仅作 probe 等待界（连接尝试由 fr-mcp-core 自身握手/连接超时约束）；`mcp-manager/status` 不加入浏览器转发白名单（dsh 0.4 `API_REMOTE_FORWARDED_EVENTS` 无此事件；管理面走 `watch`）; 设置页 `servers` 编辑经 `settings/applied` 实时 reconcile（未变连接保留，清理失败语义如上）；实验性 Connectors 自定义服务器/OAuth 面未移植（account 排除）。
 
 ## 测试与合约
 
