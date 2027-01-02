@@ -3,10 +3,13 @@
 //! discovery through ripgrep (the dsh 0.4 `searchWorkspace` port).
 //!
 //! The Host runs the configured ripgrep binary through the `subprocess`
-//! service face (`FR_RIPGREP` pointer when set, else `rg` on `PATH`),
-//! collects the NUL-separated listing under the entry cap (relisting
-//! path-sorted when the unsorted pass was cut), infers ancestor
-//! directories, sorts by depth then path, and caps the returned matches.
+//! service face (`FR_RIPGREP` pointer when set, else `rg` on `PATH`) with a
+//! streamed (`pipe`) stdout, reads the NUL-separated listing in bounded
+//! `readStream` chunks under the entry cap (relisting path-sorted when the
+//! unsorted pass was cut), infers ancestor directories, sorts by depth then
+//! path, and caps the returned matches. The call loop polls the carrier's
+//! per-call cancellation (`webServer#call-cancelled`) and terminates the
+//! search when the Web client aborted the request.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -34,19 +37,6 @@ const SEARCH_GRACE_MS: f64 = 3_000.0;
 const SEARCH_TIMEOUT_MS: u64 = 30_000;
 /// Retained stderr diagnostic cap in bytes (the dsh `search.stderrMaxBytes`).
 const SEARCH_STDERR_MAX_BYTES: u64 = 65_536;
-/// The in-memory stdout retention cap for one `rg --files` listing.
-///
-/// dsh pipes and streams rg stdout without a total cap; fr's `subprocess`
-/// wire exposes collected streams with a tail-retention window only. The
-/// read loop consumes and advances the offset after every slice, so the
-/// unread backlog stays far below this cap; crossing it is a defensive
-/// search failure instead of silently parsing a slid window.
-const SEARCH_STDOUT_MAX_BYTES: u64 = 64 * 1024 * 1024;
-/// The raw stdout bytes one `waitOutput` reply may carry. The subprocess
-/// wire reply rides the host's 16 MiB single-reply ceiling (JSON escaping
-/// and lossy UTF-8 decoding inflate the text), so the loop pages in 512 KiB
-/// slices instead of asking for the whole unread backlog.
-const SEARCH_REPLY_SLICE_BYTES: u64 = 512 * 1024;
 /// The subprocess wait slice (the fr search-core kill-carrier judgment: the
 /// instance lock frees between slices).
 const WAIT_SLICE_MS: u32 = 200;
@@ -114,9 +104,12 @@ struct SearchOutput {
     incomplete: bool,
 }
 
-/// A `workspace-file/search-failed` refusal message.
+/// One search refusal: the RPC error code plus its message. Ordinary
+/// failures use `workspace-file/search-failed`; a client abort answers
+/// `gateway/cancelled` (the dsh `remoteCancelled` wrapper).
 #[derive(Debug)]
 struct SearchFailure {
+    code: &'static str,
     message: String,
 }
 
@@ -246,11 +239,7 @@ pub(super) fn search_with_limits(
             "truncated": output.truncated,
             "incomplete": output.incomplete,
         })),
-        Err(failure) => RpcResult::failure(RpcError::new(
-            "workspace-file/search-failed",
-            failure.message,
-            json!({}),
-        )),
+        Err(failure) => RpcResult::failure(RpcError::new(failure.code, failure.message, json!({}))),
     }
 }
 
@@ -343,6 +332,9 @@ fn run_search(
     spec: &SearchSpec,
     limits: &SearchLimits,
 ) -> Result<SearchOutput, SearchFailure> {
+    if services.call_cancelled() {
+        return Err(cancelled_failure());
+    }
     let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
     let rg_path = resolve_ripgrep(services).map_err(|cause| {
         if fr_wire::outbound::is_inactive_dependency(&cause) {
@@ -462,7 +454,7 @@ fn spawn_ripgrep(
         "cwd": spec.cwd.as_str(),
         "stdio": {
             "stdin": "ignore",
-            "stdout": { "max_bytes": SEARCH_STDOUT_MAX_BYTES },
+            "stdout": "pipe",
             "stderr": { "max_bytes": limits.stderr_max_bytes },
         },
         "grace_ms": SEARCH_GRACE_MS,
@@ -522,7 +514,11 @@ fn exclusion(path: &str) -> String {
     format!("--glob=!{root}{literal}")
 }
 
-/// Reads stdout until the entry cap cuts the listing or the stream seals.
+/// Reads the streamed (`pipe`) stdout until the entry cap cuts the listing
+/// or the pipe reaches EOF. Every loop iteration polls the carrier's
+/// per-call cancellation first (the browser's `AbortSignal` announces its
+/// abort on `/api/rpc-cancel`), so an aborted search terminates its process
+/// within one bounded wait slice.
 fn collect_listing(
     services: &dyn Services,
     spec: &SearchSpec,
@@ -531,12 +527,11 @@ fn collect_listing(
     deadline: Instant,
 ) -> Result<CollectOutcome, SearchFailure> {
     let mut collector = Collector::new(spec, limits);
-    let mut from = 0_u64;
-    let mut seen = 0_u64;
-    let mut aligned = true;
-    let mut pending = String::new();
-    let mut last_text = String::new();
+    let mut pending: Vec<u8> = Vec::new();
     loop {
+        if services.call_cancelled() {
+            return Err(cancelled_failure());
+        }
         if Instant::now() >= deadline {
             return Err(timeout_failure());
         }
@@ -544,137 +539,62 @@ fn collect_listing(
         let reply = services
             .call(
                 subprocess_wire::SERVICE_NAME,
-                subprocess_wire::METHOD_WAIT_OUTPUT,
+                subprocess_wire::METHOD_READ_STREAM,
                 &json!({
                     "handle": handle,
                     "stream": "stdout",
-                    "from": from,
-                    "wait_from": seen,
                     "timeout_ms": f64::from(slice_ms),
-                    "max_bytes": SEARCH_REPLY_SLICE_BYTES,
                 }),
             )
             .map_err(|error| launch_failure(&error))?;
-        let read = reply.get("read").cloned().unwrap_or(Value::Null);
-        let text = read
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let next_offset = read
-            .get("next_offset")
-            .and_then(Value::as_u64)
-            .unwrap_or(from);
-        let lossy = read.get("lossy").and_then(Value::as_bool).unwrap_or(false);
-        let sealed = reply
-            .get("sealed")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if lossy {
-            return Err(search_failed(
-                "Workspace file search listing exceeded the subprocess retention buffer; narrow the searched directory and retry",
-            ));
-        }
-        seen = seen.max(next_offset);
-        let returned = next_offset.saturating_sub(from);
-        // A full slice may leave unread bytes behind it even though the
-        // collector already sealed (the process exited and its pipe drained).
-        let capped_reply = returned >= SEARCH_REPLY_SLICE_BYTES;
-        let mut stopped = false;
-        // The aligned mode keeps `from` at the byte offset after the last
-        // NUL, so a multibyte name split across reads is re-read whole. A
-        // trailing partial record may decode to a replacement character
-        // (lossy), which changes the decoded length without invalidating the
-        // complete prefix before the last NUL; only an untrustworthy prefix
-        // (a replacement inside it, or a length past the raw span) falls back
-        // to accumulating decoded text from the raw stream offsets.
-        if aligned {
-            if let Some(last) = text.rfind('\0') {
-                let prefix = &text[..=last];
-                let suffix = &text[last + 1..];
-                let span = next_offset.saturating_sub(from);
-                let prefix_len = u64::try_from(prefix.len()).unwrap_or(u64::MAX);
-                let suffix_len = u64::try_from(suffix.len()).unwrap_or(u64::MAX);
-                let prefix_clean = prefix_len <= span && !prefix.contains('\u{fffd}');
-                let suffix_clean = suffix_len <= span && !suffix.contains('\u{fffd}');
-                if prefix_clean {
-                    stopped = !feed_complete(prefix, &mut collector);
-                    from = from.saturating_add(prefix_len);
-                } else if suffix_clean {
-                    // A valid decoded suffix gives its exact raw length, so
-                    // the raw end of the complete prefix is still known even
-                    // when an earlier invalid name decoded lossily.
-                    stopped = !feed_complete(prefix, &mut collector);
-                    from = from.saturating_add(span.saturating_sub(suffix_len));
-                } else {
-                    aligned = false;
-                    from = next_offset;
-                    pending.push_str(&text);
-                    stopped = !drain_pending(&mut pending, &mut collector);
-                }
-            } else if returned >= SEARCH_REPLY_SLICE_BYTES {
-                // A single record longer than one reply slice: switch to
-                // buffered accumulation so `from` keeps advancing.
-                aligned = false;
-                from = next_offset;
-                pending.push_str(&text);
-            }
-            last_text = text;
-        } else {
-            from = next_offset;
-            pending.push_str(&text);
-            stopped = !drain_pending(&mut pending, &mut collector);
-        }
-        if stopped {
-            return Ok(CollectOutcome::Stopped(collector));
-        }
-        if sealed && !capped_reply {
-            let trailing = if aligned {
-                last_text.rfind('\0').map_or_else(
-                    || last_text.clone(),
-                    |index| last_text[index + 1..].to_owned(),
-                )
-            } else {
-                std::mem::take(&mut pending)
-            };
-            if !trailing.is_empty() && !collector.collect(&trailing) {
+        let data = match reply.get("data").and_then(Value::as_str) {
+            Some(encoded) => fr_wire::base64::decode_base64(encoded).map_err(|_error| {
+                launch_failure("subprocess readStream reply carries invalid base64")
+            })?,
+            None => Vec::new(),
+        };
+        let eof = reply.get("eof").and_then(Value::as_bool).unwrap_or(false);
+        if !data.is_empty() {
+            pending.extend_from_slice(&data);
+            if !feed_records(&mut pending, &mut collector) {
                 return Ok(CollectOutcome::Stopped(collector));
+            }
+        }
+        if eof {
+            // A final record without a trailing NUL is still collected at EOF.
+            if !pending.is_empty() {
+                let trailing = String::from_utf8_lossy(&pending).into_owned();
+                pending.clear();
+                if !collector.collect(&trailing) {
+                    return Ok(CollectOutcome::Stopped(collector));
+                }
             }
             return Ok(CollectOutcome::Sealed(collector));
         }
     }
 }
 
-/// Feeds the complete NUL-terminated records in `records` to the collector;
-/// false once the entry cap rejects a record.
-fn feed_complete(records: &str, collector: &mut Collector) -> bool {
-    let Some(last) = records.rfind('\0') else {
-        return true;
-    };
-    for record in records[..last].split('\0') {
-        if !collector.collect(record) {
-            return false;
-        }
-    }
-    true
-}
-
-/// Buffers decoded text, feeds its complete records, and keeps the trailing
-/// partial record for the next read; false once the entry cap stops the scan.
-fn drain_pending(pending: &mut String, collector: &mut Collector) -> bool {
-    let Some(last) = pending.rfind('\0') else {
-        return true;
-    };
-    let rest = pending.split_off(last + 1);
-    let body_len = pending.len().saturating_sub(1);
+/// Feeds every complete NUL-terminated record in `pending` to the collector
+/// (each complete record decoded lossily, the dsh `StringDecoder` shape) and
+/// keeps the trailing partial record for the next chunk. False once the entry
+/// cap rejects a record (the listing stopped).
+fn feed_records(pending: &mut Vec<u8>, collector: &mut Collector) -> bool {
+    let mut start = 0;
     let mut keep_going = true;
-    for record in pending[..body_len].split('\0') {
-        if !collector.collect(record) {
+    for index in 0..pending.len() {
+        if pending[index] != 0 {
+            continue;
+        }
+        let record = String::from_utf8_lossy(&pending[start..index]).into_owned();
+        if !collector.collect(&record) {
             keep_going = false;
             break;
         }
+        start = index + 1;
     }
-    *pending = rest;
+    if keep_going {
+        pending.drain(..start);
+    }
     keep_going
 }
 
@@ -685,6 +605,9 @@ fn await_settled(
     deadline: Instant,
 ) -> Result<OutcomeFacts, SearchFailure> {
     loop {
+        if services.call_cancelled() {
+            return Err(cancelled_failure());
+        }
         if Instant::now() >= deadline {
             return Err(timeout_failure());
         }
@@ -877,7 +800,16 @@ fn cmp_utf16(left: &str, right: &str) -> std::cmp::Ordering {
 /// One `workspace-file/search-failed` failure with a message.
 fn search_failed(message: impl Into<String>) -> SearchFailure {
     SearchFailure {
+        code: "workspace-file/search-failed",
         message: message.into(),
+    }
+}
+
+/// The client aborted this call (the dsh `remoteCancelled` wrapper).
+fn cancelled_failure() -> SearchFailure {
+    SearchFailure {
+        code: fr_wire::web_rpc::CODE_CANCELLED,
+        message: r#"Remote invocation "workspaceFiles/search" was aborted"#.to_owned(),
     }
 }
 

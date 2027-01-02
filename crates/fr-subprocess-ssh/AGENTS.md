@@ -23,3 +23,7 @@
 
 - `cargo test -p fr-subprocess-ssh`（描述符单测）与 `cargo test -p fr-ssh-helper-runtime --test ssh_direct subprocess_provider_collects_streams_stdin_and_cancel` / `terminal_provider_runs_remote_pty_and_environment`。
 - 主合约：`specs/generated/task-req-fr-ssh-ssh.spec.md`（REQ-FR-SSH）。
+
+## Phase 10.5 流式管道
+
+- stdio 输出模式支持 `"pipe"`（`OutputKind::Pipe`）：helper 的 raw stdout/stderr 流由 `fr_shell::subprocess::PipeChannel` 承接（复用 fr-shell 的有界背压通道），`METHOD_READ_STREAM`（11）返回 `{data: base64, eof}`；`dispose` 关闭通道，spawn 缺 stream 端点按 omitted stream 拒绝。

@@ -45,3 +45,8 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 - `tests/spill_cleanup.rs`：spill 生命期两条（超帽丢弃不留孤儿 / 上限内保留可读文件），按私有目录文件普查断言而非只看 `spill_path`。
 - 集成：`cargo test -p fr-shell` 的 `config_defaults` / `residue`。
 - 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（shell 工具/PTY 面）；subagent 相关面见 subagent 合约。
+
+## Phase 10.5 流式管道
+
+- wire stdio 输出模式新增 `"pipe"`（`WireOutputPlain::Pipe` → `OutputMode::Pipe`），spawn 后 raw child pipe 由 `output::PipeChannel`（`src/output.rs`，与 `OutputCollector` 同模块；单块 64 KiB、消费取走才读下一块的有界背压）承接；`retire_subprocess`/`dispose` 关闭通道以唤醒等待中的读线程。
+- `subprocess` 面新增 method 11 `readStream`（`{handle, stream, timeout_ms}` → `{data: base64, eof}`）：首次调用取走 raw pipe 并启动读线程，等待至下一块/eof/超时；未以 pipe 模式 spawn 的流答 `handle <h> has no streamed <stream> stream`；`execution-backend: ssh` 时经 `serve_remote_subprocess` 透传 method 11 给 `subprocess-ssh`。

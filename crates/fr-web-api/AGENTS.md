@@ -79,3 +79,9 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 
 ## 0.4 对齐（Phase 10.3 可选依赖）
 - descriptor `optional`（ABI v11 D38）：`auxiliaryModel`、`subprocess` 从静态 inject 迁出；`models/catalog` 在 `auxiliaryModel` 缺席（`inactive_dependency`）时静默省略 `auxiliarySlots`/`auxiliaryAutomatic`，`workspaceFiles/search` 在 `subprocess` 缺席时答 `workspace-file/search-failed` `Workspace file search requires a subprocess provider`。
+
+## 0.4 对齐（Phase 10.5 workspace search 流式与取消）
+
+- `workspaceFiles/search` 以 `stdout: "pipe"` spawn ripgrep，经 `subprocess#METHOD_READ_STREAM`（11）循环读取 raw 块（64 KiB 背压块，跨块保留残片、EOF 收尾无 NUL 记录、每条记录 lossy 解码）；不再使用 `waitOutput` 512 KiB 分页与 64 MiB 保留窗。
+- per-call 取消：`rpc-call` 把当前 `rpcId` 带入 `WireServices.rpc_id`；`Services::call_cancelled()`（默认 false）经 `webServer#call-cancelled` 探测；搜索每轮先查取消/超时，取消答 `gateway/cancelled`（`Remote invocation "workspaceFiles/search" was aborted`）并终止/dispose 进程；`fr-web` 的 `/api/rpc-cancel` 记录该 rpcId。
+- 客户端：`workspaceFileSearch(..., signal?)` 透传 `AbortSignal`；右栏 FilesBody 搜索 UI 以 AbortController 取消上一搜索（`web/src/components/rightdock/files-body.tsx` / `files-search.ts` / `files-search-panel.tsx`）。

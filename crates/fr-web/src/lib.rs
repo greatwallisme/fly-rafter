@@ -11,6 +11,7 @@
 //! seven-step contract.
 
 pub mod addr;
+pub mod cancel;
 pub mod config;
 pub mod connection_link;
 pub mod documents;

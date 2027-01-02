@@ -135,7 +135,7 @@ fn toggle_service(policy: Arc<TogglePolicy>) -> ShellService {
     .expect("service")
 }
 
-fn danger_service() -> ShellService {
+pub(super) fn danger_service() -> ShellService {
     let registry = LocalJobRegistry::with_config(
         Arc::new(FakeLog::default()),
         Arc::new(QuietAnnounce),

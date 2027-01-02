@@ -135,6 +135,8 @@ pub enum WireStdin {
 pub enum WireOutputPlain {
     /// Pass the parent's descriptor through.
     Inherit,
+    /// Expose the raw child pipe for streamed `readStream` reads.
+    Pipe,
 }
 
 /// The bounded-collect output disposition on the spawn wire.
@@ -229,7 +231,8 @@ impl WireSpawnSpec {
 /// Lowers one output disposition.
 const fn wire_output(mode: WireOutputMode) -> crate::subprocess::OutputMode {
     match mode {
-        WireOutputMode::Plain(_) => crate::subprocess::OutputMode::Inherit,
+        WireOutputMode::Plain(WireOutputPlain::Inherit) => crate::subprocess::OutputMode::Inherit,
+        WireOutputMode::Plain(WireOutputPlain::Pipe) => crate::subprocess::OutputMode::Pipe,
         WireOutputMode::Collect(collect) => {
             crate::subprocess::OutputMode::Collect(crate::subprocess::SubprocessCollect {
                 max_bytes: collect.max_bytes,
@@ -370,6 +373,9 @@ struct StartedJob {
 struct SubprocessEntry {
     handle: Arc<SubprocessHandle>,
     tool_call: Option<WireToolCall>,
+    /// The lazily-taken raw-pipe readers for the streams spawned with the
+    /// `pipe` disposition (`stdout`/`stderr`), keyed by stream name.
+    pipes: Arc<Mutex<HashMap<String, Arc<crate::subprocess::PipeChannel>>>>,
 }
 
 /// The four-band shell service: the registry, the subprocess handle
@@ -697,5 +703,7 @@ fn outcome_message(outcome: Option<Outcome>, kill_reason: Option<String>) -> Val
     }
 }
 
+#[cfg(test)]
+mod pipe_tests;
 #[cfg(test)]
 mod tests;

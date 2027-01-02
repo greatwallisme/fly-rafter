@@ -30,6 +30,7 @@ pub fn spawn_promotion(session_id: String, max_file_bytes: u64, link: crate::wir
             let services = crate::services::WireServices {
                 link: &link,
                 max_file_bytes,
+                rpc_id: None,
             };
             if let Err(failure) = super::ensure_live(&services, &session_id) {
                 let detail = match failure {

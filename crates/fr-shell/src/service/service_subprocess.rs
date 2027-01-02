@@ -3,12 +3,28 @@ use super::{
     stream_request,
 };
 use crate::remote::RemoteSubprocess;
-use crate::subprocess::SubprocessHandle;
+use crate::subprocess::{PipeChannel, SubprocessHandle};
 use serde_json::Value;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
+
+/// The two raw child pipes one spawn can stream (`readStream`).
+enum PipeReader {
+    Stdout(std::process::ChildStdout),
+    Stderr(std::process::ChildStderr),
+}
+
+impl PipeReader {
+    /// Spawns the bounded pipe channel over the taken raw pipe.
+    fn spawn(pipe: Self, label: &str) -> Result<Arc<PipeChannel>, String> {
+        match pipe {
+            Self::Stdout(reader) => PipeChannel::spawn(reader, label),
+            Self::Stderr(reader) => PipeChannel::spawn(reader, label),
+        }
+    }
+}
 
 impl ShellService {
     /// Serves the `'subprocess'` low band.
@@ -22,7 +38,7 @@ impl ShellService {
             0 => Ok(json!({
                 "plugin": crate::plugin_shell::PLUGIN_NAME,
                 "service": "subprocess",
-                "methods": ["describe", "spawn", "read", "wait", "terminate", "resolveExecutable", "write", "closeStdin", "waitOutput", "dispose"],
+                "methods": ["describe", "spawn", "read", "wait", "terminate", "resolveExecutable", "write", "closeStdin", "waitOutput", "dispose", "readStream"],
             })),
             1 => {
                 let mut spec: WireSpawnSpec = serde_json::from_value(request.clone())
@@ -33,6 +49,7 @@ impl ShellService {
                 let entry = SubprocessEntry {
                     handle: Arc::new(handle),
                     tool_call,
+                    pipes: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
                 };
                 self.subprocesses
                     .lock()
@@ -100,6 +117,7 @@ impl ShellService {
                 Ok(json!({}))
             }
             8 => self.wait_output(request),
+            11 => self.read_stream(request),
             9 => {
                 let handle = require_str(request, "handle", "subprocess dispose")?;
                 self.retire_subprocess(&handle);
@@ -139,7 +157,7 @@ impl ShellService {
                     .insert(handle, tool_call);
                 Ok(reply)
             }
-            2..=8 | 10 => remote.call(method, request),
+            2..=8 | 10 | 11 => remote.call(method, request),
             9 => {
                 let handle = require_str(request, "handle", "subprocess dispose")?;
                 self.remote_subprocesses
@@ -188,15 +206,77 @@ impl ShellService {
         let read = collector.read_from_bounded(from, max_bytes);
         Ok(json!({ "read": read, "sealed": collector.is_sealed() }))
     }
+    /// One bounded raw read from a streamed (`pipe`) output disposition (the
+    /// dsh `'pipe'` stdout consumer): takes the raw pipe on first use, spawns
+    /// the bounded reader, and waits up to `timeout_ms` for the next chunk.
+    /// Answers `{data: base64, eof}`.
+    pub(super) fn read_stream(&self, request: &Value) -> Result<Value, String> {
+        let handle = require_str(request, "handle", "subprocess readStream")?;
+        let stream = require_str(request, "stream", "subprocess readStream")?;
+        if stream != "stdout" && stream != "stderr" {
+            return Err(format!("unknown subprocess stream {stream}"));
+        }
+        let timeout_ms = request
+            .get("timeout_ms")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "subprocess readStream payload requires timeout_ms".to_owned())?;
+        let timeout_ms = ms_checked(timeout_ms, "invalid readStream timeout")?;
+        let (entry_handle, entry_pipes) = {
+            let table = self
+                .subprocesses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = table
+                .get(&handle)
+                .ok_or_else(|| format!("unknown subprocess handle {handle}"))?;
+            let borrowed = (Arc::clone(&entry.handle), Arc::clone(&entry.pipes));
+            drop(table);
+            borrowed
+        };
+        let channel = {
+            let mut pipes = entry_pipes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(channel) = pipes.get(&stream) {
+                Arc::clone(channel)
+            } else {
+                let pipe = match stream.as_str() {
+                    "stdout" => entry_handle.take_stdout_pipe().map(PipeReader::Stdout),
+                    _ => entry_handle.take_stderr_pipe().map(PipeReader::Stderr),
+                }
+                .ok_or_else(|| format!("handle {handle} has no streamed {stream} stream"))?;
+                let channel = PipeReader::spawn(pipe, &stream)?;
+                pipes.insert(stream, Arc::clone(&channel));
+                channel
+            }
+        };
+        let chunk = channel.read_chunk(Duration::from_millis(timeout_ms));
+        Ok(json!({
+            "data": fr_wire::base64::encode_base64(&chunk.data),
+            "eof": chunk.eof,
+        }))
+    }
+
     /// Retires one subprocess row whose owner is done with it (the dsh
     /// `live.delete` after `waitForExit`): the collected streams stay
     /// readable until this call, because the consumer owns the handle
     /// for as long as it may still read them.
     pub(super) fn retire_subprocess(&self, handle: &str) {
-        self.subprocesses
+        let removed = self
+            .subprocesses
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(handle);
+        if let Some(entry) = removed {
+            for channel in entry
+                .pipes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values()
+            {
+                channel.close();
+            }
+        }
     }
     /// Looks up one live subprocess handle by id (the low-band arms'
     /// shared unknown-handle refusal).

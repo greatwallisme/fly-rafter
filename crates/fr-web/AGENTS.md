@@ -56,3 +56,8 @@ Web 入口载体：httpd + static + runtime（PRD 18.5 / §19.2，B 案第 1 行
 - TLS 夹具：`tests/fixtures/`（自签 CA + `localhost` 叶证书，月签一份；客户端以 `tls-ca.pem` 为唯一信任锚）。
 - 集成测试：`tests/mux_wiring.rs`（真 WS 客户端：单文本帧往返、binary→1003、网关 close 指令、客户端关闭后监听器继续服务）。
 - 落地面：W1-a 载体栈与静态面；W1-b connection；W1-c mux 物理半（握手/逐帧往返/心跳/close 码）+ `tests/mux_wiring.rs`；W1-d RPC 面、runtime URL 行分别归后续切片。
+
+## Phase 10.5 per-call 取消
+
+- `src/cancel.rs` 新增 `CallCancellation` 登记表（rpcId → 时刻，300s TTL）；`/api/rpc-cancel`（`web_server::RPC_CANCEL_PATH`，POST `{rpcId}`）在 listener 的 `/api` 鉴权之后、网关派发之前处理（绕过被目标调用持有的网关/适配器实例锁），记录取消并答 200；畸形请求答 400/405。
+- `webServer#METHOD_CALL_CANCELLED = 24`（`{rpcId}` → `{cancelled}`）由 `ShellState` 持有的同一登记表回答（`Listener::install_cancellation` 把该表交给已绑定 listener）；空 id/无 listener 答 false。Web transport 在 `AbortSignal` abort 时向 `api/rpc-cancel` 宣告 `rpcId`。

@@ -309,3 +309,98 @@ fn the_web_components_contract_pins_the_experimental_bundle_store() {
     assert!(api.contains("pluginManager/setPluginEnabled"));
     assert!(api.contains("PluginManagerChangeResult"));
 }
+
+/// The Phase 10.5 Web client surfaces: the transport's abort announcement,
+/// the right-dock workspace search UI (rules, tree, preferences, settings),
+/// the fuzzysort-aligned shared filter, and the recovery card's locale seat.
+#[test]
+fn the_web_components_contract_pins_the_phase_10_5_web_surfaces() {
+    let rpc = read_web("src/transport/rpc.ts");
+    for anchor in ["api/rpc-cancel", "announceAbort", "rpcId"] {
+        assert!(rpc.contains(anchor), "the transport carries {anchor}");
+    }
+    let workspace = read_web("src/api/workspace.ts");
+    assert!(workspace.contains("signal?: AbortSignal"));
+    let body = read_web("src/components/rightdock/files-body.tsx");
+    for anchor in [
+        "data-files-search-toggle",
+        "data-files-search",
+        "data-files-show-hidden",
+        "data-files-search-settings-toggle",
+        "data-files-search-clear",
+        "data-files-search-status",
+        "data-files-view=\"search\"",
+        "workspaceFileSearch",
+        "controller.abort()",
+    ] {
+        assert!(body.contains(anchor), "the files body carries {anchor}");
+    }
+    let panel = read_web("src/components/rightdock/files-search-panel.tsx");
+    for anchor in [
+        "data-files-search-settings",
+        "data-files-settings-restore",
+        "data-files-respect-gitignore",
+        "data-files-rule",
+        "settings.invalid.",
+    ] {
+        assert!(panel.contains(anchor), "the search panel carries {anchor}");
+    }
+    let search = read_web("src/components/rightdock/files-search.ts");
+    for anchor in [
+        "SEARCH_PREFERENCES_KEY",
+        "dsh.sidebar-files.workspace-search.v1",
+        "normalizeRulePath",
+        "defaultRules",
+        "readSearchPreferences",
+        "buildSearchTree",
+        "matchRanges",
+        "searchEmptyHint",
+    ] {
+        assert!(search.contains(anchor), "the search helpers carry {anchor}");
+    }
+    let labels = read_web("src/components/rightdock/dock-labels.ts");
+    for anchor in [
+        "'search.placeholder': '搜索文件'",
+        "'settings.title': '排除的文件和目录'",
+    ] {
+        assert!(labels.contains(anchor), "the files labels carry {anchor}");
+    }
+    let text_search = read_web("src/components/ui-primitives/text-search.ts");
+    for anchor in [
+        "from 'fuzzysort'",
+        "fuzzyNameScore",
+        "fuzzysort.prepare",
+        "fuzzysort.single",
+    ] {
+        assert!(
+            text_search.contains(anchor),
+            "the shared search carries {anchor}"
+        );
+    }
+    let package = read_web("package.json");
+    assert!(package.contains("\"fuzzysort\": \"4.0.2\""));
+    let locale = read_web("src/i18n/locale.ts");
+    for anchor in [
+        "registerLocaleNamespace",
+        "setLocale",
+        "useTranslate",
+        "fallback",
+    ] {
+        assert!(locale.contains(anchor), "the locale seat carries {anchor}");
+    }
+    let resume_locales = read_web("src/components/session-auto-resume/locales.ts");
+    for anchor in [
+        "registerLocaleNamespace(NS",
+        "export const en",
+        "export const zh",
+        "autoResumeT",
+    ] {
+        assert!(
+            resume_locales.contains(anchor),
+            "the recovery locales carry {anchor}"
+        );
+    }
+    let card = read_web("src/components/session-auto-resume/RecoveryCard.tsx");
+    assert!(card.contains("useTranslate(NS)"));
+    assert!(card.contains("useLocale()"));
+}

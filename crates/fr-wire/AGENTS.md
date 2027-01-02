@@ -45,3 +45,8 @@
 ## 事件（Phase 10 auxiliary）
 
 - forwarded_events 白名单对齐 dsh 0.4 `API_REMOTE_FORWARDED_EVENTS` 32 行（2 waterfall + 30 emit）：`llm/models-updated`（Live，fr-llm-deepseek listing change）、`web/providers-changed`（Live，fr-tools-builtin 激活期）、`plugin-manager/update-state`（Dead，无 fr 生产者）；`mcp-manager/status` 不在白名单。
+
+## 服务面（Phase 10.5）
+
+- `subprocess`/`subprocess-ssh` 新增 `METHOD_READ_STREAM = 11`（raw pipe 有界读取，`{handle, stream, timeout_ms}` → `{data: base64, eof}`）。
+- `web_server` 新增 `METHOD_CALL_CANCELLED = 24`（`{rpcId}` → `{cancelled}`）与 `RPC_CANCEL_PATH = "/api/rpc-cancel"`；`web_rpc` 新增 `CODE_CANCELLED = "gateway/cancelled"`。

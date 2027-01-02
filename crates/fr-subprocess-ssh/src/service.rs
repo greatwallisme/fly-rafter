@@ -9,7 +9,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use fr_shell::subprocess::{Outcome, OutputCollector, OutputRead};
+use fr_shell::subprocess::{Outcome, OutputCollector, OutputRead, PipeChannel};
 use fr_ssh::connection::StreamAddress;
 use fr_ssh::protocol::{RpcError, RpcPeer};
 use fr_ssh::schemas::{
@@ -225,6 +225,8 @@ struct RemoteHandle {
     stdin_enabled: bool,
     stdin_sender: Mutex<Option<SyncSender<StdinCommand>>>,
     collectors: HashMap<&'static str, Arc<RemoteCollector>>,
+    /// The streamed (`pipe`) raw output channels, keyed by stream name.
+    pipes: Mutex<HashMap<&'static str, Arc<PipeChannel>>>,
     state: Mutex<HandleState>,
     ready: Condvar,
     tokens: Mutex<Vec<String>>,
@@ -272,6 +274,7 @@ enum StdinKind {
 enum OutputKind {
     #[default]
     Inherit,
+    Pipe,
     Collect {
         max_bytes: u64,
         spill: Option<u64>,
@@ -302,6 +305,9 @@ fn parse_output(value: Option<&Value>, field: &str) -> Result<OutputKind, RpcErr
     };
     if value.as_str() == Some("inherit") {
         return Ok(OutputKind::Inherit);
+    }
+    if value.as_str() == Some("pipe") {
+        return Ok(OutputKind::Pipe);
     }
     if let Some(object) = value.as_object()
         && let Some(max_bytes) = object
@@ -367,6 +373,7 @@ fn parse_spawn_payload(
     let output_wire = |kind: &OutputKind| -> Value {
         match kind {
             OutputKind::Inherit => json!("inherit"),
+            OutputKind::Pipe => json!("pipe"),
             OutputKind::Collect { max_bytes, spill } => {
                 let mut object = json!({ "maxBytes": max_bytes });
                 if let Some(spill) = spill {
@@ -472,7 +479,7 @@ impl SshProcessService {
                 "service": face::SERVICE_NAME,
                 "methods": [
                     "describe", "spawn", "read", "wait", "terminate", "resolveExecutable",
-                    "write", "closeStdin", "waitOutput", "dispose", "hostExit",
+                    "write", "closeStdin", "waitOutput", "readStream", "dispose", "hostExit",
                     "terminalEnvironment", "terminalSpawn", "terminalWrite", "terminalResize",
                     "terminalInspect", "terminalActivity", "terminalSignal", "terminalTerminate",
                     "terminalDone", "terminalRead",
@@ -486,6 +493,7 @@ impl SshProcessService {
             face::METHOD_WRITE => self.write_stdin(request, false),
             face::METHOD_CLOSE_STDIN => self.write_stdin(request, true),
             face::METHOD_WAIT_OUTPUT => self.wait_output(request),
+            face::METHOD_READ_STREAM => self.read_stream(request),
             face::METHOD_DISPOSE => self.dispose(request),
             face::METHOD_HOST_EXIT => Ok(self.host_exit()),
             face::METHOD_TERMINAL_ENVIRONMENT => self.terminal_environment(),
@@ -518,6 +526,7 @@ impl SshProcessService {
         let remote_id = prepared.id.clone();
         let mut tokens = Vec::new();
         let mut collector_map: HashMap<&'static str, Arc<RemoteCollector>> = HashMap::new();
+        let mut pipe_map: HashMap<&'static str, Arc<PipeChannel>> = HashMap::new();
         let mut stdin_sender: Option<SyncSender<StdinCommand>> = None;
         let cleanup = |tokens: &[String]| {
             for token in tokens {
@@ -529,7 +538,7 @@ impl SshProcessService {
                 let endpoint = if let Some(endpoint) = prepared.streams.get(name) {
                     endpoint.clone()
                 } else {
-                    if matches!(kind, OutputKind::Collect { .. }) {
+                    if matches!(kind, OutputKind::Collect { .. } | OutputKind::Pipe) {
                         return Err(RpcError::new(format!(
                             "SSH prepared process omitted the {name} stream"
                         )));
@@ -570,6 +579,14 @@ impl SshProcessService {
                             1,
                             Some(handler),
                         );
+                    }
+                    OutputKind::Pipe => {
+                        // The helper pumps the raw pipe bytes over the
+                        // stream; the bounded channel holds one chunk in
+                        // flight (backpressure) and answers `readStream`.
+                        let channel = PipeChannel::spawn(reader, name).map_err(RpcError::new)?;
+                        pipe_map.insert(name, channel);
+                        drop(writer);
                     }
                     OutputKind::Inherit => {
                         let mut reader = reader;
@@ -635,6 +652,7 @@ impl SshProcessService {
             stdin_enabled: matches!(stdin_kind, StdinKind::Stream),
             stdin_sender: Mutex::new(stdin_sender),
             collectors: collector_map,
+            pipes: Mutex::new(pipe_map),
             state: Mutex::new(HandleState::default()),
             ready: Condvar::new(),
             tokens: Mutex::new(tokens),
@@ -954,6 +972,31 @@ impl SshProcessService {
         Ok(json!({ "read": read, "sealed": sealed }))
     }
 
+    fn read_stream(&self, request: &Value) -> Result<Value, RpcError> {
+        let handle = self.handle(request)?;
+        let stream = request
+            .get("stream")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::new("readStream requires stream"))?;
+        let timeout_ms = request
+            .get("timeout_ms")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| RpcError::new("readStream requires timeout_ms"))?;
+        let timeout_ms = wait_milliseconds(timeout_ms, "readStream timeout_ms")?;
+        let channel = handle
+            .pipes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(stream)
+            .cloned()
+            .ok_or_else(|| RpcError::new(format!("handle has no streamed {stream} stream")))?;
+        let chunk = channel.read_chunk(Duration::from_millis(timeout_ms));
+        Ok(json!({
+            "data": encode_base64(&chunk.data),
+            "eof": chunk.eof,
+        }))
+    }
+
     fn dispose(&self, request: &Value) -> Result<Value, RpcError> {
         let handle_id = request
             .get("handle")
@@ -966,6 +1009,14 @@ impl SshProcessService {
             .remove(handle_id);
         let mut tokens = Vec::new();
         if let Some(handle) = removed {
+            for channel in handle
+                .pipes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+            {
+                channel.close();
+            }
             let settled = {
                 let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
                 state.quiescent && (state.outcome.is_some() || state.error.is_some())

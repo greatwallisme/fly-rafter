@@ -28,6 +28,8 @@ pub const CODE_SERVICE_UNAVAILABLE: &str = "gateway/service-unavailable";
 pub const CODE_SIGNATURE_INVALID: &str = "gateway/signature-invalid";
 /// The `gateway/peer-disposed` failure code (no admitted Peer).
 pub const CODE_PEER_DISPOSED: &str = "gateway/peer-disposed";
+/// The `gateway/cancelled` failure code (the invocation signal aborted).
+pub const CODE_CANCELLED: &str = "gateway/cancelled";
 /// The `remote-access/denied` failure code.
 pub const CODE_REMOTE_ACCESS_DENIED: &str = "remote-access/denied";
 

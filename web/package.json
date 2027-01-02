@@ -43,6 +43,7 @@
     "exceljs": "4.4.0",
     "fast-xml-parser": "5.11.1",
     "fflate": "^0.8.3",
+    "fuzzysort": "4.0.2",
     "immer": "^10.2.0",
     "katex": "^0.18.10",
     "lexical": "0.49.0",

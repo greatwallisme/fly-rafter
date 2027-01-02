@@ -16,17 +16,18 @@
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::Write as _;
 use std::sync::Mutex;
 
 use crate::endpoints::Caller;
 use crate::http::listener::{Listener, LoopLimits};
-use crate::routes::{
-    BodyMode, Endpoint, IndexTap, InjectionContributor, Route, RouteKind, RouteTables, UpgradeRoute,
-};
+use crate::routes::{Endpoint, RouteTables};
 use crate::runtime_glue::RuntimeHost as _;
+
+mod control;
+
+use control::{call_cancelled, decode, info, registration, route_snapshot, stop};
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-web";
@@ -97,10 +98,12 @@ pub const METHOD_PUBLISH_READY: u32 = fr_wire::services::web_server::METHOD_PUBL
 pub const METHOD_STOP: u32 = 20;
 /// Method selector (`webServer`): remove one named route.
 pub const METHOD_UNREGISTER_ROUTE: u32 = fr_wire::services::web_server::METHOD_UNREGISTER_ROUTE;
+/// Method selector: the `webServer#call-cancelled` probe the adapter polls.
+pub const METHOD_CALL_CANCELLED: u32 = fr_wire::services::web_server::METHOD_CALL_CANCELLED;
 
 /// The one listener the shell owns (W1-a serves one bind per activation).
 #[derive(Debug, Default)]
-struct ListenerSlot {
+pub(crate) struct ListenerSlot {
     listener: Option<Listener>,
     tables: Option<std::sync::Arc<RouteTables>>,
 }
@@ -150,15 +153,14 @@ pub struct ShellState {
     /// It is published only after the host completes API registration, so the
     /// URL is never printed while `/api/session/list` would answer 400.
     pending_ready: Mutex<Option<Value>>,
+    /// The per-RPC cancellation registry shared with the bound listener
+    /// (`/api/rpc-cancel` writes, `webServer#call-cancelled` reads).
+    pub(crate) cancelled: std::sync::Arc<crate::cancel::CallCancellation>,
 }
 
 impl ShellState {
     /// An empty shell: no facts relayed yet (the pre-relay arm).
     #[must_use]
-    #[expect(
-        clippy::missing_const_for_fn,
-        reason = "the constructor stores a null config Value and a Mutex; keeping it                   non-const matches the other shells and the config-carrying sibling"
-    )]
     pub fn new(host: Option<HostExports>) -> Self {
         Self {
             host,
@@ -172,6 +174,7 @@ impl ShellState {
             effective_config: Mutex::new(None),
             effective_runtime: Mutex::new(None),
             pending_ready: Mutex::new(None),
+            cancelled: std::sync::Arc::new(crate::cancel::CallCancellation::new()),
         }
     }
 
@@ -381,7 +384,7 @@ impl ShellState {
     }
 
     /// The listener slot guard.
-    fn slot(&self) -> std::sync::MutexGuard<'_, ListenerSlot> {
+    pub(crate) fn slot(&self) -> std::sync::MutexGuard<'_, ListenerSlot> {
         self.listener
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -545,7 +548,7 @@ impl ShellState {
 /// The endpoint caller over one copied host vtable.
 #[derive(Debug, Clone, Copy)]
 pub struct VtableCaller {
-    host: fr_host_link::HostLink,
+    pub(crate) host: fr_host_link::HostLink,
 }
 
 impl Caller for VtableCaller {
@@ -553,69 +556,6 @@ impl Caller for VtableCaller {
         self.host
             .require(&endpoint.service, endpoint.method, payload)
     }
-}
-
-/// One route registration payload.
-#[derive(Debug, Deserialize)]
-struct RouteRequest {
-    kind: String,
-    path: String,
-    handler: Endpoint,
-    /// The `buffered`/`streaming` body-mode declaration (defaults to
-    /// `buffered`, appendix v3 §4.4).
-    #[serde(default, rename = "bodyMode")]
-    body_mode: Option<String>,
-    /// Optional per-route raw body byte ceiling (fr-own extension for
-    /// buffered handlers that own a configured cap).
-    #[serde(default, rename = "maxBodyBytes")]
-    max_body_bytes: Option<u64>,
-}
-
-impl RouteRequest {
-    /// The declared body mode, or the `buffered` default.
-    fn body_mode(&self) -> Result<BodyMode, String> {
-        match self.body_mode.as_deref() {
-            None | Some("buffered") => Ok(BodyMode::Buffered),
-            Some("streaming") => Ok(BodyMode::Streaming),
-            Some(other) => Err(format!("unknown body-mode {other:?} (buffered|streaming)")),
-        }
-    }
-
-    fn max_body_bytes(&self) -> Result<Option<usize>, String> {
-        match self.max_body_bytes {
-            None => Ok(None),
-            Some(0) => Err("route maxBodyBytes must be a positive integer".to_owned()),
-            Some(value) => usize::try_from(value)
-                .map(Some)
-                .map_err(|_error| "route maxBodyBytes exceeds the platform limit".to_owned()),
-        }
-    }
-}
-
-/// One route removal payload (`unregister-route`).
-#[derive(Debug, Deserialize)]
-struct RouteRemoval {
-    kind: String,
-    path: String,
-}
-
-/// One upgrade registration payload.
-#[derive(Debug, Deserialize)]
-struct UpgradeRequest {
-    path: String,
-    handler: Endpoint,
-}
-
-fn parse_kind(kind: &str) -> Result<RouteKind, String> {
-    match kind {
-        "exact" => Ok(RouteKind::Exact),
-        "prefix" => Ok(RouteKind::Prefix),
-        other => Err(format!("unknown route kind {other:?} (exact|prefix)")),
-    }
-}
-
-fn decode<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, String> {
-    serde_json::from_slice(payload).map_err(|error| format!("payload decode: {error}"))
 }
 
 /// Dispatches one inbound method call.
@@ -642,6 +582,7 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_INFO => info(state),
         METHOD_STOP => stop(state),
         METHOD_ROUTE_SNAPSHOT => route_snapshot(state),
+        METHOD_CALL_CANCELLED => call_cancelled(state, payload),
         METHOD_REGISTER_ROUTE
         | METHOD_REGISTER_UPGRADE
         | METHOD_CLAIM_FALLBACK
@@ -790,6 +731,7 @@ fn bind_listener(state: &ShellState, document: &Value) -> Result<Vec<u8>, String
         caller,
         LoopLimits::DEFAULT,
     )?;
+    listener.install_cancellation(std::sync::Arc::clone(&state.cancelled));
     // An attach that already ran (facts relayed before listen) installed the
     // link; carry it into this listener so /api and the index gate are live.
     let attached_link = state
@@ -820,139 +762,9 @@ fn bind_listener(state: &ShellState, document: &Value) -> Result<Vec<u8>, String
     .map_err(|error| format!("listen reply encode: {error}"))
 }
 
-fn info(state: &ShellState) -> Result<Vec<u8>, String> {
-    let slot = state.slot();
-    let listener = slot
-        .listener
-        .as_ref()
-        .ok_or("fr-web info: no listener is bound")?;
-    let reply = json!({
-        "port": listener.port(),
-        "protocol": listener.protocol(),
-        "origin": listener.origin().ok(),
-    });
-    drop(slot);
-    serde_json::to_vec(&reply).map_err(|error| format!("info reply encode: {error}"))
-}
-
-/// The read-only route-table snapshot (`{exact, prefixes, upgrades}`): the W2-a
-/// assembly probe reads it to prove the gateway's `/api` prefix seat landed on
-/// the live table without shadowing any exact route.
-fn route_snapshot(state: &ShellState) -> Result<Vec<u8>, String> {
-    let snapshot = state.tables()?.snapshot();
-    serde_json::to_vec(&json!({
-        "exact": snapshot.exact_paths(),
-        "prefixes": snapshot.prefix_paths(),
-        "upgrades": snapshot.upgrade_paths(),
-    }))
-    .map_err(|error| format!("route snapshot reply encode: {error}"))
-}
-
-fn stop(state: &ShellState) -> Result<Vec<u8>, String> {
-    {
-        // Dropping the listener stops the accept loop and joins its threads
-        // (the ABI v3 thread discipline) before the next bind.
-        let mut slot = state.slot();
-        slot.listener = None;
-        slot.tables = None;
-    }
-    serde_json::to_vec(&json!({ "stopped": true }))
-        .map_err(|error| format!("stop reply encode: {error}"))
-}
-
-/// The registration faces (routes, upgrade, fallback, contributors, taps,
-/// render).
-fn registration(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-    match method {
-        METHOD_REGISTER_ROUTE => {
-            let request: RouteRequest = decode(payload)?;
-            let kind = parse_kind(&request.kind)?;
-            let body_mode = request.body_mode()?;
-            let max_body_bytes = request.max_body_bytes()?;
-            state
-                .tables()?
-                .register(Route {
-                    kind,
-                    path: request.path,
-                    handler: request.handler,
-                    body_mode,
-                    max_body_bytes,
-                })
-                .map_err(|error| error.message().to_owned())?;
-            encode_ok("registered")
-        }
-        METHOD_REGISTER_UPGRADE => {
-            let request: UpgradeRequest = decode(payload)?;
-            state
-                .tables()?
-                .register_upgrade(UpgradeRoute {
-                    path: request.path,
-                    handler: request.handler,
-                })
-                .map_err(|error| error.message().to_owned())?;
-            encode_ok("registered")
-        }
-        METHOD_CLAIM_FALLBACK => {
-            let handler: Endpoint = decode(payload)?;
-            state
-                .tables()?
-                .claim_fallback(handler)
-                .map_err(|error| error.message().to_owned())?;
-            encode_ok("claimed")
-        }
-        METHOD_RELEASE_FALLBACK => {
-            state.tables()?.release_fallback();
-            encode_ok("released")
-        }
-        METHOD_ADD_CONTRIBUTOR => {
-            let rows: Endpoint = decode(payload)?;
-            state
-                .tables()?
-                .add_contributor(InjectionContributor { rows });
-            encode_ok("added")
-        }
-        METHOD_ADD_TAP => {
-            let transform: Endpoint = decode(payload)?;
-            state.tables()?.add_tap(IndexTap { transform });
-            encode_ok("added")
-        }
-        METHOD_RENDER_INDEX => render(state, payload),
-        METHOD_UNREGISTER_ROUTE => {
-            let request: RouteRemoval = decode(payload)?;
-            let kind = parse_kind(&request.kind)?;
-            state.tables()?.unregister(kind, &request.path);
-            encode_ok("unregistered")
-        }
-        other => Err(format!("unknown {PLUGIN_NAME} registration method {other}")),
-    }
-}
-
-fn encode_ok(field: &str) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(&json!({ field: true }))
-        .map_err(|error| format!("registration reply encode: {error}"))
-}
-
-fn render(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
-    let mut rendered: String = decode(payload)?;
-    let host = state.host.ok_or("fr-web render: no host vtable copied")?;
-    let caller = VtableCaller {
-        host: fr_host_link::HostLink::new(host),
-    };
-    let snapshot = state.tables()?.snapshot();
-    for contributor in snapshot.contributors() {
-        let rows = crate::endpoints::call_rows(&caller, &contributor.rows)?;
-        rendered = crate::index_inject::render_index_injections(&rendered, &rows);
-    }
-    for tap in snapshot.taps() {
-        rendered = crate::endpoints::call_tap(&caller, &tap.transform, &rendered)?;
-    }
-    serde_json::to_vec(&json!({ "html": rendered }))
-        .map_err(|error| format!("render reply encode: {error}"))
-}
-
 impl ShellState {
     /// The route tables of the bound listener (the registration face).
-    fn tables(&self) -> Result<std::sync::Arc<RouteTables>, String> {
+    pub(crate) fn tables(&self) -> Result<std::sync::Arc<RouteTables>, String> {
         self.slot()
             .tables
             .clone()
@@ -1415,6 +1227,29 @@ mod tests {
     }
 
     #[test]
+    fn the_call_cancelled_probe_reads_the_carrier_registry() {
+        let state = ShellState::new(None);
+        let probe = |rpc_id: &str| -> bool {
+            let reply = dispatch(
+                &state,
+                super::METHOD_CALL_CANCELLED,
+                serde_json::to_vec(&serde_json::json!({ "rpcId": rpc_id }))
+                    .expect("encode")
+                    .as_slice(),
+            )
+            .expect("call-cancelled");
+            serde_json::from_slice::<serde_json::Value>(&reply).expect("decode")["cancelled"]
+                .as_bool()
+                .expect("cancelled flag")
+        };
+        assert!(!probe("r1"));
+        state.cancelled.cancel("r1");
+        assert!(probe("r1"));
+        assert!(!probe("r2"));
+        assert!(!probe(""));
+    }
+
+    #[test]
     fn the_descriptor_declares_the_runtime_ready_listener_and_zero_inject() {
         let value: serde_json::Value =
             serde_json::from_str(&descriptor_json()).expect("descriptor JSON");
@@ -1519,8 +1354,8 @@ mod tests {
 
     #[test]
     fn route_kind_parsing_is_closed() {
-        super::parse_kind("exact").expect("exact parses");
-        super::parse_kind("prefix").expect("prefix parses");
-        super::parse_kind("other").expect_err("an unknown kind refuses");
+        super::control::parse_kind("exact").expect("exact parses");
+        super::control::parse_kind("prefix").expect("prefix parses");
+        super::control::parse_kind("other").expect_err("an unknown kind refuses");
     }
 }

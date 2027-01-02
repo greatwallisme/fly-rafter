@@ -96,8 +96,9 @@ async function call(
   rpc: RpcCaller,
   method: string,
   args: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<unknown> {
-  const raw: unknown = await rpc.call('/api', method, { args })
+  const raw: unknown = await rpc.call('/api', method, { args }, signal)
   const shape = raw as {
     ok?: boolean
     value?: unknown
@@ -254,12 +255,13 @@ export async function workspaceFileSearch(
   sessionId: string,
   location: WorkspaceLocation,
   request: WorkspaceFileSearchRequest,
+  signal?: AbortSignal,
 ): Promise<WorkspaceFileSearchResult> {
   const value = await call(rpc, 'workspaceFiles/search', {
     workspaceFileScopeId: sessionId,
     location,
     request,
-  }) as WorkspaceFileSearchResult
+  }, signal) as WorkspaceFileSearchResult
   return value
 }
 

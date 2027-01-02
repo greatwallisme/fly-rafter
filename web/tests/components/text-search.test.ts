@@ -127,6 +127,42 @@ describe('TextSearchIndex.search', () => {
     expect(ids('ab', [{ id: 'a' }])).toEqual([])
   })
 
+  it('orders fuzzy subsequence hits by fuzzysort score', () => {
+    // Word starts outrank letters scattered inside one word (dsh util-text-search).
+    expect(ids('ftr', [{ id: 'filter' }, { id: 'f-t-r-x' }])).toEqual(['f-t-r-x', 'filter'])
+  })
+
+  it('finds a word-start match when an earlier letter mid-word would align first', () => {
+    // fuzzysort aligns `plg` on the `p` inside `Open` and `cpt` on the `c` inside `Script`.
+    expect(ids('plg', [{ id: 'Open plugin manager' }])).toEqual(['Open plugin manager'])
+    expect(ids('cpt', [{ id: 'Script compact' }])).toEqual(['Script compact'])
+  })
+
+  it('scores every term of a multi-term query against the same key', () => {
+    expect(ids('plgn mngr', [{ id: 'Open plugin manager' }, { id: 'Open plugin list' }]))
+      .toEqual(['Open plugin manager'])
+    expect(ids('plgn plg', [{ id: 'Open plugin manager' }])).toEqual(['Open plugin manager'])
+  })
+
+  it('skips absent and empty values', () => {
+    const items: readonly Row[] = [{ id: '' }, { id: 'kept', title: '' }]
+    expect(new TextSearchIndex(items, row => ({ fuzzy: [row.id, row.title, undefined], substring: [undefined, ''] })).search('kept'))
+      .toEqual([items[1]])
+    expect(new TextSearchIndex(items, () => ({})).search('kept')).toEqual([])
+  })
+
+  it('reuses prepared keys across update and returns what a fresh build returns', () => {
+    const index = new TextSearchIndex(rows, keys)
+    const queries = ['cpt', 'model', 'mouse', 'paste composer', 'ses tit']
+    for (const query of queries) index.search(query)
+    const changed = [...rows].reverse().filter(row => row.id !== 'computer-use')
+    const next = index.update(changed, keys)
+    const fresh = new TextSearchIndex(changed, keys)
+    for (const query of queries) expect(next.search(query)).toEqual(fresh.search(query))
+    expect(next.search('')).toEqual(changed)
+    expect(index.search('')).toBe(rows)
+  })
+
   it('update builds an independent index over the new list', () => {
     const first = new TextSearchIndex(rows, keys)
     const next = first.update([{ id: 'other' }], keys)

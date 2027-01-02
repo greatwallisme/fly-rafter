@@ -157,6 +157,16 @@ pub trait Services: Send + Sync {
     /// implementation runs the activation on its own thread and contains
     /// failures.
     fn promote(&self, _session_id: &str) {}
+
+    /// Whether the Web client aborted the RPC call this services view
+    /// belongs to (the carrier's `/api/rpc-cancel` registry read through
+    /// `webServer#call-cancelled`).
+    ///
+    /// The default answers `false`: only the aggregate `rpc-call` path binds
+    /// an `rpcId`, and fakes/route handlers have no cancellation to observe.
+    fn call_cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// The wire-backed [`Services`] implementation (the copied vtable).
@@ -166,6 +176,9 @@ pub struct WireServices<'a> {
     pub link: &'a WireLink,
     /// The `/api/file` single-file cap (read once from the attachment limits).
     pub max_file_bytes: u64,
+    /// The RPC correlation id of the aggregate call being served, when this
+    /// view belongs to one (`rpc-call`), for the cancellation probe.
+    pub rpc_id: Option<&'a str>,
 }
 
 impl WireServices<'_> {
@@ -457,6 +470,25 @@ impl Services for WireServices<'_> {
             self.max_file_bytes,
             *self.link,
         );
+    }
+
+    fn call_cancelled(&self) -> bool {
+        let Some(rpc_id) = self.rpc_id else {
+            return false;
+        };
+        let Ok(payload) = serde_json::to_vec(&json!({ "rpcId": rpc_id })) else {
+            return false;
+        };
+        self.link
+            .require(
+                fr_wire::services::web_server::SERVICE_NAME,
+                fr_wire::services::web_server::METHOD_CALL_CANCELLED,
+                &payload,
+            )
+            .ok()
+            .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok())
+            .and_then(|document| document.get("cancelled").and_then(Value::as_bool))
+            .unwrap_or(false)
     }
 }
 

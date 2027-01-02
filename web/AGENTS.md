@@ -50,3 +50,9 @@ cd web && npm run test         # 只 vitest run（不产 dist）
 
 ## Phase 10.4 实验插件开关
 - `PluginsMainPanel` 的「实验功能」区列出 fr 内置可选实验 bundle（当前 `session-auto-resume` / 会话自动恢复），读取 `pluginInventory/list` 的行启用态，点击经 `pluginManager/setPluginEnabled`（`src/api/plugins.ts` `pluginManagerSetPluginEnabled`）热启用/停用并由宿主 reconcile 立即生效；结果 `applied` 显示即时生效，其它结果展示 `nextStep`。组件测试在 `web/tests/components/shell-surfaces.test.ts`，API 测试 `web/tests/api/plugins.test.ts`，源码合约钉测 `crates/fr/tests/web_components_phase10.rs::the_web_components_contract_pins_the_experimental_bundle_store`。
+
+## Phase 10.5 Web 客户端 UI 补齐
+- `src/components/rightdock/files-search.ts`（规则归一/默认 22 项/偏好读写与 `dsh.sidebar-files.workspace-search.v1` localStorage 键/结果树合成/高亮/空结果提示）与 `files-search-panel.tsx`（排除规则设置面板）实现 dsh `ui-sidebar-files` 搜索；`files-body.tsx` 头部搜索开关打开搜索条（查询/隐藏项/清空/设置），每个查询或偏好变化以 `AbortController` 取消上一 `workspaceFiles/search`（错误 AbortError 静默、失败可重试），结果合成展开树并高亮。样式在 `src/styles/shell.css` 的 `.rdFiles*` 段。
+- Web transport（`src/transport/rpc.ts`）在带 `AbortSignal` 的 unary 调用 abort 时向 `api/rpc-cancel` POST `{rpcId}`（尽力而为），宿主 `fr-web` 记录并由搜索循环经 `webServer#call-cancelled` 探测终止 ripgrep；`workspaceFileSearch(..., signal?)` 透传 signal。
+- 共享搜索过滤 `src/components/ui-primitives/text-search.ts` 改为 dsh `util/text-search` 逐字移植并使用 `fuzzysort@4.0.2`（npm 依赖已入 `package.json`/lock），子序列评分/word-start 约束与 dsh 一致。
+- Web locale 席位 `src/i18n/locale.ts`：命名空间词典注册、active 切换（默认 `zh`）、回退 active→en→zh→key、占位符替换、`useTranslate`/`useLocale`；`session-auto-resume` 注册 dsh 八语字典并经席位翻译（日期格式跟随 active locale），语言偏好未接 Host settings（偏差记录于 task_plan）。mcpManager Connectors/OAuth 管理页不实现（account/OAuth 排除面）。

@@ -392,6 +392,16 @@ pub mod subprocess {
     /// each range's tree is `SIGKILLed` directly. Idempotent; never blocks on
     /// a child.
     pub const METHOD_HOST_EXIT: u32 = 10;
+    /// `{handle, stream, timeout_ms}` → `{data: base64, eof}` — one bounded
+    /// read from a streamed (`pipe`) output disposition.
+    ///
+    /// The raw-pipe counterpart of [`METHOD_WAIT_OUTPUT`]: a spawn whose
+    /// stdout/stderr is the `"pipe"` disposition exposes no collector, and
+    /// this method parks up to `timeout_ms` for the next raw chunk (at most
+    /// one bounded pipe chunk), answering it base64-encoded with `eof` when
+    /// the pipe closed. A handle without a streamed stream refuses; the
+    /// reader applies backpressure (one chunk in flight per stream).
+    pub const METHOD_READ_STREAM: u32 = 11;
 }
 
 /// The `'jobs'` service face (owner crate `fr-shell`).

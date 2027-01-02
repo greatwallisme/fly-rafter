@@ -862,6 +862,7 @@ body[data-ds-dark-theme] .rdGuideHero {
 /* ---------- Right dock files ---------- */
 
 .rdFiles {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -971,6 +972,270 @@ body[data-ds-dark-theme] .rdGuideHero {
   color: var(--dsw-alias-danger, #d9534f);
   font-size: 12px;
   line-height: 26px;
+}
+
+/* The search bar above the tree: settings control, field, hidden toggle, clear
+   (dsh `ui-sidebar-files` `.searchBar` / `.searchField`). */
+.rdFilesSearchBar {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 42px;
+  padding: 8px 8px 4px;
+}
+
+.rdFilesSearchField {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 0 2px;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+}
+
+.rdFilesSearchField:focus-within {
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.rdFilesSearchTool {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.rdFilesSearchTool:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.rdFilesSearchTool svg {
+  width: 14px;
+  height: 14px;
+}
+
+.rdFilesSearchToolArt {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.rdFilesSearchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 4px;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+}
+
+.rdFilesSearchInput::placeholder {
+  color: var(--dsw-alias-label-dimmed);
+}
+
+.rdFilesSearchInput::-webkit-search-cancel-button {
+  display: none;
+}
+
+.rdFilesSearchStatus {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  align-items: center;
+  min-height: 18px;
+  margin: 0;
+  padding: 2px 18px 0;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+}
+
+.rdFilesSearchStatusIdle {
+  min-height: 0;
+  padding: 0;
+}
+
+.rdFilesSearchSpinner {
+  flex: none;
+}
+
+.rdFilesSearchBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.rdFilesSearchFailure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  padding-bottom: 6px;
+}
+
+.rdFilesRetry {
+  margin-left: 10px;
+  padding: 2px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.rdFilesRetry:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.rdFilesNote {
+  margin: 0;
+  padding: 3px 10px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.rdFilesHint {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 2px;
+  color: var(--dsw-alias-label-caption);
+  vertical-align: middle;
+}
+
+.rdFilesMatch {
+  color: var(--dsw-alias-state-business-primary);
+  background: transparent;
+}
+
+/* The exclusion settings panel floats over the tree below the search bar. */
+.rdFilesSettings {
+  position: absolute;
+  top: 42px;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 6px 4px 6px 10px;
+  background: var(--dsw-alias-bg-base);
+  border-radius: var(--dsw-radius-lg);
+  outline: none;
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+.rdFilesSettingsHeader {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  align-items: center;
+}
+
+.rdFilesSettingsTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.rdFilesSettingsDescription {
+  flex: 0 0 auto;
+  margin: 0 0 4px;
+  padding-right: 6px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+}
+
+.rdFilesRule {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 32px;
+  margin: 0;
+  padding: 0 0 0 2px;
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.rdFilesSettingsOption {
+  border-top: none;
+}
+
+.rdFilesAddRule {
+  padding-right: 6px;
+}
+
+.rdFilesAddRule:focus-within {
+  border-top-color: var(--dsw-alias-state-business-primary);
+}
+
+.rdFilesRuleInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+}
+
+.rdFilesRuleInput::placeholder {
+  color: var(--dsw-alias-label-dimmed);
+}
+
+.rdFilesSettingsError {
+  flex: 0 0 auto;
+  margin: 0 0 4px;
+  color: var(--dsw-alias-state-error-primary);
+  font: var(--dsw-font-xxs-12);
+}
+
+.rdFilesRules {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  overscroll-behavior: contain;
+}
+
+.rdFilesRuleLabel {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.rdFilesRuleCheck {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin: 0 1px;
+  accent-color: var(--dsw-alias-state-business-primary);
+}
+
+.rdFilesRuleName {
+  min-width: 0;
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.rdFilesRuleOff .rdFilesRuleName {
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* ---------- Right dock document preview ---------- */

@@ -32,6 +32,7 @@ pub mod inspect;
 pub mod jobs_archive;
 pub mod jobs_local;
 pub mod jobs_types;
+pub mod output;
 pub mod plugin_shell;
 pub mod pump;
 pub mod remote;

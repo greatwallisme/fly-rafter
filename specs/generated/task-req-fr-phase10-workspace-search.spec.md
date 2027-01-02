@@ -10,15 +10,15 @@ satisfies: [REQ-FR-WEB-WORKSPACE, REQ-FR-WEB]
 
 ## Decisions
 
-- 适配器 MUST：`workspaceFiles/search` 描述符为 session-scoped unary，参数依次为 `workspaceFileScopeId`（必填 string）、`location`（必填 any）、`request`（必填 any）；`fr-web-api` 静态 inject `subprocess`（fr-shell 的 subprocess 面）。
+- 适配器 MUST：`workspaceFiles/search` 描述符为 session-scoped unary，参数依次为 `workspaceFileScopeId`（必填 string）、`location`（必填 any）、`request`（必填 any）；`fr-web-api` 以 optional 声明 `subprocess`（fr-shell 的 subprocess 面；缺席按 Phase 10.3 降级）。
 - 适配器 MUST：`request` 校验 `query` 为字符串、`excludedPaths` 为字符串数组、`includeHidden`/`respectGitignore` 为布尔；缺失或类型错误答 `gateway/bad-request`；`query` 按 ECMAScript trim（含 BOM）裁剪后为空答 `gateway/bad-request` `query must not be blank`。
 - 适配器 MUST：沿用 `resolve_scope` + `resolve_location_path` + `fs` `contains` 限定：未知 `workspaceFileScopeId` 答 `gateway/lookup-not-found`（`field: workspaceFileScopeId`，不再回落到默认目录），scope 与目标均经 `fs#resolve` 后比较；外部路径答 `workspace-file/outside-workspace`；未授权 `hostId` 答 `workspace-file/host-not-authorized`；目标缺失答 `workspace-file/not-found`，非目录答 `workspace-file/not-directory`（details 带 `kind`）；以上拒绝都不得 spawn ripgrep。
 - 适配器 MUST：ripgrep 命令行以 `--no-config` 开头，随后依次为 `--files`、可选 `--sort=path`、`--null`、`--path-separator=/`、可选 `--hidden`（`includeHidden`）、可选 `--no-ignore`（`!respectGitignore`）、VCS 元数据名（`.git`/`.svn`/`.hg`/`.bzr`/`.jj`/`.sl`）与 `excludedPaths` 的 `--glob=!` 转义项（含 `/` 的排除项加 `/` 前缀，glob 元字符 `\*?[]{}!` 字面转义）；ripgrep 路径按非空 `FR_RIPGREP`（空白或非 Unicode 即失败）否则 `rg` 解析；在 `target_key` 目录下运行。
-- 适配器 MUST：以 `subprocess` 的 collect 流读取 NUL 分隔路径并跨读切片处理完整记录（`waitOutput` 带 `max_bytes` 512 KiB 分页与 `wait_from` 等待游标，单条回复保持在宿主 16 MiB 回复上限内；被切片截断的多字节路径从末尾 NUL 之后重读，不忙等；`sealed` 且切片满时继续分页直到未读字节耗尽）；条目超过 `search.maxEntries`（默认 100000）时终止首次列举并以 `--sort=path` 重跑；结果按 `/` 段数升序再按 UTF-16 路径序排序，截断到 `search.maxResults`（默认 512）并置 `truncated`；`incomplete` 为最后一次列举被提前终止或 ripgrep 退出码为 2。
+- 适配器 MUST：以 `subprocess` 的 raw pipe 流式读取 NUL 分隔路径（Phase 10.5：spawn `stdout: "pipe"`，经 `METHOD_READ_STREAM` 的 64 KiB 背压块循环读取；跨块保留残片、EOF 收尾无 NUL 尾记录、每条记录 lossy 解码 UTF-8）；每次读取循环先查客户端取消（`Services::call_cancelled()` 经 `webServer#call-cancelled`，由 `/api/rpc-cancel` 记录）与超时，取消答 `gateway/cancelled`（`Remote invocation "workspaceFiles/search" was aborted`）并终止/dispose 进程；条目超过 `search.maxEntries`（默认 100000）时终止首次列举并以 `--sort=path` 重跑；结果按 `/` 段数升序再按 UTF-16 路径序排序，截断到 `search.maxResults`（默认 512）并置 `truncated`；`incomplete` 为最后一次列举被提前终止或 ripgrep 退出码为 2。
 - 适配器 MUST：匹配为大小写不敏感子串：`query` 不含 `/` 时只匹配条目 basename，含 `/` 时匹配相对路径；匹配文件的祖先目录按目录去重加入；空目录不出现；文件类型标 `file`、推断祖先标 `directory`。
 - 适配器 MUST：spawn/读取/等待失败答 `workspace-file/search-failed` 并带 `Could not launch or read workspace file search: <cause>; the subprocess provider must be able to execute the packaged ripgrep binary`；退出码不在 {0,1,2} 或带 signal 时答 `Workspace file search exited with code <code> and signal <signal>; check the subprocess provider[: <stderr>]`（缺失值写 `null`）；超过 `search.timeoutMs`（默认 30000）答 `Workspace file search timed out; narrow the workspace or increase search.timeoutMs`；失败/超时/提前终止路径 MUST 终止、等待并 dispose 进程句柄。
 - Web 客户端 MUST：导出 `workspaceFileSearch(rpc, sessionId, location, request)`，发送 `{workspaceFileScopeId, location, request}` 并返回 `{matches, truncated, incomplete}`，错误按 `ApiError` 透传。
-- 已知偏差（记录）：fr 经 `subprocess` collect 读取（无 pipe 流式），stdout 保留窗 64 MiB（未消费积压超限答 `workspace-file/search-failed`）；RPC 无 per-call abort signal（HTTP 超时/断连不取消，最坏等待至 timeoutMs）；静态注入 `subprocess`（无该服务的裁减组合下插件不激活）；Web 右栏文件树暂无搜索框 UI（仅导出客户端调用面）。
+- 已知偏差（记录）：客户端取消经显式 `/api/rpc-cancel` 宣告（而非 socket 断连观测），只覆盖携带 `rpcId` 的聚合 unary 调用；取消登记表条目 300s TTL；`subprocess` 为 optional 声明；Web 右栏搜索框 UI 于 Phase 10.5 交付（`task-req-fr-phase10-5-web-client-ui`）。
 
 ## Boundaries
 
@@ -32,8 +32,15 @@ satisfies: [REQ-FR-WEB-WORKSPACE, REQ-FR-WEB]
 - crates/fr-shell/src/service/tests.rs
 - crates/fr-subprocess-ssh/src/service.rs
 - crates/fr-wire/src/services/session.rs
+- crates/fr-wire/src/services/misc.rs
+- crates/fr-wire/src/services/web.rs
+- crates/fr-wire/src/web_rpc.rs
+- crates/fr-web/src/**
+- crates/fr-subprocess-ssh/src/service.rs
 - crates/fr/tests/workspace_search_entry.rs
 - web/src/api/workspace.ts
+- web/src/components/rightdock/**
+- web/src/transport/rpc.ts
 - web/src/api/index.ts
 - web/tests/api/workspace.test.ts
 - specs/generated/task-req-fr-phase10-workspace-search.spec.md
@@ -120,13 +127,13 @@ Scenario: 退出码分类与启动/读取失败文案
   当 执行 search
   那么 退出 2 保留结果并置 incomplete；退出 3/信号/spawn/读取失败答 workspace-file/search-failed 且消息逐字 dsh（含 stderr 尾）
 
-Scenario: 超时与保留窗溢出在清理后失败
+Scenario: 超时清理与无效 UTF-8 记录 lossy 收集
   Test:
     Package: fr-web-api
-    Filter: search_dispatch_fails_on_timeout_and_lossy_output_after_cleanup
-  假设 subprocess 不产出且超过 timeoutMs，或输出标记 lossy
+    Filter: search_dispatch_fails_on_timeout_and_collects_invalid_utf8_records
+  假设 subprocess 不产出且超过 timeoutMs，或 raw stdout 含无效 UTF-8 字节并正常 EOF
   当 执行 search
-  那么 答 workspace-file/search-failed（超时/保留缓冲文案）且 terminate 与 dispose 各被调用
+  那么 超时答 workspace-file/search-failed 并 terminate/dispose；无效字节按记录 lossy 解码收集
 
 Scenario: 描述符注册第六 RPC 且命名空间认领该方法
   Test:

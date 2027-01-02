@@ -6,6 +6,10 @@
 import { transportError } from '../api/errors.ts'
 import { randomUuid } from './uuid.ts'
 
+/** The carrier's client-abort announcement route (document-relative; the
+ * server's `/api/rpc-cancel` face, fr-wire `web_server::RPC_CANCEL_PATH`). */
+const RPC_CANCEL_ROUTE = 'api/rpc-cancel'
+
 /** `POST api/<channel>/<endpoint>` route slices (the fixture `routeExamples`). */
 const CHANNEL_PATTERN = /^\/[A-Za-z0-9._~-]+$/
 /** Endpoint segment charset (the fixture `endpointSegmentPattern`). */
@@ -76,27 +80,44 @@ export function createWebConnectionRpc(doFetch?: RpcFetch): RpcCaller {
       // The channel key is absolute; a page posts the document-relative form, and
       // a carrier that resolves against the host root accepts the same form.
       const route = `${channel}/${endpoint}`.slice(1)
-      const response = await send(
-        route,
-        {
+      // The Carrier abort closes the fetch request; a synchronous host call
+      // cannot observe the closed socket, so the transport announces the
+      // abort on the carrier's cancellation route (`/api/rpc-cancel`) keyed by
+      // the envelope's correlation id. Best effort: a failed announcement
+      // never masks the caller's abort.
+      const announceAbort = (): void => {
+        void send(RPC_CANCEL_ROUTE, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(message),
-          ...(signal === undefined ? {} : { signal }),
-        },
-      )
-      if (!response.ok) {
-        throw transportError(`transport failure for ${channel}/${endpoint}: HTTP ${String(response.status)}`)
+          body: JSON.stringify({ rpcId }),
+        }).catch(() => {})
       }
-      const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
-      const full = mediaType === 'multipart/form-data'
-        ? await parseBinaryResponse(response)
-        : parseConnectionResponse(await response.json())
-      signal?.throwIfAborted()
-      if (full.rpcId !== rpcId) {
-        throw transportError(`rpcId mismatch for ${endpoint}: sent ${rpcId}, got ${full.rpcId}`)
+      signal?.addEventListener('abort', announceAbort, { once: true })
+      try {
+        const response = await send(
+          route,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(message),
+            ...(signal === undefined ? {} : { signal }),
+          },
+        )
+        if (!response.ok) {
+          throw transportError(`transport failure for ${channel}/${endpoint}: HTTP ${String(response.status)}`)
+        }
+        const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+        const full = mediaType === 'multipart/form-data'
+          ? await parseBinaryResponse(response)
+          : parseConnectionResponse(await response.json())
+        signal?.throwIfAborted()
+        if (full.rpcId !== rpcId) {
+          throw transportError(`rpcId mismatch for ${endpoint}: sent ${rpcId}, got ${full.rpcId}`)
+        }
+        return full.result
+      } finally {
+        signal?.removeEventListener('abort', announceAbort)
       }
-      return full.result
     },
   }
 }

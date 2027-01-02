@@ -43,6 +43,21 @@ pub mod web_server {
     /// `webServer.register` returned disposer): the route table already
     /// supports removal, this exposes it across the dynamic channel.
     pub const METHOD_UNREGISTER_ROUTE: u32 = 23;
+    /// `{rpcId}` → `{cancelled: bool}` — whether the carrier recorded a
+    /// cancellation for one in-flight RPC call (the HTTP client aborted the
+    /// request and announced it on `/api/rpc-cancel`).
+    ///
+    /// A consumer polls this from its own call loop (the aggregate adapter's
+    /// `rpc-call` holds its activation lock for the call, so the cancellation
+    /// cannot ride a re-entrant `webApi` call): the carrier owns the registry
+    /// and its mutex is free while the call runs.
+    pub const METHOD_CALL_CANCELLED: u32 = 24;
+    /// The `/api` path the Web transport posts an aborted RPC's `{rpcId}` to.
+    ///
+    /// The carrier's client-disconnect cancellation face: the browser's
+    /// `AbortSignal` announces itself here because a synchronous host call
+    /// cannot observe the closed socket.
+    pub const RPC_CANCEL_PATH: &str = "/api/rpc-cancel";
 }
 
 /// The `'webApp'` service face (owner crate `fr-web`, appendix v3 §9.1).

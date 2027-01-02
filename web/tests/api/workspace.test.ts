@@ -6,10 +6,13 @@ import { workspaceFileSearch } from '../../src/api/workspace.ts'
 
 function scripted(result: { ok: boolean, value?: unknown, error?: { code: string, message: string } }) {
   const payloads: Record<string, unknown> = {}
+  const signals: Record<string, AbortSignal | undefined> = {}
   return {
     payloads,
-    async call(_channel: string, endpoint: string, payload: unknown) {
+    signals,
+    async call(_channel: string, endpoint: string, payload: unknown, signal?: AbortSignal) {
       payloads[endpoint] = (payload as { args?: unknown }).args
+      signals[endpoint] = signal
       return result
     },
   }
@@ -41,6 +44,18 @@ describe('workspaceFileSearch', () => {
       location: { path: '/workspace', hostId: 'local-host' },
       request,
     })
+  })
+
+  it('forwards the call AbortSignal to the RPC transport', async () => {
+    const rpc = scripted({ ok: true, value: { matches: [], truncated: false, incomplete: false } })
+    const controller = new AbortController()
+    await workspaceFileSearch(rpc as never, 's-1', { path: '/workspace' }, {
+      query: 'x',
+      excludedPaths: [],
+      includeHidden: false,
+      respectGitignore: false,
+    }, controller.signal)
+    expect(rpc.signals['workspaceFiles/search']).toBe(controller.signal)
   })
 
   it('surfaces the gateway error code and message verbatim', async () => {

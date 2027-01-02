@@ -12,6 +12,7 @@ import {
   recoverySummary,
 } from '../../src/components/session-auto-resume/RecoveryCard.tsx'
 import { autoResumeT } from '../../src/components/session-auto-resume/locales.ts'
+import { setLocale } from '../../src/i18n/locale.ts'
 import type {
   SessionAutoResumeDecision,
   SessionAutoResumeItem,
@@ -36,6 +37,29 @@ const asked = (count: number): SessionAutoResumeItem[] =>
   }))
 
 describe('session recovery card', () => {
+  it('translates through the locale seat and switches to English', () => {
+    setLocale('en')
+    try {
+      const html = render({
+        previousRun: 'settled',
+        selectionLimit: 10,
+        items: asked(2),
+        earlierRuns: [],
+      })
+      expect(html).toContain('aria-label="Session recovery"')
+      expect(html).toContain('2 sessions were interrupted by a restart')
+      expect(html).toContain('Continue selected (2)')
+      expect(html).toContain('Don&#x27;t continue')
+      expect(recoveryReason({ sessionId: 's1', title: 'A', status: 'failed', errorCode: 'session/agent-busy' }))
+        .toBe('The session is busy. Try continuing it later.')
+      expect(autoResumeT('status.queued')).toBe('Waiting')
+    } finally {
+      setLocale('zh')
+    }
+    expect(render({ previousRun: 'settled', selectionLimit: 10, items: asked(1), earlierRuns: [] }))
+      .toContain('1 个会话因重启中断')
+  })
+
   it('renders nothing for an absent or empty view', () => {
     expect(render(null)).toBe('')
     expect(render({ previousRun: 'settled', selectionLimit: 10, items: [], earlierRuns: [] })).toBe('')

@@ -39,6 +39,7 @@ use crate::routes::{
 use crate::services::{Services, WireServices};
 use crate::wire_link::WireLink;
 
+mod rpc_dispatch;
 mod streams;
 
 /// The dylib artifact's plugin name.
@@ -228,7 +229,7 @@ pub struct ShellState {
     config: Value,
     /// The staged upload receipts (the W2-f per-session table; teardown
     /// drops it fail-closed).
-    receipts: crate::upload::Receipts,
+    pub(crate) receipts: crate::upload::Receipts,
     /// The side-conversation parent cache (`sessionId` → `(parentSession,
     /// createdAt)` for a side session; `None` for an ordinary one).
     pub(crate) side_origins: Mutex<std::collections::HashMap<String, Option<(String, i64)>>>,
@@ -274,6 +275,7 @@ pub(crate) const fn services_for(link: &WireLink, max_file_bytes: u64) -> WireSe
     WireServices {
         link,
         max_file_bytes,
+        rpc_id: None,
     }
 }
 
@@ -290,7 +292,7 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_CANCEL_BODY => cancel_body(state, payload),
         METHOD_BODY_FRAME => body_frame(state, payload),
         METHOD_REGISTER_ROUTES => register_routes(state),
-        METHOD_RPC_CALL => rpc_call(state, payload),
+        METHOD_RPC_CALL => rpc_dispatch::rpc_call(state, payload),
         METHOD_STREAM_OPEN => stream_open(state, payload),
         METHOD_SESSION_RESOURCE => session_resource(payload),
         METHOD_WAIT_SETTLED => wait_settled(state, payload),
@@ -472,60 +474,11 @@ fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&reply).map_err(|error| format!("stream-open reply encode: {error}"))
 }
 
-/// One aggregated unary RPC call (REQ-FR-WEB-RPC-4).
-///
-/// The `session` namespace (W2-b) composes the existing domain services; an
-/// endpoint no adapter owns answers `gateway/invocation-unavailable`
-/// truthfully rather than fabricating a value.
-fn rpc_call(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
-    let document: Value =
-        serde_json::from_slice(payload).map_err(|error| format!("rpc-call decode: {error}"))?;
-    let endpoint = document
-        .get("endpoint")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "rpc-call payload carries no endpoint".to_owned())?;
-    let args = document.get("args").cloned().unwrap_or(Value::Null);
-    let link = link_of(state)?;
-    let max_file_bytes = max_file_bytes(&link);
-    let services = services_for(&link, max_file_bytes);
-    let call = crate::session::Call {
-        endpoint,
-        args: &args,
-    };
-    let result = crate::session::dispatch(&services, Some(&state.receipts), call)
-        .or_else(|| {
-            crate::aux_rpc::dispatch(
-                &services,
-                crate::aux_rpc::Call {
-                    endpoint,
-                    args: &args,
-                },
-            )
-        })
-        .or_else(|| crate::settings::dispatch(&services, endpoint, &args))
-        .or_else(|| crate::config_batch::dispatch(&services, endpoint, &args))
-        .or_else(|| {
-            crate::session_status::dispatch(&services, &state.session_status, endpoint, &args)
-        })
-        .or_else(|| crate::session_auto_resume::dispatch(&services, endpoint, &args))
-        .or_else(|| roster_dispatch(&services, endpoint, &args))
-        .or_else(|| crate::sidechat::dispatch(&services, endpoint, &args))
-        .or_else(|| upload_dispatch(state, &services, endpoint, &args))
-        .unwrap_or_else(|| {
-            fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::at_endpoint(
-                fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
-                endpoint,
-                "this build exports no such method",
-            ))
-        });
-    serde_json::to_vec(&result).map_err(|error| format!("rpc-call reply encode: {error}"))
-}
-
 /// The W4-a roster namespace dispatcher: `workspace` (ten unary
 /// methods + baseline) and `workspaceFiles` (four read methods). An
 /// owned namespace with an unknown method answers
 /// `gateway/invocation-unavailable` truthfully (the `aux_rpc` judgment).
-fn roster_dispatch(
+pub(super) fn roster_dispatch(
     services: &dyn Services,
     endpoint: &str,
     args: &Value,
@@ -593,7 +546,7 @@ fn roster_dispatch(
 
 /// The `fileUploads` namespace dispatcher (the W2-f unary face): one
 /// method, session-scoped, over the shell's receipt table.
-fn upload_dispatch(
+pub(super) fn upload_dispatch(
     state: &ShellState,
     services: &dyn Services,
     endpoint: &str,

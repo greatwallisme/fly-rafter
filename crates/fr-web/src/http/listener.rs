@@ -21,6 +21,7 @@ use base64::Engine as _;
 use super::body::{BodyLimits, read_body, read_body_stream};
 use super::head::{Head, HeadLimits, HeadRead, decode_path, read_head, split_target};
 use super::response::{Response, write_head_only, write_response};
+use crate::cancel::CallCancellation;
 use crate::config::ListenerConfig;
 use crate::connection_link::{Admit, ConnectionLink, IndexAuth, now_millis, request_document};
 use crate::documents::{RouteReply, RouteRequest};
@@ -107,6 +108,11 @@ struct Shared {
     /// The per-connection token source (the streaming pump's accumulator
     /// isolation key: two concurrent uploads must not merge their frames).
     conn_seq: Arc<std::sync::atomic::AtomicU64>,
+    /// The recorded per-RPC cancellations the browser announced on
+    /// `/api/rpc-cancel` (the adapter polls them through `webServer`); the
+    /// `webServer` owner installs its own registry after the bind so the
+    /// service face and the carrier share one book.
+    cancellation: Arc<Mutex<Arc<CallCancellation>>>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -219,6 +225,7 @@ impl Listener {
             diagnostics,
             connection: Arc::new(Mutex::new(None)),
             conn_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            cancellation: Arc::new(Mutex::new(Arc::new(CallCancellation::new()))),
         };
         let accept_thread = spawn_accept_loop(
             listener,
@@ -314,6 +321,23 @@ impl Listener {
             .connection
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(link);
+    }
+
+    /// Installs the `webServer` owner's RPC-call cancellation registry so
+    /// `/api/rpc-cancel` and `webServer#call-cancelled` share one book.
+    pub fn install_cancellation(&mut self, cancellation: Arc<CallCancellation>) {
+        *self
+            .shared
+            .cancellation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = cancellation;
+    }
+
+    /// The carrier's RPC-call cancellation registry (the `webServer`
+    /// `call-cancelled` probe reads the same one `/api/rpc-cancel` writes).
+    #[must_use]
+    pub fn cancellation(&self) -> Arc<CallCancellation> {
+        self.shared.cancellation()
     }
 
     /// The installed `connection` link, if any (a live snapshot).
@@ -419,6 +443,17 @@ impl Shared {
     /// Emits one diagnostic line through the sink.
     fn warn(&self, line: &str) {
         self.diagnostics.line(line);
+    }
+
+    /// The installed RPC-call cancellation registry (a live read: a post-bind
+    /// install reaches the already-spawned workers).
+    fn cancellation(&self) -> Arc<CallCancellation> {
+        Arc::clone(
+            &self
+                .cancellation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// The current connection link snapshot (a live read: a post-bind attach
@@ -710,6 +745,9 @@ fn dispatch(
             return Dispatch::Reply(connect_route(shared, request, pathname, query));
         }
         if is_api_path(pathname) {
+            if pathname == fr_wire::services::web_server::RPC_CANCEL_PATH {
+                return Dispatch::Reply(rpc_cancel_response(&shared.cancellation(), request));
+            }
             return api_route(shared, head, request, pathname, query);
         }
     }
@@ -865,6 +903,35 @@ fn early_api_gate(
             shared.warn(&format!("webserver: admit face failed: {message}"));
             Some(Err(Dispatch::Reply(Response::status_only(401))))
         }
+    }
+}
+
+/// Serves one client-announced call cancellation (`POST /api/rpc-cancel`,
+/// body `{rpcId}`). The route bypasses the gateway (its activation lock is
+/// held by the very call being cancelled) and records the id directly in the
+/// carrier's registry, which the adapter polls through `webServer`.
+fn rpc_cancel_response(cancellation: &CallCancellation, request: &RouteRequest) -> Response {
+    if !request.method.eq_ignore_ascii_case("POST") {
+        return Response::status_only(405);
+    }
+    let Ok(bytes) = fr_wire::base64::decode_base64(&request.body) else {
+        return Response::status_only(400);
+    };
+    let Ok(document) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Response::status_only(400);
+    };
+    let Some(rpc_id) = document
+        .get("rpcId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return Response::status_only(400);
+    };
+    cancellation.cancel(rpc_id);
+    Response {
+        status: 200,
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: b"{}".to_vec(),
     }
 }
 
@@ -1267,7 +1334,9 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::bind_failure;
+    use super::{bind_failure, rpc_cancel_response};
+    use crate::cancel::CallCancellation;
+    use fr_wire::web::RouteRequest;
     use std::net::SocketAddr;
 
     fn address() -> SocketAddr {
@@ -1291,6 +1360,30 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("--port"), "{message}");
+    }
+
+    #[test]
+    fn the_rpc_cancel_route_records_one_posted_rpc_id() {
+        let cancellation = CallCancellation::new();
+        let mut request = RouteRequest {
+            method: "POST".to_owned(),
+            path: fr_wire::services::web_server::RPC_CANCEL_PATH.to_owned(),
+            query: String::new(),
+            headers: Vec::new(),
+            body: fr_wire::base64::encode_base64(br#"{"rpcId":"r1"}"#),
+            peer: None,
+        };
+        let reply = rpc_cancel_response(&cancellation, &request);
+        assert_eq!(reply.status, 200);
+        assert!(cancellation.is_cancelled("r1"));
+        assert!(!cancellation.is_cancelled("r2"));
+        request.method = "GET".to_owned();
+        assert_eq!(rpc_cancel_response(&cancellation, &request).status, 405);
+        request.method = "POST".to_owned();
+        request.body = fr_wire::base64::encode_base64(br#"{"rpcId":""}"#);
+        assert_eq!(rpc_cancel_response(&cancellation, &request).status, 400);
+        request.body = fr_wire::base64::encode_base64(b"not-json");
+        assert_eq!(rpc_cancel_response(&cancellation, &request).status, 400);
     }
 
     #[test]

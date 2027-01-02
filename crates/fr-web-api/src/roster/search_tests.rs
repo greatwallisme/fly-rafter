@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::sync::Mutex;
 
+use fr_wire::base64::encode_base64;
 use fr_wire::services::fs as fs_wire;
 use fr_wire::services::subprocess as subprocess_wire;
 use fr_wire::services::{session_persistence, working_directory};
@@ -20,37 +21,47 @@ use crate::services::{DirEntryRow, FileInfo, FsTarget, Services};
 /// One scripted ripgrep process the fake subprocess face answers.
 #[derive(Debug, Clone)]
 struct ProcessPlan {
-    stdout: String,
+    stdout: Vec<u8>,
     visible: Vec<usize>,
     sealed: bool,
-    lossy: bool,
     wait_reply: Value,
     wait_error: Option<String>,
-    wait_output_error: Option<String>,
+    read_stream_error: Option<String>,
     stderr: String,
 }
 
 impl Default for ProcessPlan {
     fn default() -> Self {
         Self {
-            stdout: String::new(),
+            stdout: Vec::new(),
             visible: Vec::new(),
             sealed: true,
-            lossy: false,
             wait_reply: json!({ "settled": true, "exit_code": 0 }),
             wait_error: None,
-            wait_output_error: None,
+            read_stream_error: None,
             stderr: String::new(),
         }
     }
 }
 
 impl ProcessPlan {
-    /// One sealed process printing the complete stdout in one slice.
+    /// One sealed process printing the complete stdout in one chunk.
     fn sealed(stdout: &str, exit_code: i64) -> Self {
         Self {
-            stdout: stdout.to_owned(),
+            stdout: stdout.as_bytes().to_vec(),
             visible: vec![stdout.len()],
+            sealed: true,
+            wait_reply: json!({ "settled": true, "exit_code": exit_code }),
+            ..Self::default()
+        }
+    }
+
+    /// One sealed process printing raw (possibly non-UTF-8) stdout bytes.
+    fn sealed_bytes(stdout: Vec<u8>, exit_code: i64) -> Self {
+        let length = stdout.len();
+        Self {
+            stdout,
+            visible: vec![length],
             sealed: true,
             wait_reply: json!({ "settled": true, "exit_code": exit_code }),
             ..Self::default()
@@ -72,8 +83,10 @@ struct FakeState {
     spawn_payloads: Vec<Value>,
     subprocess_calls: usize,
     wait_calls: usize,
-    wait_from_last: Option<u64>,
-    wait_max_bytes_last: Option<u64>,
+    read_offset: usize,
+    read_stream_calls: usize,
+    cancel_after_reads: Option<usize>,
+    cancelled: bool,
     terminate_calls: usize,
     dispose_calls: usize,
 }
@@ -92,8 +105,10 @@ impl Default for FakeState {
             spawn_payloads: Vec::new(),
             subprocess_calls: 0,
             wait_calls: 0,
-            wait_from_last: None,
-            wait_max_bytes_last: None,
+            read_offset: 0,
+            read_stream_calls: 0,
+            cancel_after_reads: None,
+            cancelled: false,
             terminate_calls: 0,
             dispose_calls: 0,
         }
@@ -144,8 +159,10 @@ impl Fake {
             spawn_payloads: state.spawn_payloads.clone(),
             subprocess_calls: state.subprocess_calls,
             wait_calls: state.wait_calls,
-            wait_from_last: state.wait_from_last,
-            wait_max_bytes_last: state.wait_max_bytes_last,
+            read_offset: state.read_offset,
+            read_stream_calls: state.read_stream_calls,
+            cancel_after_reads: state.cancel_after_reads,
+            cancelled: state.cancelled,
             terminate_calls: state.terminate_calls,
             dispose_calls: state.dispose_calls,
         }
@@ -213,14 +230,14 @@ impl Services for Fake {
         Ok(Ok(Vec::new()))
     }
 
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the fake state lock spans one scripted dispatch so the match arm reads one consistent process plan"
-    )]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the fake dispatches every scripted subprocess method in one match so one test plan stays coherent"
-    )]
+    fn call_cancelled(&self) -> bool {
+        let state = self.state.lock().expect("fake state");
+        state.cancelled
+            || state
+                .cancel_after_reads
+                .is_some_and(|reads| state.read_stream_calls >= reads)
+    }
+
     fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
         if service == session_persistence::SERVICE_NAME
             && method == session_persistence::METHOD_PERSISTED_LIST
@@ -260,46 +277,33 @@ impl Services for Fake {
                             .unwrap_or_default();
                         state.current = Some(plan);
                         state.boundary_index = 0;
+                        state.read_offset = 0;
                         Ok(json!({ "handle": handle }))
                     }
                     Err(error) => Err(error),
                 }
             }
-            subprocess_wire::METHOD_WAIT_OUTPUT => {
-                state.wait_from_last = payload.get("wait_from").and_then(Value::as_u64);
-                state.wait_max_bytes_last = payload.get("max_bytes").and_then(Value::as_u64);
-                let from = payload.get("from").and_then(Value::as_u64).unwrap_or(0);
+            subprocess_wire::METHOD_READ_STREAM => {
+                state.read_stream_calls += 1;
                 let plan = state.current.clone().unwrap_or_default();
-                if let Some(error) = &plan.wait_output_error {
+                if let Some(error) = &plan.read_stream_error {
                     return Err(error.clone());
                 }
                 let boundary = state.boundary_index;
                 state.boundary_index += 1;
-                let bytes = plan.stdout.as_bytes();
+                let bytes = plan.stdout.as_slice();
                 let visible = plan
                     .visible
                     .get(boundary)
                     .copied()
                     .unwrap_or(bytes.len())
                     .min(bytes.len());
-                let start = usize::try_from(from).unwrap_or(0).min(visible);
-                let requested = payload
-                    .get("max_bytes")
-                    .and_then(Value::as_u64)
-                    .map_or(usize::MAX, |value| {
-                        usize::try_from(value).unwrap_or(usize::MAX)
-                    });
-                let end = start.saturating_add(requested).min(visible);
-                let text = String::from_utf8_lossy(&bytes[start..end]).into_owned();
-                let sealed = plan.sealed && state.boundary_index >= plan.visible.len();
-                Ok(json!({
-                    "read": {
-                        "text": text,
-                        "next_offset": end,
-                        "lossy": plan.lossy,
-                    },
-                    "sealed": sealed,
-                }))
+                let start = state.read_offset.min(visible);
+                let end = visible.max(start);
+                let data = encode_base64(&bytes[start..end]);
+                state.read_offset = end;
+                let eof = plan.sealed && state.boundary_index >= plan.visible.len();
+                Ok(json!({ "data": data, "eof": eof }))
             }
             subprocess_wire::METHOD_WAIT => {
                 state.wait_calls += 1;
@@ -324,6 +328,7 @@ impl Services for Fake {
             subprocess_wire::METHOD_DISPOSE => {
                 state.dispose_calls += 1;
                 state.current = None;
+                drop(state);
                 Ok(json!({}))
             }
             other => Err(format!("unexpected subprocess method {other}")),
@@ -484,10 +489,7 @@ fn search_dispatch_matches_names_paths_and_sorts_shallow_first() {
     assert_eq!(spawn["argv"][1], "--no-config");
     assert_eq!(spawn["argv"][2], "--files");
     assert_eq!(spawn["cwd"], "/workspace");
-    assert_eq!(
-        spawn["stdio"]["stdout"]["max_bytes"],
-        json!(64_u64 * 1024 * 1024)
-    );
+    assert_eq!(spawn["stdio"]["stdout"], json!("pipe"));
     assert_eq!(spawn["grace_ms"], json!(3000.0));
     assert!(
         !spawn["argv"]
@@ -524,15 +526,17 @@ fn search_dispatch_streams_records_caps_results_and_reports_trailing_data() {
         SearchLimits::default(),
     ));
     assert_eq!(matches_of(&value), vec!["z2", "z\u{e9}"]);
+    // The streamed reader requests bounded raw chunks until EOF.
     let state = fake.snapshot();
-    assert_eq!(
-        state.wait_from_last,
-        Some(2),
-        "wait cursor skips the seen partial record"
+    assert_eq!(state.read_stream_calls, 2);
+    assert!(
+        state
+            .spawn_payloads
+            .iter()
+            .any(|payload| payload["stdio"]["stdout"] == json!("pipe")),
+        "stdout spawns as a raw pipe"
     );
-    assert_eq!(state.wait_max_bytes_last, Some(512 * 1024));
-    // A sealed process whose listing exceeds one 512 KiB reply slice pages
-    // through every slice instead of dropping the unread tail.
+    // A large sealed listing streams every chunk without dropping the tail.
     let mut large = String::with_capacity(600_000);
     for index in 0..80_000_u32 {
         let _ = write!(large, "z{index:05}\0");
@@ -745,7 +749,7 @@ fn search_dispatch_classifies_exit_codes_and_launch_failures() {
     );
     // A read/wait fault keeps the same launch/read text.
     let fake = Fake::new(ProcessPlan {
-        wait_output_error: Some("pipe broke".to_owned()),
+        read_stream_error: Some("pipe broke".to_owned()),
         ..ProcessPlan::sealed("z1\0", 0)
     });
     let failure = failure_of(search(&fake, &args("z")));
@@ -763,7 +767,7 @@ fn search_dispatch_classifies_exit_codes_and_launch_failures() {
 }
 
 #[test]
-fn search_dispatch_fails_on_timeout_and_lossy_output_after_cleanup() {
+fn search_dispatch_fails_on_timeout_and_collects_invalid_utf8_records() {
     let fake = Fake::new(ProcessPlan {
         sealed: false,
         ..ProcessPlan::default()
@@ -777,18 +781,11 @@ fn search_dispatch_fails_on_timeout_and_lossy_output_after_cleanup() {
     let state = fake.snapshot();
     assert_eq!(state.terminate_calls, 1);
     assert_eq!(state.dispose_calls, 1);
-    let fake = Fake::new(ProcessPlan {
-        lossy: true,
-        ..ProcessPlan::sealed("z1\0", 0)
-    });
-    let failure = failure_of(search(&fake, &args("z")));
-    assert_eq!(failure.code, "workspace-file/search-failed");
-    assert!(
-        failure.message.contains("retention buffer"),
-        "{}",
-        failure.message
-    );
-    assert_eq!(fake.snapshot().terminate_calls, 1);
+    // Raw pipe bytes that are not valid UTF-8 decode lossily per record (the
+    // dsh streaming decoder shape) instead of failing or truncating the scan.
+    let fake = Fake::new(ProcessPlan::sealed_bytes(b"z\xff\0z2\0".to_vec(), 0));
+    let value = value_of(search(&fake, &args("z")));
+    assert_eq!(matches_of(&value), vec!["z2", "z\u{fffd}"]);
     // When cleanup cannot confirm settlement the handle row stays tracked
     // instead of being disposed while the managed range may still be alive.
     let fake = Fake::new(ProcessPlan {
@@ -801,6 +798,40 @@ fn search_dispatch_fails_on_timeout_and_lossy_output_after_cleanup() {
     let state = fake.snapshot();
     assert_eq!(state.terminate_calls, 1);
     assert_eq!(state.dispose_calls, 0);
+}
+
+#[test]
+fn search_dispatch_stops_and_reports_gateway_cancelled_when_the_call_is_aborted() {
+    // A cancel recorded before the scan starts never spawns ripgrep.
+    let fake = Fake::empty().with(|state| state.cancelled = true);
+    let failure = failure_of(search(&fake, &args("z")));
+    assert_eq!(failure.code, "gateway/cancelled");
+    assert_eq!(
+        failure.message,
+        "Remote invocation \"workspaceFiles/search\" was aborted"
+    );
+    assert_eq!(fake.snapshot().spawn_payloads.len(), 0);
+    // A cancel arriving during the streamed scan terminates the running
+    // search process and answers the same cancelled failure.
+    let mut plan = ProcessPlan::sealed("z1\0z2\0z3\0", 0);
+    plan.visible = vec![2, 4, 6, 8];
+    let fake = Fake::new(plan).with(|state| state.cancel_after_reads = Some(1));
+    let failure = failure_of(search(&fake, &args("z")));
+    assert_eq!(failure.code, "gateway/cancelled");
+    let state = fake.snapshot();
+    assert_eq!(state.read_stream_calls, 1);
+    assert_eq!(state.terminate_calls, 1);
+    assert_eq!(state.dispose_calls, 1);
+    // A cancel recorded after stdout closed but before the process settles is
+    // observed by the settlement wait and still answers cancelled.
+    let fake = Fake::new(ProcessPlan::sealed("z1\0z2\0", 0))
+        .with(|state| state.cancel_after_reads = Some(1));
+    let failure = failure_of(search(&fake, &args("z")));
+    assert_eq!(failure.code, "gateway/cancelled");
+    let state = fake.snapshot();
+    assert_eq!(state.read_stream_calls, 1);
+    assert_eq!(state.terminate_calls, 1);
+    assert_eq!(state.dispose_calls, 1);
 }
 
 #[test]

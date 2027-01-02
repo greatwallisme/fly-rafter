@@ -7,8 +7,10 @@
 import { useCallback, useEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from 'react'
 import clsx from 'clsx'
 import { Button, Checkbox, StateDot, type StateDotState } from '../ui-primitives/index.ts'
+import { useLocale, useTranslate } from '../../i18n/locale.ts'
 import {
   autoResumeT,
+  NS,
   type RecoveryTranslate,
 } from './locales.ts'
 import type {
@@ -291,6 +293,8 @@ function EarlierRun({ run, dateFormat, pending, send, openSession, t }: {
 
 /** Render the recovery card for the latest Host view. */
 export function RecoveryCard({ view, decide, openSession }: RecoveryCardProps): JSX.Element | null {
+  const t = useTranslate(NS) as Translate
+  const language = useLocale()
   const [sentFrom, setSentFrom] = useState<SessionAutoResumeView | null>(null)
   const panel = useRef<HTMLElement>(null)
   const progressHeading = useRef<HTMLHeadingElement>(null)
@@ -312,7 +316,6 @@ export function RecoveryCard({ view, decide, openSession }: RecoveryCardProps): 
     })
   }, [view, decide])
   if (view === null || (view.items.length === 0 && view.earlierRuns.length === 0)) return null
-  const t = autoResumeT
   const pending = sentFrom === view
   const awaiting = view.items.filter(item => item.status === 'awaiting-decision')
   const progress = view.items.filter(item => item.status !== 'awaiting-decision')
@@ -322,7 +325,7 @@ export function RecoveryCard({ view, decide, openSession }: RecoveryCardProps): 
   let announced = ''
   if (progress.length > 0) announced = progressText
   else if (awaiting.length > 0) announced = askText
-  const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+  const dateFormat = new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : language, { dateStyle: 'medium', timeStyle: 'short' })
   return (
     <section ref={panel} tabIndex={-1} className={css.panel} aria-label={t('panel.label')}>
       <span className={css.visuallyHidden} role="status">{announced}</span>

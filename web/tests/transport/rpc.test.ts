@@ -187,6 +187,30 @@ describe('unary rpc contract (REQ-FR-WEB-TRANSPORT-1)', () => {
     }
   })
 
+  it('announces_an_aborted_call_on_the_carrier_cancel_route', async () => {
+    const calls: { readonly route: string, readonly init: RequestInit }[] = []
+    const rpc = createWebConnectionRpc((input, init) => {
+      calls.push({ route: String(input), init })
+      if (String(input) === 'api/rpc-cancel') return Promise.resolve(jsonResponse({}))
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => { reject(new DOMException('aborted', 'AbortError')) }, { once: true })
+      })
+    })
+    const controller = new AbortController()
+    const pending = rpc.call('/api', 'workspaceFiles/search', { args: { query: 'x' } }, controller.signal)
+    await Promise.resolve()
+    controller.abort()
+    await expect(pending).rejects.toThrow(/aborted/i)
+    // Let the best-effort announcement microtask run.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(calls.map((call) => call.route)).toEqual(['api/workspaceFiles/search', 'api/rpc-cancel'])
+    const request = JSON.parse(String(calls[0]?.init.body)) as { rpcId: string }
+    const cancel = calls[1] as { init: RequestInit }
+    expect(cancel.init.method).toBe('POST')
+    expect((cancel.init.headers as Record<string, string>)['content-type']).toBe('application/json')
+    expect(JSON.parse(String(cancel.init.body))).toEqual({ rpcId: request.rpcId })
+  })
+
   it('generates_version_4_uuids_for_wire_correlation', () => {
     for (let i = 0; i < 50; i += 1) {
       const id = randomUuid()

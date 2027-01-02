@@ -1127,6 +1127,8 @@ pub mod subprocess_ssh {
     pub const METHOD_DISPOSE: u32 = 9;
     /// Force-stop every live managed range at host exit.
     pub const METHOD_HOST_EXIT: u32 = 10;
+    /// Bounded raw read from a streamed (`pipe`) output disposition.
+    pub const METHOD_READ_STREAM: u32 = 11;
     /// The terminal environment facts.
     pub const METHOD_TERMINAL_ENVIRONMENT: u32 = 100;
     /// Allocate one remote terminal.
