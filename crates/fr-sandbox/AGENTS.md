@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；支持 `plugin` feature（默认开）隔离 DSO 导出符号。
+- 形态：cdylib 插件（ABI v11）；支持 `plugin` feature（默认开）隔离 DSO 导出符号。
 - provide：`sandbox-policy`, `sandbox`（双服务同工件；sandbox-policy 0-4，sandbox 1000-1001）。
 - inject：`system-prompt`, `session-persistence`, `session-projections`。
 - listen：无。

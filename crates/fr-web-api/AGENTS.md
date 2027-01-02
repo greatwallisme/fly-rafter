@@ -4,9 +4,10 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：webApi（marker）。
 - inject（descriptor 静态边）：connection、typertGateway、fs、attachments、session-persistence、workspaceChanges，以及各 roster adapter 所用的服务（`webServer` 经 attach 的惰性 grant，不新增静态边）。`workspaceChanges` 是 exact `/api/changes.summary|diff` 的必要消费者边（2026-12-12 K7 真机判例）：fr-changes 的 grant 只完成授权，不能代替调用方 inject，缺边即 undeclared_dependency；fr-changes 不反向声明 webApi。
+- optional（descriptor 可选能力，ABI v11 D38）：`auxiliaryModel`、`subprocess`；缺席时 `models/catalog` 省略 auxiliary 字段、`workspaceFiles/search` 答 `workspace-file/search-failed`（`Workspace file search requires a subprocess provider`），插件仍激活。
 - listen：`web/api/attach`（`fr-web` 在全部行 committed 后 emit；收到后先 grant `webApi`→`webServer`/`typertGateway` 再注册 exact 路由）。
 
 ## 关键文件
@@ -66,8 +67,8 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 
 ## 0.4 对齐（Phase 10 workspaceFiles/search）
 - `workspaceFiles/search`（第六 RPC；`src/roster/search.rs`）：session-scoped unary，参数 `workspaceFileScopeId`/`location`/`request`。`request` 校验 `query`/`excludedPaths`/`includeHidden`/`respectGitignore`，query 经 JS trim 后为空答 `gateway/bad-request` `query must not be blank`；`resolve_scope` 要求持久化会话存在（未知 scope 答 `gateway/lookup-not-found`，不再回落默认目录），scope 与 location 均经 `fs#resolve` 后 `fs.contains` 限定，目标 stat 目录校验（outside-workspace / host-not-authorized / not-found / not-directory）。
-- 经 `subprocess` 面（静态 inject `subprocess`）解析 `FR_RIPGREP` 否则 `rg`，argv 以 `--no-config` 开头，`--files` + 可选 `--sort=path` + `--null` + `--path-separator=/` + `--hidden`/`--no-ignore` + VCS 与 `excludedPaths` 的 `--glob=!`（含 `/` 前缀 + 元字符字面转义）；stdout 以 collect 流切片读取 NUL 记录（`waitOutput` 512 KiB `max_bytes` 分页 + `wait_from` 等待游标，单条回复保持在宿主 16 MiB 回复上限内；`sealed` 且切片满时继续分页），超 `search.maxEntries`（100000）终止并以 `--sort=path` 重跑；结果按深度再 UTF-16 路径排序、截断 `search.maxResults`（512），`incomplete` = 末次列举被终止或退出码 2。
-- 失败映射：spawn/读取/等待失败、退出码非 {0,1,2} 或带 signal、超时（`timeoutMs` 30000）均答 `workspace-file/search-failed` 并带 dsh 文案；所有失败/提前终止路径 terminate + wait（未确认 settle 时保留句柄行并 stderr 诊断，不对可能存活进程 dispose）+ dispose。偏差：collect 无 pipe 流（stdout 保留窗 64 MiB；512 KiB 分页防 16 MiB 回复上限）、无 per-call abort signal、静态 inject `subprocess`、Web 右栏文件树暂无搜索框 UI（客户端仅导出 `workspaceFileSearch`）。
+- 经 `subprocess` 面（descriptor optional `subprocess`，ABI v11 D38；缺席答 `workspace-file/search-failed` `Workspace file search requires a subprocess provider`）解析 `FR_RIPGREP` 否则 `rg`，argv 以 `--no-config` 开头，`--files` + 可选 `--sort=path` + `--null` + `--path-separator=/` + `--hidden`/`--no-ignore` + VCS 与 `excludedPaths` 的 `--glob=!`（含 `/` 前缀 + 元字符字面转义）；stdout 以 collect 流切片读取 NUL 记录（`waitOutput` 512 KiB `max_bytes` 分页 + `wait_from` 等待游标，单条回复保持在宿主 16 MiB 回复上限内；`sealed` 且切片满时继续分页），超 `search.maxEntries`（100000）终止并以 `--sort=path` 重跑；结果按深度再 UTF-16 路径排序、截断 `search.maxResults`（512），`incomplete` = 末次列举被终止或退出码 2。
+- 失败映射：spawn/读取/等待失败、退出码非 {0,1,2} 或带 signal、超时（`timeoutMs` 30000）均答 `workspace-file/search-failed` 并带 dsh 文案；所有失败/提前终止路径 terminate + wait（未确认 settle 时保留句柄行并 stderr 诊断，不对可能存活进程 dispose）+ dispose。偏差：collect 无 pipe 流（stdout 保留窗 64 MiB；512 KiB 分页防 16 MiB 回复上限）、无 per-call abort signal、Web 右栏文件树暂无搜索框 UI（客户端仅导出 `workspaceFileSearch`）。
 
 ## 0.4 对齐（Phase 10 schedule 垫片删除）
 - `schedule` 命名空间（`src/roster/mod.rs`、`src/descriptors.rs`）：删除 pre-0.4 兼容垫片——`schedule/list {sessionId}` 旧 `{records}` 过滤与 `schedule/delete` 垫片退役（`delete` 不再认领，删除走 `schedule/edit {id, action:'delete'}`）；descriptor 去掉 `delete` 行以及 `list`/`history` 的 `sessionId` 字段（`list` 参数为 `active`/`limit`/`offset`，`history` 为 `id`/`limit`/`before`）。`schedule/catalog` 把服务 wire 的 `{entries}` 投影为裸 `ScheduleCatalogEntry[]`（dsh 0.4 `@Remote` 契约；服务缺 `entries` 答 `gateway/internal`）。
@@ -75,3 +76,6 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 ## 0.4 对齐（Phase 10 session-auto-resume）
 - `sessionAutoResume`（dsh 0.4 可选实验包 `@deepseek-ai/dsh-session-auto-resume` 的 Remote 面）：`src/session_auto_resume.rs` 转发 `decide`（校验 `decision` 对象：仅 `resume`/`dismiss`/`acknowledge` 键，`resume`/`dismiss` 必需字符串数组、`acknowledge` 可选字符串数组，非法答 `gateway/bad-request`；服务拒绝/传输失败解包为 `gateway/internal`）与 `watch`（服务 `watch-open` 快照 + `session-auto-resume-<uuid>` adapter-poll 尾，poll 前缀路由到服务 `watch-poll` 透传 `frames`/`cursor`/`closed`）。descriptor：`watch` global stream、`decide` global unary（`decision` 必填 any）。
 - `fr-web-api` **不**静态 inject `sessionAutoResume`：`fr-session-auto-resume` 行默认在 web bundle 关闭（`disabled: true`），启用后插件 setup 以 `grant("webApi","sessionAutoResume")` 授权本 row 调用；插件缺席时 `decide`/watch-open 答 `gateway/internal`，浏览器卡片隐藏并经退避重开流。
+
+## 0.4 对齐（Phase 10.3 可选依赖）
+- descriptor `optional`（ABI v11 D38）：`auxiliaryModel`、`subprocess` 从静态 inject 迁出；`models/catalog` 在 `auxiliaryModel` 缺席（`inactive_dependency`）时静默省略 `auxiliarySlots`/`auxiliaryAutomatic`，`workspaceFiles/search` 在 `subprocess` 缺席时答 `workspace-file/search-failed` `Workspace file search requires a subprocess provider`。

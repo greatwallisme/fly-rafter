@@ -4,7 +4,7 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`tui-startup`（facts 中继）、`tui-interaction`（审批/提问 answerer 端点）、`tui-view`（通用 full-screen surface 注册/开关 host：REGISTER/UNREGISTER/OPEN/CLOSE；surface 提供 FRAME/KEY/MOUSE/可选 CLOSE 端点；通用语义调色板行协议 `FrameReply {unchanged,revision,lines}`；TUI 只把 Tone 映射到当前 Palette/ColorMode）。
 - inject：`agent`, `session-persistence`, `session-query`, `session-projections`, `subagents`, `approval`, `user-questions`, `permission-presets`, `commands`, `attachments`, `session-title`, `llm`, `skills`（`/` 菜单的 skill 目录面，`METHOD_LIST`=1501）, `agentPresets`（`/preset` 名册/resolve/select 与会话建期的默认 preset 解析，`METHOD_RESOLVE`=6）, `schedule`（`/schedule` 与四个 schedule 工具的服务面）, `workspace`（`/pin` `/archive`）, `session-projection-cache`（`/resume` cold 行标题的零 I/O 读面）, `token-meter`（`/status` 的 contextBreakdown 读面）, `jobs`（`/jobs` 面板的 list/readAt/kill/remove 面）, `fs`（只读 `/files` 的 resolve/listDir/readText 面）, `settings`（`/config` 只读 namespace 面）, `pluginInventory`（`/plugins` 只读装配行）, `mcp-resources`（`/mcp` 的 `LIST_SERVERS`=6）, `credentials`（`/key` 的 describe/set/unset）, `terminals`（`/terminal` 的 browser band）, `workspaceChanges`（`/changes` 的 summary/diff）, `ide`（输入栏 pill / 输出区摘要 / 提交时 `<ide-context>` 的 `STATE`/`CONTEXT`/`DISMISS`/`CONSUME` 服务面）。
 - listen：`agent/assistant-stream`, `agent/error`, `agent/status`, `command/executed`, `commands/change`, `session/created`, `session/event`, `subagent/end`, `subagent/start`, `schedule/changed`, `goal/activation-changed`, `ide/selection-changed`。

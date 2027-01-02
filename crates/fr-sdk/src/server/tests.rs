@@ -1072,6 +1072,142 @@ fn resume_applies_permission_mode_and_validates_wire_params() {
     assert_eq!(recorded[resume].2["preopened"], json!(true));
 }
 
+/// A composition without `permission-presets` keeps the SDK server alive
+/// (descriptor `optional`, ABI v11): resume without `permissionMode` works,
+/// while an explicit mode answers the dsh missing-service error.
+#[test]
+fn resume_permission_mode_requires_the_permission_presets_service() {
+    let calls: Calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        sink.lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == fr_wire::services::permission_presets::SERVICE_NAME
+            && method == fr_wire::services::permission_presets::METHOD_RESOLVE
+        {
+            return Err(
+                "require permission-presets.5 failed with host status -4: {\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"permission-presets\\\" in inactive context\"}"
+                    .to_owned(),
+            );
+        }
+        if service == fr_wire::services::session_persistence::SERVICE_NAME
+            && method == fr_wire::services::session_persistence::METHOD_PERSISTED_STAT
+        {
+            return Ok(json!({ "header": { "id": "saved", "origin": "user" } }));
+        }
+        if service == fr_wire::services::session_persistence::SERVICE_NAME
+            && method == fr_wire::services::session_persistence::METHOD_SESSION_RESUME
+        {
+            return Ok(json!({ "sessionId": payload["id"], "cwd": "/repo" }));
+        }
+        if service == AGENT && method == fr_wire::services::agent::METHOD_RESUME {
+            return Ok(json!({ "sessionId": payload["sessionId"] }));
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    let error = server
+        .handle_request(
+            "session/resume",
+            &json!({ "sessionId": "saved", "permissionMode": "read-only" }),
+        )
+        .expect_err("missing permission-presets");
+    assert_eq!(
+        error,
+        "session/resume permissionMode requires the permission-presets service"
+    );
+    let recorded = calls.lock().expect("calls lock").clone();
+    assert!(
+        !recorded.iter().any(|(service, method, _)| {
+            service == fr_wire::services::session_persistence::SERVICE_NAME
+                && *method == fr_wire::services::session_persistence::METHOD_SESSION_RESUME
+        }),
+        "the missing service refuses before opening history: {recorded:?}"
+    );
+    server
+        .handle_request("session/resume", &json!({ "sessionId": "saved" }))
+        .expect("resume without permissionMode needs no permission-presets service");
+}
+
+/// The preset write (the setup-window `#set`) also maps an inactive provider
+/// to the dsh missing-service error and releases the preopened session.
+#[test]
+fn resume_permission_mode_set_inactive_disposes_the_preopened_session() {
+    let calls: Calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&calls);
+    let link = scripted(move |service, method, payload| {
+        if service == LLM {
+            return llm_ok(service, method, payload);
+        }
+        sink.lock()
+            .expect("calls lock")
+            .push((service.to_owned(), method, payload.clone()));
+        if service == fr_wire::services::session_persistence::SERVICE_NAME
+            && method == fr_wire::services::session_persistence::METHOD_PERSISTED_STAT
+        {
+            return Ok(json!({ "header": { "id": "saved", "origin": "user" } }));
+        }
+        if service == fr_wire::services::session_persistence::SERVICE_NAME
+            && method == fr_wire::services::session_persistence::METHOD_SESSION_RESUME
+        {
+            return Ok(json!({ "sessionId": payload["id"], "cwd": "/repo" }));
+        }
+        if service == fr_wire::services::session_persistence::SERVICE_NAME
+            && method == fr_wire::services::session_persistence::METHOD_SESSION_DISPOSE
+        {
+            return Ok(json!({ "disposed": true }));
+        }
+        if service == fr_wire::services::permission_presets::SERVICE_NAME
+            && method == fr_wire::services::permission_presets::METHOD_RESOLVE
+        {
+            return Ok(
+                json!({ "name": payload["name"], "sandbox": "read-only", "approval": "ask" }),
+            );
+        }
+        if service == fr_wire::services::permission_presets::SERVICE_NAME
+            && method == fr_wire::services::permission_presets::METHOD_SET
+        {
+            return Err(
+                "require permission-presets.6 failed with host status -4: {\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"permission-presets\\\" in inactive context\"}"
+                    .to_owned(),
+            );
+        }
+        Ok(json!({}))
+    });
+    let server = server_with(link);
+    initialize(&server, &json!({})).expect("initialized");
+    let error = server
+        .handle_request(
+            "session/resume",
+            &json!({ "sessionId": "saved", "permissionMode": "read-only" }),
+        )
+        .expect_err("withdrawn permission-presets at set");
+    assert_eq!(
+        error,
+        "session/resume permissionMode requires the permission-presets service"
+    );
+    let recorded = calls.lock().expect("calls lock").clone();
+    assert!(
+        recorded.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::session_persistence::SERVICE_NAME
+                && *method == fr_wire::services::session_persistence::METHOD_SESSION_DISPOSE
+                && payload["id"] == json!("saved")
+        }),
+        "the preopened session is released: {recorded:?}"
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|(_, method, _)| *method == fr_wire::services::agent::METHOD_RESUME),
+        "the failed write never attaches the agent: {recorded:?}"
+    );
+}
+
 /// The wire-boundary refusals never open history.
 fn assert_resume_wire_refusals(server: &Server, calls: &Calls) {
     for (params, expected) in [

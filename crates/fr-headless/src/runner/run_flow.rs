@@ -303,26 +303,54 @@ pub(super) fn run_values<O: JsonSink + Clone, E: JsonSink>(
     result
 }
 
+/// The dsh missing-service errors for the optional flag providers.
+const PERMISSION_PRESETS_REQUIRED: &str =
+    "headless --permission-mode requires the permissionPresets service";
+const APPROVAL_REQUIRED: &str = "headless --approval-policy requires the approval service";
+
 /// Validates the permission options before the task is read (the dsh
 /// headless runner order): `--permission-mode` resolves through the
 /// permission-presets service, so an unknown preset fails before stdin is
 /// consumed or an Agent is created; `--add-dir` checks that the
 /// `sandbox-policy` row's configured `additional_writable_roots` contains
 /// every requested directory (the dsh overlay check; the configured roots
-/// are process-wide, so subagent child sessions inherit them). The approval
-/// and sandbox-policy services are static inject edges in fr, so their
-/// absence refuses the plugin activation rather than this run.
+/// are process-wide, so subagent child sessions inherit them). The three
+/// provider services are optional descriptor capabilities (ABI v11), so a
+/// missing provider surfaces here as the dsh runtime error instead of
+/// blocking plugin activation.
 fn preflight_permission_flags(deps: &RunnerDeps, values: &StartupValues) -> Result<(), String> {
     if let Some(name) = &values.permission_mode {
         let payload = encode(&serde_json::json!({ "name": name }), "permission resolve")?;
-        require(
+        match require(
             deps,
             permission_presets::SERVICE_NAME,
             permission_presets::METHOD_RESOLVE,
             &payload,
-        )?;
+        ) {
+            Ok(_) => {}
+            Err(error) if fr_wire::outbound::is_inactive_dependency(&error) => {
+                return Err(PERMISSION_PRESETS_REQUIRED.to_owned());
+            }
+            Err(error) => return Err(error),
+        }
     }
-    if let Some(roots) = &values.additional_writable_roots {
+    if values.approval_policy.is_some() {
+        // Presence probe only: dsh checks `ctx.get('approval') === undefined`,
+        // so any non-inactive answer (including application errors) means the
+        // service exists and execution continues to the later override read.
+        if let Err(error) = require(
+            deps,
+            approval::SERVICE_NAME,
+            approval::METHOD_DESCRIBE,
+            b"{}",
+        ) && fr_wire::outbound::is_inactive_dependency(&error)
+        {
+            return Err(APPROVAL_REQUIRED.to_owned());
+        }
+    }
+    if let Some(roots) = &values.additional_writable_roots
+        && !roots.is_empty()
+    {
         ensure_configured_writable_roots(deps, roots)?;
     }
     Ok(())
@@ -336,12 +364,18 @@ const ADD_DIR_CONFIG_MISSING: &str = "headless --add-dir requires the sandbox-po
 /// deployment's configured writable roots (the dsh runner's direct check of
 /// the resolved sandbox policy, before any model work).
 fn ensure_configured_writable_roots(deps: &RunnerDeps, roots: &[String]) -> Result<(), String> {
-    let reply = require(
+    let reply = match require(
         deps,
         sandbox_policy::SERVICE_NAME,
         sandbox_policy::METHOD_RESOLVE,
         b"{}",
-    )?;
+    ) {
+        Ok(reply) => reply,
+        Err(error) if fr_wire::outbound::is_inactive_dependency(&error) => {
+            return Err(ADD_DIR_CONFIG_MISSING.to_owned());
+        }
+        Err(error) => return Err(error),
+    };
     let policy: serde_json::Value = serde_json::from_slice(&reply)
         .map_err(|error| format!("sandbox-policy resolve reply decode: {error}"))?;
     let Some(object) = policy.as_object() else {
@@ -396,24 +430,35 @@ fn apply_permission_flags(
             &serde_json::json!({ "session": session_id, "name": name }),
             "permission set",
         )?;
-        require(
+        if let Err(error) = require(
             deps,
             permission_presets::SERVICE_NAME,
             permission_presets::METHOD_SET,
             &payload,
-        )?;
+        ) {
+            if fr_wire::outbound::is_inactive_dependency(&error) {
+                return Err(PERMISSION_PRESETS_REQUIRED.to_owned());
+            }
+            return Err(error);
+        }
     }
     if let Some(policy) = &values.approval_policy {
         let payload = encode(
             &serde_json::json!({ "session_id": session_id }),
             "approval override",
         )?;
-        let reply = require(
+        let reply = match require(
             deps,
             approval::SERVICE_NAME,
             approval::METHOD_OVERRIDE_OF,
             &payload,
-        )?;
+        ) {
+            Ok(reply) => reply,
+            Err(error) if fr_wire::outbound::is_inactive_dependency(&error) => {
+                return Err(APPROVAL_REQUIRED.to_owned());
+            }
+            Err(error) => return Err(error),
+        };
         let current = serde_json::from_slice::<serde_json::Value>(&reply)
             .map_err(|error| format!("approval override reply decode: {error}"))?
             .get("policy")

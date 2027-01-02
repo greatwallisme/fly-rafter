@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：无；inject：无（仅 descriptor listen `agent/pre-step`）。
 - listen：`agent/pre-step`（id 1，prepended 延迟续体）。
 

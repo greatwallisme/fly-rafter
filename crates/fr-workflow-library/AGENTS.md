@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；provide `workflowLibrary`；inject `fs`, `workflowEngine`, `commands`, `working-directory`；listen 空。
+- 形态：cdylib 插件（ABI v11）；provide `workflowLibrary`；inject `fs`, `workflowEngine`, `commands`, `working-directory`；listen 空。
 - 服务方法：describe=0 / list=1 / save=2 / read=3 / run=4 / command=5（`fr_wire::services::workflow_library`）。
 - setup 向 `commands` grant `workflowLibrary`；激活时扫描进程 cwd 项目库与 `$FR_HOME/workflows` 并注册已有脚本命令。
 

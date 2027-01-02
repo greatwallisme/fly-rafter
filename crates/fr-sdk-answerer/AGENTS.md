@@ -4,7 +4,7 @@ SDK 应答端点独立激活（dsh `approval/request` / `SdkUserQuestionBridge` 
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`sdk-answerer`（方法 10 approval / 11 user-question）。
 - inject：`sdk-startup`, `tools`, `approval`, `user-questions`。
 - listen：无。

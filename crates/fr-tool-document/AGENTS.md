@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`document-tools`。
 - inject：`tools`、`fs`、`working-directory`、`agent`、`attachments`、`llm`、`subagents`、`officeKit`、`session-persistence`。
 - listen：`tools/result`、`session/event`、`agent/created`。

@@ -4,7 +4,7 @@ PTC 执行插件：`run_code` 传输（scoped-REPL 私有 Node 子进程、按 s
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`ptc`, `ptcRuntime`（后者为 dsh `ctx.ptcRuntime` 的 fr 载体面，方法带 100–104：describe/start/poll/cancel/parse，供 fr-workflow-ptc 经绑定端点复用 PTC 运行时；见 PRD 19.2 条 140）。
 - inject：`tools`, `system-prompt`, `approval`, `sandbox`, `sandbox-policy`, `working-directory`, `session-persistence`, `agent`。
 - listen：`session/event-sandbox`。

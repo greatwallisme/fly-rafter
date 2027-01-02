@@ -729,6 +729,20 @@ fn search_dispatch_classifies_exit_codes_and_launch_failures() {
         failure.message,
         "Could not launch or read workspace file search: no rg; the subprocess provider must be able to execute the packaged ripgrep binary"
     );
+    // An absent optional subprocess provider answers the dsh missing-provider
+    // text instead of the launch/read diagnosis.
+    let fake = Fake::new(ProcessPlan::sealed("z1\0", 0)).with(|state| {
+        state.resolve_rg = Err(
+            "require subprocess.10 failed with host status -4: {\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"subprocess\\\" in inactive context\"}"
+                .to_owned(),
+        );
+    });
+    let failure = failure_of(search(&fake, &args("z")));
+    assert_eq!(failure.code, "workspace-file/search-failed");
+    assert_eq!(
+        failure.message,
+        "Workspace file search requires a subprocess provider"
+    );
     // A read/wait fault keeps the same launch/read text.
     let fake = Fake::new(ProcessPlan {
         wait_output_error: Some("pipe broke".to_owned()),

@@ -4,7 +4,7 @@ office 技能提供者：向 `skills` 服务注册内置 `office` 技能（dsh `
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`skill-office`。
 - inject：`skills`。
 - listen：无。

@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10），默认 `plugin` feature 导出 `fr-sandbox-ssh`；provide `sandbox-ssh`；inject `ssh`；listen 空；配置为空对象。
+- 形态：cdylib 插件（ABI v11），默认 `plugin` feature 导出 `fr-sandbox-ssh`；provide `sandbox-ssh`；inject `ssh`；listen 空；配置为空对象。
 - 服务方法：0 describe / 1 confine（`fr_wire::services::sandbox_ssh`）。
 - 接线：setup grant `sandbox-policy` 调 `sandbox-ssh`（fr-sandbox 行 `backend: ssh` 时 CONFINE 经本服务转发，DESCRIBE 保持本地响应）。
 

@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；纯日志插件，无 outbound vtable（null host 仍可激活）。
+- 形态：cdylib 插件（ABI v11）；纯日志插件，无 outbound vtable（null host 仍可激活）。
 - 行配置：`root`、`backend`（`zstd`|`sqlite`，默认 `zstd`）、`compression`（`zstd`|`none`）、`list-concurrency`、`sqlite` 子对象（`busy-timeout-ms`/`recovery`/`cold-after-days`/`compression`/`list-concurrency`）；SQLite 通过 patch 显式启用。
 - provide：`session-persistence`（selectors 0-1017：1014 `capabilities`、1015 `reserve-deletion`、1016 `reservation-delete`、1017 `reservation-release`）、`session-data`。`PERSISTED_DELETE` 先查 capabilities（`delete:false` → dsh `SESSION_DELETE_UNSUPPORTED` 措辞），预留全部成员后子代优先删除、失败释放其余预留。
 - inject：无；listen：无。

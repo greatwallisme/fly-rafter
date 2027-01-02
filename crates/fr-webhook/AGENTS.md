@@ -4,7 +4,7 @@ webhook 运行时插件（dsh `packages/experimental/webhook` 1:1；PRD 19.2 条
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；插件名 `fr-webhook`；provide `webhookRuntime`。
+- 形态：cdylib 插件（ABI v11）；插件名 `fr-webhook`；provide `webhookRuntime`。
 - inject：`agent`、`agent-default-model`、`agentPresets`、`permission-presets`、`session-title`、`workspace`。
 - 服务方法：describe=0 / register=1 / dispatch=2 / release-by-owner=3（常量在 `fr_wire::services::webhook_runtime`）。
 - 规则端点：`register {id, kind, run:{service, method}}`；worker 以 `{"delivery": ...}` 调用 `run`，reply 为 `null` 或 `{workspacePath,title,prompt,agentPreset,permissionPreset,model?}`。owner 取 `caller_activation`；宿主 `watch` 的 release-by-owner 隐藏并 drain 规则；无跨 dylib AbortSignal，取消标志在异步边界检查。

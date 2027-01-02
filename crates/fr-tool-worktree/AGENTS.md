@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`worktree-tool`（工具端点面：execute/render/present-call）。
 - inject：`tools`, `worktrees`。
 - listen：无。

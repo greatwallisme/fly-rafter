@@ -4,7 +4,7 @@ Workflow Studio TUI surface 插件（仅 TUI bundle 挂载）：通用 `tui-view
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；provide `workflow-studio`；inject `tui-view`, `commands`, `workflowLibrary`, `workflowEngine`, `session-persistence`, `working-directory`；listen `workflow/start|phase|log|agent-start|agent-end|end`, `session/event`, `session/disposed`。
+- 形态：cdylib 插件（ABI v11）；provide `workflow-studio`；inject `tui-view`, `commands`, `workflowLibrary`, `workflowEngine`, `session-persistence`, `working-directory`；listen `workflow/start|phase|log|agent-start|agent-end|end`, `session/event`, `session/disposed`。
 - setup 向 `tui-view` 注册 surface（frame=1/key=2/mouse=3/close=5）并向 `commands` 注册动态命令 `workflows`（COMMAND=4），向两服务 grant；不触碰终端模式/raw/alt screen/mouse capture/OSC。
 - 定制接口：`tui-view` FrameRequest/FrameReply（语义调色板 Tone 行协议）、Key/Mouse/ViewReply；get 关闭状态 O(1) 丢弃事件，打开状态折叠 `workflow-obs/*`/`tool-workflow/*` 与 live kernel 事件，`SessionRead` 类型过滤 + 冷分页回放。
 

@@ -4,7 +4,7 @@ Host 级 schedule 服务（dsh 0.4 `@deepseek-ai/dsh-schedule`）：任务属于
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`schedule`。
 - inject：`storage-domain`, `agent`, `session-persistence`, `builtin-tools`（`builtin-tools` 仅作 D31 grant target，避免 headless/acp/sdk 因无 schedule 行启动 Pending）。
 - listen：`agent/status`（idle 释放执行槽并触发 changed/drive）、`workspace/session-activity`/`workspace/session-stop`（schedule family archive admission：active 任务报告与按管理队列删除）。

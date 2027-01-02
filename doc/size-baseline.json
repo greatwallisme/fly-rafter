@@ -199,7 +199,7 @@
     "crates/fr-web-api/src/plugin_shell.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2249,
+      "lines": 2238,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/session.rs": {
@@ -906,7 +906,7 @@
     "crates/fr-web-api/src/descriptors.rs": 1,
     "crates/fr-web-api/src/export.rs": 1,
     "crates/fr-web-api/src/interaction.rs": 1,
-    "crates/fr-web-api/src/plugin_shell.rs": 3,
+    "crates/fr-web-api/src/plugin_shell.rs": 2,
     "crates/fr-web-api/src/roster/plugins.rs": 1,
     "crates/fr-web-api/src/routes.rs": 1,
     "crates/fr-web-api/src/services.rs": 1,
@@ -986,7 +986,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 490,
+    "inline_test_modules": 489,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

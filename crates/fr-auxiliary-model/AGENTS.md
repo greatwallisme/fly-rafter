@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`auxiliaryModel`（方法 0 describe / 1 register-task / 2 register-preference / 3 unregister-preference / 4 select / 5 list / 6 release-by-owner / 7 preview-automatic）。
 - inject：`llm`（模型目录 `list-models` 与 effort 元数据 `resolve-model-info`）。
 - listen：无。

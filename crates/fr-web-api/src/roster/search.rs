@@ -344,7 +344,13 @@ fn run_search(
     limits: &SearchLimits,
 ) -> Result<SearchOutput, SearchFailure> {
     let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
-    let rg_path = resolve_ripgrep(services).map_err(|cause| launch_failure(&cause))?;
+    let rg_path = resolve_ripgrep(services).map_err(|cause| {
+        if fr_wire::outbound::is_inactive_dependency(&cause) {
+            search_failed("Workspace file search requires a subprocess provider")
+        } else {
+            launch_failure(&cause)
+        }
+    })?;
     let mut listing = scan_listing(services, spec, limits, &rg_path, false, deadline)?;
     if listing.stopped {
         listing = scan_listing(services, spec, limits, &rg_path, true, deadline)?;

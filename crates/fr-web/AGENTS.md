@@ -4,7 +4,7 @@ Web 入口载体：httpd + static + runtime（PRD 18.5 / §19.2，B 案第 1 行
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：web-startup、webServer、webApp（一个工件三面；web-startup 是宿主入口事实中转，webServer 是 httpd 控制面）。
 - inject：无（connection 经激活期惰性 ctx.inject 消费；装配探点钉无静态环）。
 - listen：无（注册面取代 dsh 的 `webserver/index-inject` emit）。

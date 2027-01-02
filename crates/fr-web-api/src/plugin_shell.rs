@@ -54,8 +54,6 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "fs",
     "attachments",
     "session-persistence",
-    // workspaceFiles/search runs ripgrep through the subprocess face (undeclared gate).
-    "subprocess",
     // The exact changes summary/diff routes forward to fr-changes (static require edge).
     "workspaceChanges",
     // The settings namespace adapter forwards every call to the engine (W3-a);
@@ -68,7 +66,6 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "credentials",
     "llm",
     "agentPresets",
-    "auxiliaryModel", // models/catalog reads auxiliary task rows and the Automatic preview
     // The mcpManager Remote namespace forwards watch/restart/probe to the
     // managed MCP server fleet service (the undeclared gate refuses an
     // un-injected require).
@@ -135,6 +132,18 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "pluginManager",
 ];
 
+/// Every service this artifact calls optionally (`optional`, ABI v11 D38).
+///
+/// Optional declarations grant capability without a dependency edge,
+/// matching dsh `ctx.get`. Absent providers degrade at runtime (auxiliary
+/// catalog omitted; workspace search answers `workspace-file/search-failed`).
+pub const OPTIONAL_SERVICES: &[&str] = &[
+    // models/catalog reads auxiliary task rows and the Automatic preview.
+    "auxiliaryModel",
+    // workspaceFiles/search runs ripgrep through the subprocess face.
+    "subprocess",
+];
+
 /// Method selector: face metadata echo.
 pub const METHOD_DESCRIBE: u32 = web_api::METHOD_DESCRIBE;
 /// Method selector: one exact-route dispatch.
@@ -186,6 +195,7 @@ fn descriptor_bytes() -> Vec<u8> {
         "version": env!("CARGO_PKG_VERSION"),
         "provide": PROVIDED_SERVICES,
         "inject": INJECTED_SERVICES,
+        "optional": OPTIONAL_SERVICES,
         "listen": {
             fr_wire::services::WEB_API_ATTACH_EVENT: EVENT_ATTACH,
             // Only the kernel events that mint `api-session/*` notifications.
@@ -1284,8 +1294,8 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 #[cfg(test)]
 mod tests {
     use super::{
-        INJECTED_SERVICES, PLUGIN_NAME, PROVIDED_SERVICES, ROUTES, ShellState, descriptor_bytes,
-        dispatch, export_reply, host_name,
+        INJECTED_SERVICES, OPTIONAL_SERVICES, PLUGIN_NAME, PROVIDED_SERVICES, ROUTES, ShellState,
+        descriptor_bytes, dispatch, export_reply, host_name,
     };
     use crate::services::{DirEntryRow, FileInfo, FsTarget, Services};
     use fr_wire::web::RouteRequest;
@@ -1303,10 +1313,19 @@ mod tests {
         // grant at attach), and the artifact owns all seven exact routes.
         let value: Value = serde_json::from_slice(&descriptor_bytes()).expect("descriptor is JSON");
         assert_eq!(value["name"], PLUGIN_NAME);
+        let expected_optional = ["auxiliaryModel", "subprocess"];
         assert_eq!(value["provide"], serde_json::json!(PROVIDED_SERVICES));
         assert_eq!(value["inject"], serde_json::json!(INJECTED_SERVICES));
+        assert_eq!(value["optional"], serde_json::json!(expected_optional));
+        assert_eq!(OPTIONAL_SERVICES, expected_optional);
         assert_eq!(value["listen"]["web/api/attach"], 1);
         assert!(!INJECTED_SERVICES.contains(&"webServer"));
+        for optional in expected_optional {
+            assert!(
+                !INJECTED_SERVICES.contains(&optional),
+                "{optional} moved from inject to optional"
+            );
+        }
         // Every owned route dispatches to the one webApi#dispatch face, which is
         // what `register_on_carrier` registers after the grant.
         for (path, _methods, _body_mode) in ROUTES {
@@ -2216,34 +2235,4 @@ mod w4c_stream_poll_tests {
 }
 
 #[cfg(test)]
-mod w4c_inject_tests {
-    use super::*;
-
-    /// The W4-c inject rows: the terminal adapter forwards the browser
-    /// band and the observation band; the environment/create cwd chain
-    /// reads the working-directory face (the undeclared gate refuses an
-    /// un-injected require — the real-boot probe caught the missing
-    /// schedule row in W4-b).
-    #[test]
-    fn the_descriptor_pins_the_static_inject_set() {
-        let value: Value = serde_json::from_slice(&descriptor_bytes()).expect("descriptor is JSON");
-        let inject = value["inject"].as_array().expect("inject rows");
-        for row in ["jobs", "terminals", "working-directory"] {
-            assert!(
-                inject.contains(&serde_json::json!(row)),
-                "the static inject set carries {row}: {inject:?}"
-            );
-        }
-        // The domain constants stay the injected service names (an
-        // equality pin: the adapter requires exactly these faces).
-        assert_eq!(fr_wire::services::jobs::SERVICE_NAME, "jobs");
-        assert_eq!(
-            fr_wire::services::terminals_browser::SERVICE_NAME,
-            "terminals"
-        );
-        assert_eq!(
-            fr_wire::services::working_directory::SERVICE_NAME,
-            "working-directory"
-        );
-    }
-}
+mod w4c_inject_tests;

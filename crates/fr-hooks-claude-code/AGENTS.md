@@ -4,7 +4,7 @@ Claude Code hooks 桥插件：dsh `packages/experimental/hooks-claude-code` 1:1�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；插件名 `fr-hooks-claude-code`（配置行/schema 键）。
+- 形态：cdylib 插件（ABI v11）；插件名 `fr-hooks-claude-code`（配置行/schema 键）。
 - provide：`hooks-claude-code`（tools 回调端点面：describe=0 / pre-execute=1 / post-execute=2）。
 - inject：`shell`、`jobs`、`session-projections`、`working-directory`、`tools`、`agent`、`session-persistence`。
 - listen：`agent/created`(1)、`agent/pre-step`(2)、`agent/turn-stopping`(3)、`subagent/start`(4)、`subagent/end`(5)、`session/disposed`(6)。

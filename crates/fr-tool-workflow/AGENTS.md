@@ -4,7 +4,7 @@ workflow 模型工具插件：注册 `workflow` 工具与 `tool:workflow` prompt
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；插件名 / schema 键 `fr-tool-workflow`；provide `workflow-tool`。
+- 形态：cdylib 插件（ABI v11）；插件名 / schema 键 `fr-tool-workflow`；provide `workflow-tool`。
 - inject：`tools`, `workflowEngine`, `system-prompt`；listen 空。
 - 服务方法：execute=0 / render=1 / presentCall=2（`fr_wire::services::workflow_tool`）。
 - 行 config kebab-case：`tool-name`(workflow) / `max-result-chars`(50000) / `enable-run-in-background`(true)。

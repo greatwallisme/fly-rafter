@@ -4,7 +4,7 @@ IDE 集成插件：VSCode 选区感知的独立服务面（插件名 `fr-ide`）
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`ide`。
 - inject：`working-directory`（按会话实时读取当前 cwd 作为工作区归属根）。
 - listen：无（本插件是 `ide/selection-changed` 内核事件的发射方）。

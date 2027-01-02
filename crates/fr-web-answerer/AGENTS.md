@@ -4,7 +4,7 @@ Web 交互 answerer：把 approval / user-questions 请求转成 gateway waterfa
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`web-answerer`（0 `describe` / 1 approval-answer / 2 question-answer）。
 - inject：`typertGateway`（waterfall require 目标）、`approval`、`user-questions`（attach 时 `register-answerer` 的 require 目标；descriptor 未声明会 `undeclared_dependency`）。
 - listen：`web/api/attach`（`fr-web` 在全部行 commit 后 emit）。

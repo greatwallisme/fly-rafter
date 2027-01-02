@@ -87,9 +87,42 @@ pub fn error_message(detail: &str) -> String {
         .unwrap_or_else(|| detail.to_owned())
 }
 
+/// Recognizes the kernel's `inactive_dependency` outbound refusal.
+///
+/// The service is declared (required or optional) but no provider is
+/// committed; optional consumers use this to take the dsh `ctx.get` absent
+/// arm instead of failing the call. The match requires the structured host
+/// detail (`host status -4: {class, code, message}` from `fr-host-link`, or
+/// the bare detail JSON from direct vtable callers) rather than an arbitrary
+/// message substring, so a service error that quotes the token cannot trigger
+/// the absent-provider fallback.
+#[must_use]
+pub fn is_inactive_dependency(detail: &str) -> bool {
+    let candidate = if let Some(index) = detail.find("host status -4: ") {
+        &detail[index + "host status -4: ".len()..]
+    } else if detail.starts_with('{') {
+        detail
+    } else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(object)) =
+        serde_json::from_str::<serde_json::Value>(candidate)
+    else {
+        return false;
+    };
+    object.get("code").and_then(serde_json::Value::as_str) == Some("inactive_dependency")
+        && object
+            .get("class")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{INITIAL_REPLY_CAPACITY, MAX_REPLY_CAPACITY, call_growable, error_message};
+    use super::{
+        INITIAL_REPLY_CAPACITY, MAX_REPLY_CAPACITY, call_growable, error_message,
+        is_inactive_dependency,
+    };
     use dougong_abi::{STATUS_CAPACITY, STATUS_FAILED, STATUS_OK};
 
     #[test]
@@ -150,5 +183,32 @@ mod tests {
             "plain transport text",
             "a bare detail passes through"
         );
+    }
+
+    #[test]
+    fn inactive_dependency_detection_matches_host_and_detail_shapes() {
+        assert!(is_inactive_dependency(
+            "require fs.0 failed with host status -4: {\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"fs\\\" in inactive context\"}"
+        ));
+        assert!(is_inactive_dependency(
+            "{\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"fs\\\" in inactive context\"}"
+        ));
+        assert!(
+            !is_inactive_dependency("inactive_dependency: missing"),
+            "a bare token is not the structured kernel refusal"
+        );
+        assert!(
+            !is_inactive_dependency(
+                "require permission-presets.5 failed with host status -2: {\"class\":\"logic\",\"code\":\"permission_error\",\"message\":\"unknown preset \\\"inactive_dependency\\\"\"}"
+            ),
+            "a service message quoting the token is not an absent provider"
+        );
+        assert!(!is_inactive_dependency(
+            "require fs.0 failed with host status -3: {\"class\":\"logic\",\"code\":\"undeclared_dependency\"}"
+        ));
+        assert!(!is_inactive_dependency(
+            "require fs.0 failed with host status -4: {\"code\":\"inactive_dependency\"}"
+        ));
+        assert!(!is_inactive_dependency("plain failure"));
     }
 }

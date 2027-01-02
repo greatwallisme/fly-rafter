@@ -1,7 +1,7 @@
 //! `fr-session-stats` — the `sessionStats` projection unit (dsh
 //! `@deepseek-ai/dsh-session-stats` 1:1).
 //!
-//! This crate is a cdylib plugin (ABI v10) that provides no service of its
+//! This crate is a cdylib plugin (ABI v11) that provides no service of its
 //! own: its whole purpose is to register the `sessionStats` projection unit
 //! (stateVersion 1) with the `session-projections` relay, so clients render
 //! whole-log turn/step counts and LLM/tool/first-token/decode wall times that

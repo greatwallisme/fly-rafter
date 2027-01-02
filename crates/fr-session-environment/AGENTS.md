@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`session-environment`（system-prompt 上下文文本端点）。
 - inject：`fs`、`sandbox-policy`、`system-prompt`、`session-persistence`、`workspace`。
 - listen：`agent/created`、`agent/pre-step`、`session/disposed`。

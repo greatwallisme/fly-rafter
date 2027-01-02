@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10，可选行：web bundle `id: session-auto-resume` `disabled: true`）。
+- 形态：cdylib 插件（ABI v11，可选行：web bundle `id: session-auto-resume` `disabled: true`）。
 - provide：`sessionAutoResume`（`session_auto_resume` wire 模块：describe 0 / fold 1 / watch-open 2 / watch-poll 3 / decide 4）。
 - inject（静态边）：`storage-domain`、`session-projections`、`session-persistence`、`agent`、`session-title`。
 - listen：`session/event`（只消费 `turn/start`、`turn/end`、`session/title`；序列监听回显原载荷）。

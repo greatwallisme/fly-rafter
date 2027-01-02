@@ -2035,7 +2035,17 @@ fn record_create(host: &ScriptedHost, log: &CallLog) {
 }
 
 /// Scripts the permission/approval/sandbox-policy call recorders.
+/// The host refusal text of one optional service with no committed provider.
+fn inactive_error(service: &str) -> String {
+    format!(
+        "require {service} failed with host status -4: {{\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"{service}\\\" in inactive context\"}}"
+    )
+}
+
 fn record_permission_calls(host: &ScriptedHost, log: &CallLog) {
+    host.on(approval::SERVICE_NAME, approval::METHOD_DESCRIBE, |_| {
+        Ok(b"{}".to_vec())
+    });
     record_handler(
         host,
         permission_presets::SERVICE_NAME,
@@ -2186,6 +2196,9 @@ fn headless_approval_policy_skips_an_unchanged_override() {
     script_happy_turn(&host, &bus, &events, None, true);
     script_default_model(&host);
     let log: CallLog = Arc::new(Mutex::new(Vec::new()));
+    host.on(approval::SERVICE_NAME, approval::METHOD_DESCRIBE, |_| {
+        Ok(b"{}".to_vec())
+    });
     record_handler(
         &host,
         approval::SERVICE_NAME,
@@ -2239,6 +2252,121 @@ fn headless_unknown_permission_preset_fails_before_agent_creation() {
     )
     .expect_err("the unknown preset fails the run");
     assert!(error.contains("unknown preset \"nope\""), "{error}");
+}
+
+/// The optional flag providers surface the dsh runtime errors when absent
+/// (descriptor `optional`, ABI v11) before stdin or an Agent is touched.
+#[test]
+fn headless_missing_optional_flag_providers_report_the_dsh_errors() {
+    let cases = [
+        (
+            permission_presets::SERVICE_NAME,
+            permission_presets::METHOD_RESOLVE,
+            vec!["--permission-mode".to_owned(), "read-only".to_owned()],
+            "headless --permission-mode requires the permissionPresets service",
+        ),
+        (
+            approval::SERVICE_NAME,
+            approval::METHOD_DESCRIBE,
+            vec!["--approval-policy".to_owned(), "never".to_owned()],
+            "headless --approval-policy requires the approval service",
+        ),
+        (
+            sandbox_policy::SERVICE_NAME,
+            sandbox_policy::METHOD_RESOLVE,
+            vec!["--add-dir".to_owned(), "/tmp/extra".to_owned()],
+            "headless --add-dir requires the sandbox-policy row to include headlessStartup.additionalWritableRoots; check the profile overlays",
+        ),
+    ];
+    for (service, method, mut flags, expected) in cases {
+        let host = Arc::new(ScriptedHost::new());
+        let missing = service.to_owned();
+        host.on(service, method, move |_| Err(inactive_error(&missing)));
+        let (deps, _bus) = rig(&host);
+        flags.push("run the tests".to_owned());
+        let values = values_of(&flags);
+        let mut io = capture_faces();
+        let error = run_values(
+            &deps,
+            &values,
+            &ModelSelection::default(),
+            || panic!("stdin must not be read after a failed preflight"),
+            &mut io,
+        )
+        .expect_err("the absent optional provider fails the run");
+        assert_eq!(error, expected, "service {service}");
+    }
+}
+
+/// If a provider withdraws between preflight and apply, the policy write
+/// reports the same dsh missing-service error instead of a raw refusal.
+#[test]
+fn headless_optional_service_withdrawal_after_preflight_reports_the_missing_service() {
+    // permission-presets present at resolve, gone at set.
+    let host = Arc::new(ScriptedHost::new());
+    let (deps, bus) = rig(&host);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    script_happy_turn(&host, &bus, &events, None, true);
+    script_default_model(&host);
+    host.on(
+        permission_presets::SERVICE_NAME,
+        permission_presets::METHOD_RESOLVE,
+        |_| Ok(br#"{"sandbox":"read-only","approval":"ask"}"#.to_vec()),
+    );
+    host.on(
+        permission_presets::SERVICE_NAME,
+        permission_presets::METHOD_SET,
+        |_| Err(inactive_error(permission_presets::SERVICE_NAME)),
+    );
+    let values = values_of(&[
+        "--permission-mode".to_owned(),
+        "read-only".to_owned(),
+        "run the tests".to_owned(),
+    ]);
+    let mut io = capture_faces();
+    let error = run_values(
+        &deps,
+        &values,
+        &ModelSelection::default(),
+        || Ok(String::new()),
+        &mut io,
+    )
+    .expect_err("withdrawn permission-presets fails the write");
+    assert_eq!(
+        error,
+        "headless --permission-mode requires the permissionPresets service"
+    );
+
+    // approval present at describe, gone at override-of.
+    let host = Arc::new(ScriptedHost::new());
+    let (deps, bus) = rig(&host);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    script_happy_turn(&host, &bus, &events, None, true);
+    script_default_model(&host);
+    host.on(approval::SERVICE_NAME, approval::METHOD_DESCRIBE, |_| {
+        Ok(b"{}".to_vec())
+    });
+    host.on(approval::SERVICE_NAME, approval::METHOD_OVERRIDE_OF, |_| {
+        Err(inactive_error(approval::SERVICE_NAME))
+    });
+    let values = values_of(&[
+        "--approval-policy".to_owned(),
+        "never".to_owned(),
+        "run the tests".to_owned(),
+    ]);
+    let mut io = capture_faces();
+    let error = run_values(
+        &deps,
+        &values,
+        &ModelSelection::default(),
+        || Ok(String::new()),
+        &mut io,
+    )
+    .expect_err("withdrawn approval fails the override read");
+    assert_eq!(
+        error,
+        "headless --approval-policy requires the approval service"
+    );
 }
 
 /// A malformed sandbox-policy resolve reply fails loud with the decode

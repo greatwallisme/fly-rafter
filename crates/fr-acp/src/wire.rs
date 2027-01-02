@@ -36,8 +36,8 @@ const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-acp\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"acp-startup\"],\"inject\":[\"agent\",\"session-persistence\",",
-    "\"session-projections\",\"subagents\",\"approval\",\"attachments\",\"llm\",",
-    "\"token-meter\",\"mcp\",\"fs\"],",
+    "\"subagents\",\"approval\",\"attachments\",\"llm\",",
+    "\"token-meter\",\"mcp\"],\"optional\":[\"session-projections\",\"fs\"],",
     "\"listen\":{\"agent/status\":1,\"agent/error\":2,\"session/event\":3}}"
 )
 .as_bytes();
@@ -63,15 +63,17 @@ mod tests {
             serde_json::json!([
                 "agent",
                 "session-persistence",
-                "session-projections",
                 "subagents",
                 "approval",
                 "attachments",
                 "llm",
                 "token-meter",
-                "mcp",
-                "fs"
+                "mcp"
             ])
+        );
+        assert_eq!(
+            parsed["optional"],
+            serde_json::json!(["session-projections", "fs"])
         );
         assert_eq!(
             parsed["listen"],

@@ -550,12 +550,46 @@ fn model_catalog_projects_auxiliary_slots_and_the_automatic_preview() {
 
 #[test]
 fn model_catalog_omits_auxiliary_fields_when_the_service_is_unavailable() {
-    let services = Scripted::default().with(
-        llm::SERVICE_NAME,
-        llm::METHOD_LIST_PROVIDERS,
-        Ok(json!({ "providers": [] })),
-    );
+    let services = Scripted::default()
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_PROVIDERS,
+            Ok(json!({ "providers": [] })),
+        )
+        .with(
+            fr_wire::services::auxiliary_model::SERVICE_NAME,
+            fr_wire::services::auxiliary_model::METHOD_LIST,
+            Err("require auxiliaryModel.1 failed with host status -4: {\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"auxiliaryModel\\\" in inactive context\"}".to_owned()),
+        );
     let catalog = value(run_models(&services, "catalog", &json!({})));
     assert!(catalog.get("auxiliarySlots").is_none());
+    assert!(catalog.get("auxiliaryAutomatic").is_none());
+}
+
+/// If `previewAutomatic` reports inactive after `list` succeeded, the slots
+/// keep rendering and only the Automatic preview is omitted.
+#[test]
+fn model_catalog_keeps_slots_when_the_automatic_preview_is_inactive() {
+    let services = Scripted::default()
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_PROVIDERS,
+            Ok(json!({ "providers": [] })),
+        )
+        .with(
+            fr_wire::services::auxiliary_model::SERVICE_NAME,
+            fr_wire::services::auxiliary_model::METHOD_LIST,
+            Ok(json!({ "tasks": [{ "id": "session-title", "settingsNs": "auxiliary-model-session-title" }] })),
+        )
+        .with(
+            fr_wire::services::auxiliary_model::SERVICE_NAME,
+            fr_wire::services::auxiliary_model::METHOD_PREVIEW_AUTOMATIC,
+            Err("require auxiliaryModel.2 failed with host status -4: {\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"auxiliaryModel\\\" in inactive context\"}".to_owned()),
+        );
+    let catalog = value(run_models(&services, "catalog", &json!({})));
+    assert_eq!(
+        catalog["auxiliarySlots"],
+        json!([{ "id": "session-title", "settingsNs": "auxiliary-model-session-title" }])
+    );
     assert!(catalog.get("auxiliaryAutomatic").is_none());
 }

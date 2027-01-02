@@ -4,7 +4,7 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；支持 `plugin` feature（默认开）隔离 DSO 导出符号。
+- 形态：cdylib 插件（ABI v11）；支持 `plugin` feature（默认开）隔离 DSO 导出符号。
 - provide：`shell`, `subprocess`, `jobs`, `terminals`（一个导出表，四分带：subprocess 低带、jobs 1000+、shell 2000+、terminals 3000+）。`terminals` 的 3011/3012 是侧栏 Agent 终端后端注册/注销（`terminal-panel` 插件经此把配置落到同 crate 后端），4000+ 浏览器带含 4012 `handBack`。
 - inject：`session-persistence`, `sandbox`, `sandbox-policy`, `tools`。
 - listen：`session/disposed`（按 owner 清理 PTY/浏览器终端）、`workspace/session-activity`/`workspace/session-stop`（job family archive admission：owned running/stopping 作业报告与按 `session stopped` 停止）。

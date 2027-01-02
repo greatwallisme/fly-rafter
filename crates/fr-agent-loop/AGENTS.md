@@ -4,7 +4,7 @@ agent 主循环插件：每会话一个 loop driver（独占 OS 线程）驱动 
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`agent`（create/resume/send/steer/inject/followup/cancel/status/… 方法面）。
 - inject：`llm`, `tools`, `system-prompt`, `session-persistence`, `session-projections`, `session-folds`, `skills`, `agentPresets`。
 - listen：`llm/chunk-ready`, `tools/settled`, `workspace/session-activity`, `workspace/session-stop`（turn family archive admission：运行中报告 `{kind:'turn'}`，stop 以 user cause 取消并丢弃 inbox）。

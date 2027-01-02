@@ -4,7 +4,7 @@ Office 文档服务：渲染/转换/重算、内容寻址输出缓存、Poppler 
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`officeKit`。
 - inject：`fs`。
 - listen：`session/disposed`（清理该 Session 的输出目录）。

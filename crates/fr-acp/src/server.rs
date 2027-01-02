@@ -471,17 +471,24 @@ impl Server {
 
     /// Resolves the requested workspace into the canonical spelling the
     /// Session header records (the dsh `fs.resolve` + `fs.processPath`).
+    /// `fs` is optional (descriptor `optional`, ABI v11): its absence keeps
+    /// the requested spelling, matching the dsh `fs === undefined` arm.
     fn canonical_workspace(&self, cwd: &str) -> Result<String, RpcError> {
-        let reply = self
-            .link
-            .require(
-                fs::SERVICE_NAME,
-                fs::METHOD_RESOLVE,
-                &json!({ "path": cwd }),
-            )
-            .map_err(|error| {
-                RpcError::internal_error(&format!("session/new workspace resolve failed: {error}"))
-            })?;
+        let reply = match self.link.require(
+            fs::SERVICE_NAME,
+            fs::METHOD_RESOLVE,
+            &json!({ "path": cwd }),
+        ) {
+            Ok(reply) => reply,
+            Err(error) if fr_wire::outbound::is_inactive_dependency(&error) => {
+                return Ok(cwd.to_owned());
+            }
+            Err(error) => {
+                return Err(RpcError::internal_error(&format!(
+                    "session/new workspace resolve failed: {error}"
+                )));
+            }
+        };
         if let Some(detail) = fs_reply_error(&reply) {
             return Err(RpcError::internal_error(&format!(
                 "session/new workspace resolve failed: {detail}"

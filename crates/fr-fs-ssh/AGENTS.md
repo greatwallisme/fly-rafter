@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10），默认 `plugin` feature 导出 `fr-fs-ssh`；provide `fs-ssh`；inject `ssh`；listen 空；配置为空对象（未知键拒）。
+- 形态：cdylib 插件（ABI v11），默认 `plugin` feature 导出 `fr-fs-ssh`；provide `fs-ssh`；inject `ssh`；listen 空；配置为空对象（未知键拒）。
 - 服务方法：0 describe / 1 resolve / 2 stat / 3 lstat / 4 readText / 5 streamOpen / 6 streamNext / 7 streamClose / 8 readBytes / 9 readByteRange / 10 listDir / 11 writeText / 12 editText / 13 mkdir / 14 watch（`fr_wire::services::fs_ssh`）。
 - 接线：setup grant `builtin-tools` 调 `fs-ssh`（fr-tools-builtin 行 `fs-backend: ssh` 时其 FsDomain 经 `RemoteFs`/`WireRemoteFs` 委托本服务）。
 

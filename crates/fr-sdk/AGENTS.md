@@ -4,9 +4,10 @@ SDK 服务器入口（M4）：ndjson JSON-RPC 2.0 over stdio，会话生命周�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`sdk-startup`（应答端点由独立激活 `fr-sdk-answerer` 提供）。
-- inject：`agent`, `working-directory`, `attachments`, `llm`, `subagents`, `time-context`, `commands`, `permission-presets`, `session-persistence`, `mcpManager`, `goals`, `agentPresets`。
+- inject：`agent`, `working-directory`, `attachments`, `llm`, `subagents`, `time-context`, `commands`, `session-persistence`, `mcpManager`, `goals`, `agentPresets`。
+- optional（ABI v11 D38）：`permission-presets`；缺席时 `session/resume` 不带 `permissionMode` 正常恢复，带 `permissionMode` 答 `session/resume permissionMode requires the permission-presets service`。`approval`/`user-questions` 不在 `fr-sdk` 静态边（Phase 10.2 独立 `fr-sdk-answerer` 激活）。
 - listen：`agent/status`, `agent/error`, `session/event`, `subagent/start`, `subagent/end`, `goal/activation-changed`, `goals/unavailable`。
 
 ## 关键文件

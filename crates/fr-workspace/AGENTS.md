@@ -4,7 +4,7 @@ Web 工作域：工作区注册表（CRUD/排序/归档/pin + follow 重连快�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`workspace`（21 方法 0-20，含 environments v3 的 get/setResources/unavailable 与 archiveAllSessions）、`workspaceFiles`（3000+ band：describe/read/readBytes/stat/list）。
 - inject：`fs`（path canon + 文件面）、`session-query`（附录行表面）、`session-persistence`（persisted-list 头读）、`storage-domain`（workspace 域 v3：global state + workspaces/environments 表）。
 - listen：`domain/changed`（1；advisory——增量帧由 registry 自身写入路径入队）、`session/created`（2；自动 attach 队列）。

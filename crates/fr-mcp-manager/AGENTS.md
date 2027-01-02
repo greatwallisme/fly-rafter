@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`mcpManager`（方法 0 describe / 1 list / 2 status / 3 restart / 4 probe / 5 register / 6 unregister / 7 when-settled({timeoutMs?} 原生等待) / 8 release-by-owner / 9 watch-open / 10 watch-poll）。
 - inject：`tools`, `system-prompt`, `mcp-resources`, `attachments`, `llm`（与 `fr-mcp` 相同的连接接缝）。
 - listen：`mcp-tools/route`（id 1）、`mcp-resources/request`（id 2）。

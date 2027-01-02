@@ -4,7 +4,7 @@ OpenSSH 连接插件与共享 SSH wire 运行时（dsh `packages/ssh/ssh` 1:1 �
 
 ## 形态与契约
 
-- 形态：cdylib+rlib（ABI v10）；默认 `plugin` feature 导出 `fr-ssh` DSO，rlib 消费者以 `default-features = false` 关闭导出表。
+- 形态：cdylib+rlib（ABI v11）；默认 `plugin` feature 导出 `fr-ssh` DSO，rlib 消费者以 `default-features = false` 关闭导出表。
 - provide：`ssh`；inject：空；listen：空。
 - 服务方法：0 describe / 1 hello / 2 ptcLaunch / 3 requestStart / 4 requestPoll / 5 requestCancel / 6 streamAddress / 7 streamRelease（常量在 `fr_wire::services::ssh`）。
 - 行 config kebab-case（必填 `host`/`launch`/`helper`/`helper-hash`/`workspace`）：`request-timeout-ms`(30000) / `max-frame-bytes`(64MiB, 上限同) / `max-pending`(128, 上限同) / `lease-ms`(30000, 3000..=600000)；`launch.kind` 为 `node-script`（含成对 `bootstrap-path`+`bootstrap-hash`）或 `executable`。

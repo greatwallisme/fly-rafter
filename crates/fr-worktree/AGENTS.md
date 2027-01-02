@@ -4,7 +4,7 @@ Git worktree 服务插件（dsh `packages/experimental/worktree` 1:1；PRD 19.2 
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`worktrees`。
 - inject：`working-directory`, `fs`, `subprocess`, `sandbox`, `sandbox-policy`, `session-persistence`, `tools`（tools 为 fr 线缆取消探针载体；dsh 进程内 `AbortSignal` 不可跨动态通道）。
 - listen：`workspace/session-archived`（1）、`workspace/session-unarchiving`（2）。

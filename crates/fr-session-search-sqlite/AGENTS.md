@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`session-search`（选择子 2100–2104：describe / capabilities / stream / search / searchSession）。
 - inject：`session-persistence`（唯一静态边；读取 `PERSISTED_LIST`/`PERSISTED_COLD_READ`/`PERSISTED_IDENTITY`）。
 - listen：`session/created`、`session/event`、`session/disposed`（live 事件缓冲与生命周期对账）。

@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`session-control-tool`（execute/render/presentCall 端点 0-2）。
 - inject：`tools`, `agent`, `session-persistence`, `workspace`。
 - listen：无。

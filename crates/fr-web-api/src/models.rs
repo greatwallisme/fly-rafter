@@ -120,7 +120,10 @@ fn model_ids(models: Option<&Value>) -> Vec<String> {
 }
 
 /// The active auxiliary task descriptors and Automatic preview (absent when
-/// the `auxiliaryModel` service cannot be read; the dsh `ctx.get` optional).
+/// the `auxiliaryModel` service is not composed or cannot be read; the dsh
+/// `ctx.get` optional). The descriptor declares `auxiliaryModel` optional
+/// (ABI v11), so an absent provider is the kernel's `inactive_dependency`
+/// refusal and degrades silently.
 fn auxiliary_catalog(
     services: &dyn Services,
     preview_catalog: &serde_json::Map<String, Value>,
@@ -131,6 +134,7 @@ fn auxiliary_catalog(
         &json!({}),
     ) {
         Ok(reply) => reply,
+        Err(error) if fr_wire::outbound::is_inactive_dependency(&error) => return None,
         Err(error) => {
             eprintln!("fr-web-api: auxiliary model catalog unavailable: {error}");
             return None;
@@ -143,6 +147,7 @@ fn auxiliary_catalog(
         &json!({ "catalog": preview_catalog }),
     ) {
         Ok(reply) => Some(reply.get("automatic").cloned().unwrap_or(Value::Null)),
+        Err(error) if fr_wire::outbound::is_inactive_dependency(&error) => None,
         Err(error) => {
             eprintln!("fr-web-api: auxiliary model automatic preview unavailable: {error}");
             None

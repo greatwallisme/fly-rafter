@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10；`crate-type = ["cdylib", "rlib"]`，空 doctest 阶段关闭）。
+- 形态：cdylib 插件（ABI v11；`crate-type = ["cdylib", "rlib"]`，空 doctest 阶段关闭）。
 - provide：`agent-default-model`（方法 0 `describe` / 1 `currentSelection`）。
 - inject：无；listen：无。零依赖边是刻意的：五个入口 bundle 都要能激活该行。
 - 消费方：headless（`runner::ModelSelection::read`）、TUI（`read_default_model`）、web-api（`session::default_selection`）；ACP/SDK 按 dsh 对位各读自己的行/`initialize` 参数，不经此服务。

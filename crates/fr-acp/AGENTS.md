@@ -4,9 +4,10 @@ ACP 服务器入口（M3）：ACP v1 over stdio（ndjson JSON-RPC），一条连
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`acp-startup`。
-- inject：`agent`, `session-persistence`, `session-projections`, `subagents`, `approval`, `attachments`, `llm`, `token-meter`, `mcp`, `fs`。
+- inject：`agent`, `session-persistence`, `subagents`, `approval`, `attachments`, `llm`, `token-meter`, `mcp`。
+- optional（ABI v11 D38）：`session-projections`, `fs`；缺席时 `session/new` 保留请求 cwd 原拼写（dsh `fs === undefined`），模型选择读按无记录选择回落部署兜底。
 - listen：`agent/status`, `agent/error`, `session/event`。
 
 ## 关键文件

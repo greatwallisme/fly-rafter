@@ -4,7 +4,7 @@ Codex hooks 桥插件：dsh `packages/experimental/hooks-codex` 1:1。薄 cdylib
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；插件名 `fr-hooks-codex`（配置行/schema 键）。
+- 形态：cdylib 插件（ABI v11）；插件名 `fr-hooks-codex`（配置行/schema 键）。
 - provide：`hooks-codex`（tools 回调端点面：describe=0 / pre-execute=1 / post-execute=2）。
 - inject：`shell`、`jobs`、`session-projections`、`working-directory`、`tools`、`agent`、`session-persistence`。
 - listen：同 Claude 桥的六个事件 id；Codex 侧仅处理 `agent/created`、`agent/pre-step`、`agent/turn-stopping`、`session/disposed`（subagent 事件透传 no-op，保持 dsh 五事件子集）。

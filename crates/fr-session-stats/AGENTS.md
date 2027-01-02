@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`session-stats`（仅 describe + fold/view）。
 - inject：`session-projections`（唯一静态边）。
 - listen：空（fold 由 relay 冷读驱动，fr-token-meter 判例，无内核事件）。

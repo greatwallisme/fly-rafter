@@ -115,8 +115,8 @@ const DESCRIPTOR: &[u8] = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"sdk-startup\"],\"inject\":[\"agent\",",
     "\"working-directory\",\"attachments\",\"llm\",\"subagents\",\"time-context\",",
-    "\"commands\",\"permission-presets\",\"session-persistence\",\"mcpManager\",",
-    "\"goals\",\"agentPresets\"],\"listen\":{",
+    "\"commands\",\"session-persistence\",\"mcpManager\",",
+    "\"goals\",\"agentPresets\"],\"optional\":[\"permission-presets\"],\"listen\":{",
     "\"session/event\":1,\"agent/error\":2,\"agent/status\":3,\"subagent/start\":4,",
     "\"subagent/end\":5,\"session/disposed\":6,\"goal/activation-changed\":7,",
     "\"goals/unavailable\":8}}"
@@ -149,12 +149,15 @@ mod tests {
                 "subagents",
                 "time-context",
                 "commands",
-                "permission-presets",
                 "session-persistence",
                 "mcpManager",
                 "goals",
                 "agentPresets"
             ])
+        );
+        assert_eq!(
+            parsed["optional"],
+            serde_json::json!(["permission-presets"])
         );
         assert_eq!(
             parsed["listen"],

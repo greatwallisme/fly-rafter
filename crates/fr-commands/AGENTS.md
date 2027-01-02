@@ -4,9 +4,10 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`commands`。
-- inject：`agent`, `session-persistence`, `attachments`, `permission-presets`, `compaction`, `plan-mode`, `goals`（无 workflow 依赖）。
+- inject：`agent`, `session-persistence`, `attachments`, `compaction`, `plan-mode`, `goals`（无 workflow 依赖）。
+- optional（ABI v11 D38）：`permission-presets`（仅 `/permission` 命令使用；缺席时命令执行返回服务拒绝，插件仍激活）。
 - listen：无。
 - 命令永不进入模型；生命周期只落 `command/run` / `command/done` 日志对。
 

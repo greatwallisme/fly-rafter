@@ -4,7 +4,7 @@ provider 路由的重试执行器插件：挂在循环的 `agent/request-finish`
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：无（descriptor 声明空表）。
 - inject：`session-persistence`。
 - listen：`agent/request-finish`。

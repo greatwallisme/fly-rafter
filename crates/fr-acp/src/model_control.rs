@@ -113,12 +113,19 @@ pub fn model_info(link: &dyn Link, provider: &str, model: &str) -> Result<ModelI
 /// # Errors
 ///
 /// Returns the projection service refusal or a malformed state document.
+/// An absent `session-projections` provider (descriptor `optional`, ABI v11)
+/// answers `Ok(None)`, so the deployment fallback applies as if the session
+/// recorded no selection (the dsh in-process `agent.model.current()` arm).
 pub fn recorded_selection(link: &dyn Link, session_id: &str) -> Result<Option<Selection>, String> {
-    let reply = link.require(
+    let reply = match link.require(
         session_projections::SERVICE_NAME,
         session_projections::METHOD_STATE_OF,
         &json!({ "id": session_id, "key": "modelSelection" }),
-    )?;
+    ) {
+        Ok(reply) => reply,
+        Err(error) if fr_wire::outbound::is_inactive_dependency(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     if let Some(error) = reply.get("error").filter(|error| !error.is_null()) {
         return Err(format!("modelSelection projection failed: {error}"));
     }
@@ -191,10 +198,12 @@ pub struct ModelControl {
     selected: Mutex<ModelState>,
 }
 
-/// The mutable control state (mutation serialization and resolution memo).
+/// The mutable control state (mutation serialization, resolution memo, and
+/// the local last-set selection used when the projection service is absent).
 #[derive(Debug, Default)]
 struct ModelState {
     has_resolved: bool,
+    local_selection: Option<Selection>,
 }
 
 impl ModelControl {
@@ -211,14 +220,22 @@ impl ModelControl {
     }
 
     /// The selection current for the next model step: the Session's
-    /// recorded selection (`pending ?? lastUsed`), else the deployment
-    /// fallback (the dsh `agent.model.current()`).
+    /// recorded selection (`pending ?? lastUsed`), else the local last-set
+    /// selection (when the optional projection service is absent), else the
+    /// deployment fallback (the dsh `agent.model.current()`).
     ///
     /// # Errors
     ///
     /// Returns the projection read or decode failure.
     pub fn current(&self) -> Result<Option<Selection>, String> {
+        let state = crate::sync::lock(&self.selected);
+        self.current_locked(&state)
+    }
+
+    /// The `current` read under an already-held state lock.
+    fn current_locked(&self, state: &ModelState) -> Result<Option<Selection>, String> {
         Ok(recorded_selection(self.link.as_ref(), &self.session_id)?
+            .or_else(|| state.local_selection.clone())
             .or_else(|| self.fallback.clone()))
     }
 
@@ -230,8 +247,10 @@ impl ModelControl {
     /// resolved at all (the dsh first-resolution failure).
     pub fn options(&self) -> Result<Vec<SessionConfigOption>, String> {
         let mut state = crate::sync::lock(&self.selected);
-        let selected = self.current()?;
-        Ok(self.catalog(&mut state, selected.as_ref())?.options)
+        let selected = self.current_locked(&state)?;
+        let options = self.catalog(&mut state, selected.as_ref())?.options;
+        drop(state);
+        Ok(options)
     }
 
     /// Applies one option and returns the complete resulting state.
@@ -253,7 +272,8 @@ impl ModelControl {
             )));
         };
         let recorded = self.recorded().map_err(AcpError::internal)?;
-        let current = recorded.clone().or_else(|| self.fallback.clone());
+        let effective_recorded = recorded.or_else(|| state.local_selection.clone());
+        let current = effective_recorded.clone().or_else(|| self.fallback.clone());
         let Some(current) = current else {
             return Err(AcpError::invalid("this session has no model selection"));
         };
@@ -299,9 +319,13 @@ impl ModelControl {
         };
         // The dsh `model.select` record: a pick matching the recorded
         // selection is a no-op (the deployment fallback alone is not a
-        // record, so picking it still records the choice).
-        if recorded.as_ref() != Some(&resolved) {
+        // record, so picking it still records the choice). When the
+        // projection service is absent the local last-set selection stands
+        // in for the recorded one, so repeated picks do not duplicate the
+        // durable event and `current` keeps the pick.
+        if effective_recorded.as_ref() != Some(&resolved) {
             self.select(&current, &resolved)?;
+            state.local_selection = Some(resolved.clone());
         }
         let options = self
             .catalog(&mut state, Some(&resolved))
@@ -591,7 +615,10 @@ pub fn model_value(provider: &str, model: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MODEL_CONFIG_ID, ModelControl, Selection, model_value, recorded_selection};
+    use super::{
+        MODEL_CONFIG_ID, ModelControl, REASONING_CONFIG_ID, Selection, model_value,
+        recorded_selection,
+    };
     use crate::link::ScriptedLink;
     use fr_wire::acp::SessionConfigSelectOptions;
     use fr_wire::services::{agent, llm, session_persistence, session_projections};
@@ -909,6 +936,64 @@ mod tests {
             control.current().expect("current"),
             Some(selection("beta", "b-1", None)),
             "the deployment fallback applies only when nothing is recorded"
+        );
+    }
+
+    #[test]
+    fn missing_session_projections_degrades_to_the_deployment_fallback() {
+        let appends = Arc::new(Mutex::new(0_usize));
+        let appends_sink = Arc::clone(&appends);
+        let link = ScriptedLink::new(move |service, method, payload| {
+            if service == session_projections::SERVICE_NAME {
+                return Err(
+                    "require session-projections.1 failed with host status -4: {\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"session-projections\\\" in inactive context\"}"
+                        .to_owned(),
+                );
+            }
+            if service == session_persistence::SERVICE_NAME
+                && method == session_persistence::METHOD_SESSION_APPEND
+            {
+                *crate::sync::lock(&appends_sink) += 1;
+                return Ok(json!({}));
+            }
+            if service == agent::SERVICE_NAME && method == agent::METHOD_SET_OPTIONS {
+                return Ok(json!({}));
+            }
+            if service == llm::SERVICE_NAME {
+                return llm_face(service, method, payload);
+            }
+            Err(format!("unexpected service {service}"))
+        });
+        let fallback = selection("alpha", "a-1", Some("low"));
+        let control = ModelControl::new(
+            Arc::clone(&link) as Arc<dyn crate::link::Link>,
+            "s1".to_owned(),
+            Some(fallback.clone()),
+        );
+        assert_eq!(
+            recorded_selection(link.as_ref(), "s1").expect("absent projections are None"),
+            None
+        );
+        assert_eq!(
+            control.current().expect("current"),
+            Some(fallback),
+            "no projection service falls back to the deployment route"
+        );
+        control
+            .set(REASONING_CONFIG_ID, &json!("high"))
+            .expect("the pick records locally when the projection is absent");
+        assert_eq!(
+            control.current().expect("current"),
+            Some(selection("alpha", "a-1", Some("high"))),
+            "the local last-set selection survives a projection read miss"
+        );
+        control
+            .set(REASONING_CONFIG_ID, &json!("high"))
+            .expect("a repeated pick is a no-op");
+        assert_eq!(
+            *crate::sync::lock(&appends),
+            1,
+            "the repeated pick does not duplicate the durable event"
         );
     }
 

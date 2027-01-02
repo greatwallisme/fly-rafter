@@ -4,7 +4,7 @@ Web 连接：trust / auth / peer / bridge（附录 v3 §4/§9.1 B 案第 2 行�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：connection。
 - inject：credentials、builtin-tools（两条静态边；后者用于注册 `FR_WEB_URL` shell-env contributor）。
 - listen：`web/connection/attach`（fr-web 在全部行 committed 后 emit；本插件收到后 grant `connection` 给 `webServer`）。

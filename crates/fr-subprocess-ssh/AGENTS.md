@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10），默认 `plugin` feature 导出 `fr-subprocess-ssh`；provide `subprocess-ssh`；inject `ssh`；listen 空；配置为空对象。
+- 形态：cdylib 插件（ABI v11），默认 `plugin` feature 导出 `fr-subprocess-ssh`；provide `subprocess-ssh`；inject `ssh`；listen 空；配置为空对象。
 - 服务方法：0 describe / 1 spawn / 2 read / 3 wait / 4 terminate / 5 resolveExecutable / 6 write / 7 closeStdin / 8 waitOutput / 9 dispose / 10 hostExit；terminal 段 100 environment / 101 spawn / 102 write / 103 resize / 104 inspect / 105 activity / 106 signal / 107 terminate / 108 done / 109 read（`fr_wire::services::subprocess_ssh`）。
 - 接线：setup grant `shell` 调 `subprocess-ssh`（fr-shell 行 `execution-backend: ssh` 时 subprocess 面 1–10 转发本服务，LocalExecutor/SandboxExecutor 经 `remote.rs` 的 ManagedProcess/OutputSource 镜像执行）。
 

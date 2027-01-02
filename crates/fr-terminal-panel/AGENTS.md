@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`terminal-panel-tool`（方法 0/1/2 = list 的 execute/render/presentCall；3/4/5 = read 的 execute/render/presentCall）。
 - inject：`tools`, `terminals`, `session-persistence`, `system-prompt`。
 - listen：无。

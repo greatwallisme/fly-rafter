@@ -4,9 +4,10 @@ headless 入口插件：启动解析、一次性 runner、`--json` 事件投影�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`headless-startup`（方法：1 describe / 2 adopt-facts / 3 facts）。
-- inject：`agent`, `session-persistence`, `session-query`, `subagents`, `agent-default-model`, `permission-presets`, `approval`, `sandbox-policy`, `goals`（Phase 10 goal-round driver 的 armed-goal 收尾探测）。
+- inject：`agent`, `session-persistence`, `session-query`, `subagents`, `agent-default-model`, `goals`（Phase 10 goal-round driver 的 armed-goal 收尾探测）。
+- optional（ABI v11 D38）：`permission-presets`, `approval`, `sandbox-policy`；缺席时对应 flag 在预检报 dsh 运行期错误（`headless --permission-mode requires the permissionPresets service` / `headless --approval-policy requires the approval service` / `headless --add-dir requires the sandbox-policy row ...`），无 flag 运行不受影响。
 - listen：`agent/status`, `agent/error`, `agent/assistant-stream`, `session/event`。`agent/assistant-stream` 批载荷携带 `sessionId`，runner 只把本次运行会话的批喂给推理输出。
 
 ## 关键文件

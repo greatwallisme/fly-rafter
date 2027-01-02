@@ -4,7 +4,7 @@ workflow 引擎插件：经共享 PTC 运行时执行脚本并扇出子代理（
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；插件名 / schema 键 `fr-workflow-ptc`；provide `workflowEngine`。
+- 形态：cdylib 插件（ABI v11）；插件名 / schema 键 `fr-workflow-ptc`；provide `workflowEngine`。
 - inject：`subagents`, `ptcRuntime`, `sandbox-policy`, `working-directory`, `session-persistence`, `jobs`；listen 空（脚本库/fs 归 `fr-workflow-library`）。
 - 服务方法：describe=0 / start=1 / poll=2 / cancel=3 / dispose=4；fr-own 控制 5 pause / 6 resume / 7 stop-agent / 8 restart-agent；guest 回调端点 100 begin / 101 start-child / 102 child-result / 103 dispose-child / 104 progress（常量在 `fr_wire::services::workflow`）。
 - 行 config kebab-case：`provider`(spawn) / `max-concurrent-agents`(0=自动) / `max-total-agents`(1000) / `max-items-per-call`(4096) / `sync-timeout-ms`(5000)。

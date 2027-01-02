@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`execHostPolicy`。
 - inject：`agent`、`execHosts`、`fs`、`tools`、`working-directory`、`session-persistence`、`system-prompt`。
 - listen：`agent/created`、`session/event`、`session/disposed`、`working-directory/access`。

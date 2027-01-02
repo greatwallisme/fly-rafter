@@ -247,6 +247,83 @@ fn new_session_records_the_canonical_workspace_directory() {
     server.shutdown();
 }
 
+/// `fs` is optional (descriptor `optional`, ABI v11): without a provider
+/// the session/new header keeps the requested cwd spelling (dsh
+/// `fs === undefined ? options.cwd : ...`).
+#[test]
+fn new_session_keeps_the_requested_cwd_when_fs_is_absent() {
+    let created = Arc::new(std::sync::Mutex::new(Value::Null));
+    let recorder = Arc::clone(&created);
+    let link = ScriptedLink::new(move |service, method, payload| {
+        match (service, method) {
+        (fs::SERVICE_NAME, _) => Err(
+            "require fs.0 failed with host status -4: {\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"fs\\\" in inactive context\"}"
+                .to_owned(),
+        ),
+        (agent::SERVICE_NAME, agent::METHOD_CREATE) => {
+            *crate::sync::lock(&recorder) = payload.clone();
+            Ok(json!({}))
+        }
+        (session_persistence::SERVICE_NAME, session_persistence::METHOD_SESSION_FLUSH) => {
+            Ok(json!({ "participated": true }))
+        }
+        (session_projections::SERVICE_NAME, session_projections::METHOD_STATE_OF) => Ok(json!({})),
+        _ => Err(format!("unscripted {service}/{method}")),
+    }
+    });
+    let (server, _writer) = server_with(link);
+    let result = server
+        .new_session(&json!({ "cwd": "/requested/workspace", "mcpServers": [] }))
+        .expect("the session publishes without fs");
+    let payload = crate::sync::lock(&created).clone();
+    assert_eq!(payload["sessionId"], result["sessionId"]);
+    assert_eq!(payload["cwd"], json!("/requested/workspace"));
+    assert_eq!(payload["meta"]["cwd"], json!("/requested/workspace"));
+    server.shutdown();
+}
+
+/// A provider that withdraws between resolve and process-path fails loud
+/// instead of silently recording the unresolved spelling.
+#[test]
+fn new_session_fails_loud_when_fs_disappears_before_process_path() {
+    let created = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&created);
+    let link = ScriptedLink::new(move |service, method, payload| {
+        match (service, method) {
+        (fs::SERVICE_NAME, fs::METHOD_RESOLVE) => Ok(json!({
+            "target": {
+                "target_key": "/canonical/workspace",
+                "display_path": payload["path"]
+            }
+        })),
+        (fs::SERVICE_NAME, fs::METHOD_PROCESS_PATH) => Err(
+            "require fs.1 failed with host status -4: {\"class\":\"logic\",\"code\":\"inactive_dependency\",\"message\":\"cannot get required service \\\"fs\\\" in inactive context\"}"
+                .to_owned(),
+        ),
+        (agent::SERVICE_NAME, agent::METHOD_CREATE) => {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(json!({}))
+        }
+        _ => Err(format!("unscripted {service}/{method}")),
+    }
+    });
+    let (server, _writer) = server_with(link);
+    let error = server
+        .new_session(&json!({ "cwd": "/requested/workspace", "mcpServers": [] }))
+        .expect_err("the withdrawn fs fails the canonicalization");
+    assert!(
+        error.message.contains("workspace process-path failed")
+            && error.message.contains("inactive_dependency"),
+        "{error:?}"
+    );
+    assert_eq!(
+        created.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no Agent is created after the fs failure"
+    );
+    server.shutdown();
+}
+
 #[test]
 fn new_session_reports_the_fs_error_body() {
     let link = ScriptedLink::new(move |service, method, _payload| match (service, method) {

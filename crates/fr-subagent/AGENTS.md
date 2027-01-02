@@ -4,7 +4,7 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与 0.4 
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`subagents`。
 - inject：`session-persistence`, `agent`, `working-directory`, `system-prompt`, `tools`, `session-projections`, `session-folds`, `llm`（observe 直接读 persistence 的分页面，不经 `session-query`，切断 tools-builtin → projections → subagent → tools-builtin 锁环）。四个投影 fold/view 端点注册到零出站激活 `fr-session-folds`（`src/projection_endpoint.rs` 保留纯实现；relay 不回调本有状态激活的锁；inject 声明保证该激活在场）。
 - listen：`agent/status`, `agent/error`, `subagents/external-settled`, `tools/result`, `agent/pre-step`（归档祖先拒绝）, `workspace/session-activity`/`workspace/session-stop`（subagent family archive admission）。

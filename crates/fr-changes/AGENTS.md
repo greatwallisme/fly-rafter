@@ -4,7 +4,7 @@ M5 workspace-changes 域：按顶层 turn 汇总 git 工作树快照的改动文
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`workspaceChanges`（0 `describe` / 1 `summary` / 2 `diff` / 3 `capture-before`）。
 - inject：`session-persistence`（头读、live/cold append、事件类型声明）、`builtin-tools`（D31 grant 目标；静态边只保证 loader 先 commit 目标，消费方不声明反向边）。`webApi` 不在静态 inject：web bundle 的 webApi 行先激活，setup 以 10×10ms 探针确认在场后才 grant；探针全失败（TUI）跳过 grant，激活继续。消费者 `fr-web-api` 必须静态 inject `workspaceChanges`；此处的 grant 与该消费者边共同完成 `/api/changes.summary|diff`，缺一边即网关返回 undeclared_dependency（K7 判例）。
 - listen：`session/event-turn`（`turn/start` / `turn/end`）、`session/disposed`。

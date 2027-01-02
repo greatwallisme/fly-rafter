@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：`execHosts`。
 - inject：无；listen：无。
 - 本切片只承载元数据注册表；远程传输 provider（dsh exec-host-local/ssh 的 daemon 协议 1.0）未实现，记录为偏差。

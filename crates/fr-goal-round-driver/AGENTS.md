@@ -4,7 +4,7 @@ goal 自动续轮驱动插件（dsh `@deepseek-ai/dsh-goal-round-driver` 1:1）�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；不 provide 服务（与 dsh 包一致的纯驱动插件）。
+- 形态：cdylib 插件（ABI v11）；不 provide 服务（与 dsh 包一致的纯驱动插件）。
 - inject（静态边）：`agent`, `goals`, `session-persistence`, `session-projections`, `subagents`。
 - listen：`agent/status`, `agent/error`, `session/disposed`, `agent/inbox/inserted`, `agent/inbox/claimed`, `agent/inbox/discarded`, `goal/changed`, `session/event-projection`（waterfall 另加 `agent/pre-step`）。**不监听 `agent/created`**：dougong 0.12.1 serial 分发把上一监听者返回值作为下一监听者载荷且非空即 bail；本插件若先于 hooks SessionStart 桥注册会吞掉其载荷或提前 bail（与 fr-tools-builtin 移除该监听的先例一致）。会话状态按需惰性建立，`status` 未知时回退一次 `agent#status` 查询，`session/disposed` 删除状态。`agent/inbox/inserted`/`discarded` 负载携带 `sessionId` 与 `target`（fr 扩展，dsh 经 agent subject 读取）。
 

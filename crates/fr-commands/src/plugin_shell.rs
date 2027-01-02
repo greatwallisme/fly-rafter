@@ -18,14 +18,15 @@ pub const SERVICE_NAME: &str = "commands";
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-commands";
 
-/// The descriptor: the `commands` service provided, the seven consumed
-/// seams injected, no listened events.
+/// The descriptor: the `commands` service provided, the consumed seams
+/// injected (`permission-presets` optional for the `/permission` command),
+/// no listened events.
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-commands\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"commands\"],\"inject\":[\"agent\",\"session-persistence\",\
-     \"attachments\",\"permission-presets\",\"compaction\",\"plan-mode\",\"goals\"],\
-     \"listen\":{}}"
+     \"attachments\",\"compaction\",\"plan-mode\",\"goals\"],\
+     \"optional\":[\"permission-presets\"],\"listen\":{}}"
 )
 .as_bytes();
 
@@ -280,11 +281,14 @@ mod tests {
                 "agent",
                 "session-persistence",
                 "attachments",
-                "permission-presets",
                 "compaction",
                 "plan-mode",
                 "goals"
             ])
+        );
+        assert_eq!(
+            parsed["optional"],
+            serde_json::json!(["permission-presets"])
         );
         assert_eq!(parsed["listen"], serde_json::json!({}));
     }

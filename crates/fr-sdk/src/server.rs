@@ -924,11 +924,20 @@ impl Server {
             }
         }
         if let Some(mode) = permission_mode {
-            self.link.require(
+            match self.link.require(
                 permission_presets::SERVICE_NAME,
                 permission_presets::METHOD_RESOLVE,
                 &json!({ "name": mode }),
-            )?;
+            ) {
+                Ok(_) => {}
+                Err(error) if fr_wire::outbound::is_inactive_dependency(&error) => {
+                    return Err(
+                        "session/resume permissionMode requires the permission-presets service"
+                            .to_owned(),
+                    );
+                }
+                Err(error) => return Err(error),
+            }
         }
         self.refuse_subagent_resume(session_id)?;
         self.open_session(session_id, true, permission_mode)?;
@@ -1207,6 +1216,12 @@ impl Server {
                 &json!({ "session": session_id, "name": mode }),
             ) {
                 self.dispose_preopened_session(session_id);
+                if fr_wire::outbound::is_inactive_dependency(&error) {
+                    return Err(
+                        "session/resume permissionMode requires the permission-presets service"
+                            .to_owned(),
+                    );
+                }
                 return Err(error);
             }
         }

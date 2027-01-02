@@ -4,7 +4,7 @@ GitHub webhook 适配器插件（dsh `packages/experimental/webhook-github` 1:1�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）；插件名 `fr-webhook-github`；provide `webhook-github`（describe=0 / handle=1）。
+- 形态：cdylib 插件（ABI v11）；插件名 `fr-webhook-github`；provide `webhook-github`（describe=0 / handle=1）。
 - inject：`webServer`、`webhookRuntime`、`credentials`。
 - listen：`web/api/attach`（事件 id 1）。fr-web 监听器在 web 入口 adopt 后才绑定，因此路由注册延迟到该事件（幂等一次）；setup 先做配置校验与 grant，teardown 对已注册路由调 `webServer#unregister-route`。
 - 配置（kebab-case，全部必填）：`source`、`path`、`secret-env`、`max-body-bytes`；schema 行与运行期 `src/config.rs` 双侧校验。

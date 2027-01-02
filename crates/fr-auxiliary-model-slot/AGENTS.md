@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v11）。
 - provide：无（`provide: []`）。
 - inject：`auxiliaryModel`。
 - listen：无。
