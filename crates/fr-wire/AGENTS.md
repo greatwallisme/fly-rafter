@@ -50,3 +50,9 @@
 
 - `subprocess`/`subprocess-ssh` 新增 `METHOD_READ_STREAM = 11`（raw pipe 有界读取，`{handle, stream, timeout_ms}` → `{data: base64, eof}`）。
 - `web_server` 新增 `METHOD_CALL_CANCELLED = 24`（`{rpcId}` → `{cancelled}`）与 `RPC_CANCEL_PATH = "/api/rpc-cancel"`；`web_rpc` 新增 `CODE_CANCELLED = "gateway/cancelled"`。
+
+## 服务面（Phase 10.6）
+
+- `terminals_browser` 新增 `METHOD_WATCH_OPEN = 4013`（`{sessionId}` → `{stream:{streamId, open: WebTerminalInfo[]}}`）与 `METHOD_WATCH_POLL = 4014`（`{streamId, cursor}` → `{frames, cursor, closed}`）：整名单 list 活体流（dsh `TerminalController.watch`）。
+- `storage_domain` 新增 `METHOD_DELETE_RECORDS = 12`（`{domain, table, keys}` → `{deleted}`）：单 domain 写的批删（dsh `KvTable.deleteMany`）。
+- `workspace` 新增 `METHOD_ARCHIVED_SESSION_IDS = 21`（`{}` → `{archivedSessionIds}`）：subagent 归档祖先门专用读。

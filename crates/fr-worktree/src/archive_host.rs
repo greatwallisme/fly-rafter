@@ -23,15 +23,8 @@ use crate::outbound::Outbound;
 use crate::removal::{self, FsOps, GitOps, GitOutput};
 use crate::service::{GIT_ENV, TIMEOUT_CODE};
 
-/// The collected-stdout bound for archive inspection commands.
-///
-/// dsh streams `git status` and `git worktree list` without an output
-/// bound; fr's subprocess wire collects a bounded tail, so this fixed
-/// 64 MiB cap keeps realistic listings complete while bounding memory.
-/// Lossy status counts as changed (retain) and a lossy listing never
-/// matches a registration (retain).
-const INSPECTION_STDOUT_CAP: u64 = 64 * 1024 * 1024;
-/// The wait slice used to observe cancellation while a command runs.
+/// The wait slice used to observe cancellation while a command runs
+/// (also the read slice of the streamed stdout drain).
 const WAIT_SLICE_MS: u64 = 50;
 /// The cleanup wait beyond the configured termination grace.
 const CLEANUP_SLACK_MS: u64 = 5_000;
@@ -183,10 +176,10 @@ impl FsOps for OutboundFs {
 }
 
 /// One unconfined Git runner for archive inspection and removal.
-struct UnconfinedGit<'a> {
-    outbound: Outbound,
-    config: &'a Config,
-    stopped: &'a AtomicBool,
+pub(crate) struct UnconfinedGit<'a> {
+    pub(crate) outbound: Outbound,
+    pub(crate) config: &'a Config,
+    pub(crate) stopped: &'a AtomicBool,
 }
 
 impl UnconfinedGit<'_> {
@@ -260,7 +253,7 @@ impl GitOps for UnconfinedGit<'_> {
             "grace_ms": self.config.grace_ms,
             "stdio": {
                 "stdin": "ignore",
-                "stdout": { "max_bytes": INSPECTION_STDOUT_CAP },
+                "stdout": "pipe",
                 "stderr": { "max_bytes": self.config.max_output_bytes },
             },
         });
@@ -270,8 +263,33 @@ impl GitOps for UnconfinedGit<'_> {
             handle,
             grace_ms: self.config.grace_ms,
         };
+        // Stream stdout until EOF (the dsh unbounded streaming read): the
+        // deadline and disposal probes ride the bounded read slices.
+        let mut bytes: Vec<u8> = Vec::new();
+        loop {
+            if self.stopped.load(Ordering::Acquire) {
+                return Err("worktree service disposed".to_owned());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(Self::timeout_message(self.config.timeout_ms));
+            }
+            let remaining = u64::try_from(deadline.saturating_duration_since(now).as_millis())
+                .unwrap_or(WAIT_SLICE_MS);
+            let slice = remaining.clamp(1, WAIT_SLICE_MS);
+            let reply = self
+                .outbound
+                .subprocess_read_stream(&guard.handle, "stdout", slice)?;
+            if let Some(encoded) = reply.get("data").and_then(Value::as_str) {
+                let chunk = fr_wire::base64::decode_base64(encoded)
+                    .map_err(|_error| "worktree stdout chunk carries invalid base64".to_owned())?;
+                bytes.extend_from_slice(&chunk);
+            }
+            if reply.get("eof").and_then(Value::as_bool) == Some(true) {
+                break;
+            }
+        }
         let outcome = self.wait_child(&guard.handle, deadline)?;
-        let stdout = self.outbound.subprocess_read(&guard.handle, "stdout", 0)?;
         let stderr = self.outbound.subprocess_read(&guard.handle, "stderr", 0)?;
         let exit_code = outcome.get("exit_code").and_then(Value::as_i64);
         if exit_code != Some(0) {
@@ -289,13 +307,9 @@ impl GitOps for UnconfinedGit<'_> {
             return Err(format!("worktree command failed ({label}): {stderr_text}"));
         }
         Ok(GitOutput {
-            stdout: stdout
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
+            stdout: String::from_utf8_lossy(&bytes).into_owned(),
             exit_code: 0,
-            lossy: stdout.get("lossy").and_then(Value::as_bool) == Some(true),
+            lossy: false,
         })
     }
 }

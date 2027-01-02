@@ -206,37 +206,57 @@ impl SingleJsonUnit {
     /// Rejects a closed unit and an undeclared table; a failed publish
     /// rolls the memory change back before propagating.
     pub fn delete_record(&self, table: &str, key: &str) -> Result<(), FrStorageError> {
-        let (previous, body) = {
-            let mut state = self.guard()?;
-            let previous = {
-                let records = self.records(&mut state, table)?;
-                records.remove(key)
-            };
-            let body = serialize(&self.descriptor.name, &state);
-            drop(state);
-            (previous, body)
-        };
-        let Some(previous) = previous else {
-            return Ok(());
-        };
-        if let Err(error) = self.publish(&body) {
-            self.rollback_delete(table, key, previous)?;
-            return Err(error);
-        }
+        self.delete_records(table, &[key.to_owned()])?;
         Ok(())
     }
 
-    /// Rolls one failed delete back under a fresh state lock.
-    fn rollback_delete(
+    /// Deletes a batch of records durably in one atomic publish: absent
+    /// keys are ignored, duplicates count once, and a failed publish
+    /// restores every removed entry before propagating. Returns the
+    /// number of present records removed.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a closed unit and an undeclared table; a failed publish
+    /// rolls the memory change back before propagating.
+    pub fn delete_records(&self, table: &str, keys: &[String]) -> Result<usize, FrStorageError> {
+        let (removed, body) = {
+            let mut state = self.guard()?;
+            let mut removed: Vec<(String, Value)> = Vec::new();
+            {
+                let records = self.records(&mut state, table)?;
+                for key in keys {
+                    if let Some(previous) = records.remove(key) {
+                        removed.push((key.clone(), previous));
+                    }
+                }
+            }
+            if removed.is_empty() {
+                return Ok(0);
+            }
+            let body = serialize(&self.descriptor.name, &state);
+            drop(state);
+            (removed, body)
+        };
+        if let Err(error) = self.publish(&body) {
+            self.rollback_delete_many(table, &removed)?;
+            return Err(error);
+        }
+        Ok(removed.len())
+    }
+
+    /// Rolls one failed batch delete back under a fresh state lock.
+    fn rollback_delete_many(
         &self,
         table: &str,
-        key: &str,
-        previous: Value,
+        removed: &[(String, Value)],
     ) -> Result<(), FrStorageError> {
         let mut state = self.guard()?;
         {
             let records = self.records(&mut state, table)?;
-            records.insert(key.to_owned(), previous);
+            for (key, previous) in removed {
+                records.insert(key.clone(), previous.clone());
+            }
         }
         drop(state);
         Ok(())
@@ -484,23 +504,63 @@ impl PerRecordJsonUnit {
     /// Rejects a closed unit, an undeclared table, an unsafe key, and a
     /// delete failure other than a missing file.
     pub fn delete_record(&self, table: &str, key: &str) -> Result<(), FrStorageError> {
+        self.delete_records(table, &[key.to_owned()])?;
+        Ok(())
+    }
+
+    /// Deletes a batch of records as one staged batch: every key is
+    /// validated before any file moves, documents are renamed out of the
+    /// readable set first (a staging failure restores the moved
+    /// documents), and only after the whole batch is staged are the
+    /// staged copies unlinked. Returns the number of present records
+    /// removed.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a closed unit, an undeclared table, an unsafe key, and a
+    /// staging or cleanup failure.
+    pub fn delete_records(&self, table: &str, keys: &[String]) -> Result<usize, FrStorageError> {
         self.guard()?;
         self.table_dir(table)?;
-        if !key_is_safe(key) {
-            return Err(FrStorageError::new(
-                FrStorageErrorCode::InvalidRecord,
-                format!(
-                    "unit '{}': per-record key '{key}' is not path-safe",
-                    self.descriptor.name
-                ),
-            ));
+        let mut unique: Vec<&str> = Vec::new();
+        for key in keys {
+            if !key_is_safe(key) {
+                return Err(FrStorageError::new(
+                    FrStorageErrorCode::InvalidRecord,
+                    format!(
+                        "unit '{}': per-record key '{key}' is not path-safe",
+                        self.descriptor.name
+                    ),
+                ));
+            }
+            if !unique.contains(&key.as_str()) {
+                unique.push(key);
+            }
         }
-        let path = self.dir.join(table).join(format!("{key}.json"));
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(self.medium_error(&path, &error)),
+        let dir = self.dir.join(table);
+        let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for key in &unique {
+            let from = dir.join(format!("{key}.json"));
+            let to = dir.join(format!("{key}.json.deleting"));
+            match std::fs::rename(&from, &to) {
+                Ok(()) => staged.push((from, to)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    for (from, to) in staged.iter().rev() {
+                        let _ = std::fs::rename(to, from);
+                    }
+                    return Err(self.medium_error(&from, &error));
+                }
+            }
         }
+        let count = staged.len();
+        // The renames already removed the batch from the readable set;
+        // unlinking is cleanup, and a failed unlink leaves an unreadable
+        // residue rather than an entry (the dsh per-record batch arm).
+        for (_, to) in &staged {
+            let _ignored = std::fs::remove_file(to);
+        }
+        Ok(count)
     }
 
     /// Writes the global singleton durably (`global.json`).
@@ -689,6 +749,18 @@ impl JsonUnit {
         match self {
             Self::Single(unit) => unit.delete_record(table, key),
             Self::PerRecord(unit) => unit.delete_record(table, key),
+        }
+    }
+
+    /// Deletes a batch of records durably.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the selected layout's batch delete refusal.
+    pub fn delete_records(&self, table: &str, keys: &[String]) -> Result<usize, FrStorageError> {
+        match self {
+            Self::Single(unit) => unit.delete_records(table, keys),
+            Self::PerRecord(unit) => unit.delete_records(table, keys),
         }
     }
 
@@ -938,6 +1010,62 @@ mod tests {
         );
         let error = unit.set_global(json!(1)).unwrap_err();
         assert_eq!(error.code, FrStorageErrorCode::MissingKey);
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn delete_records_batches_both_layouts_and_rejects_unsafe_keys_first() {
+        let root = scratch_root("delete-many");
+        let unit =
+            SingleJsonUnit::open(descriptor("schedule"), &root).unwrap_or_else(|e| panic!("{e}"));
+        for key in ["a", "b", "c"] {
+            unit.put_record("tasks", key, json!(key))
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let removed = unit
+            .delete_records(
+                "tasks",
+                &[
+                    "a".to_owned(),
+                    "missing".to_owned(),
+                    "a".to_owned(),
+                    "c".to_owned(),
+                ],
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(removed, 2);
+        let (tables, _) = unit.load_all().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(tables["tasks"], json!({"b": "b"}));
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+
+        let root = scratch_root("delete-many-record");
+        let unit = PerRecordJsonUnit::open(per_record_descriptor("recs"), &root)
+            .unwrap_or_else(|e| panic!("{e}"));
+        for key in ["a", "b", "c"] {
+            unit.put_record("sessions", key, json!({"v": key}))
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let unsafe_error = unit
+            .delete_records("sessions", &["a".to_owned(), "../bad".to_owned()])
+            .expect_err("unsafe key refuses before any move");
+        assert_eq!(unsafe_error.code, FrStorageErrorCode::InvalidRecord);
+        assert!(root.join("recs").join("sessions").join("a.json").exists());
+        let removed = unit
+            .delete_records(
+                "sessions",
+                &["a".to_owned(), "missing".to_owned(), "c".to_owned()],
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(removed, 2);
+        let (tables, _) = unit.load_all().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(tables["sessions"], json!({"b": {"v": "b"}}));
+        assert!(
+            !root
+                .join("recs")
+                .join("sessions")
+                .join("a.json.deleting")
+                .exists()
+        );
         std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
     }
 

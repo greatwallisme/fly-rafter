@@ -996,3 +996,131 @@ fn a_settings_applied_event_flips_retain_on_archive_live() {
     // SAFETY: the shell state is torn down exactly once here.
     unsafe { plugin_shell::teardown(handle) };
 }
+
+/// The production archive Git runner streams stdout through the raw pipe
+/// (`readStream`) until EOF instead of a fixed retention cap: multi-byte
+/// output split across chunks decodes whole, the spawn spec asks for the
+/// `pipe` disposition, and the command result is complete.
+#[test]
+fn unconfined_git_streams_stdout_until_eof_across_chunks() {
+    use fr_wire::services::subprocess as subprocess_wire;
+    use fr_wire::vtable::inert_host_exports;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    static CALLS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    static SPAWNED: Mutex<Option<Value>> = Mutex::new(None);
+    static CHUNKS: Mutex<VecDeque<Value>> = Mutex::new(VecDeque::new());
+
+    extern "C" fn require(
+        _host: *mut std::os::raw::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        in_data: *const u8,
+        in_len: usize,
+        out: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the host passes valid buffers for their lengths.
+        let service = unsafe {
+            std::str::from_utf8_unchecked(fr_host_link::read_host_slice(service, service_len))
+        };
+        assert_eq!(service, "subprocess");
+        let payload: Value = if in_len == 0 || in_data.is_null() {
+            Value::Null
+        } else {
+            // SAFETY: nonzero length with a valid pointer.
+            serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
+                .unwrap_or(Value::Null)
+        };
+        CALLS.lock().expect("lock").push(method);
+        if method == subprocess_wire::METHOD_SPAWN {
+            *SPAWNED.lock().expect("lock") = Some(payload);
+        }
+        let reply = match method {
+            subprocess_wire::METHOD_RESOLVE_EXECUTABLE => json!({ "path": "/usr/bin/git" }),
+            subprocess_wire::METHOD_SPAWN => json!({ "handle": "h1" }),
+            subprocess_wire::METHOD_READ_STREAM => CHUNKS
+                .lock()
+                .expect("lock")
+                .pop_front()
+                .unwrap_or_else(|| json!({ "data": "", "eof": true })),
+            subprocess_wire::METHOD_WAIT => {
+                json!({ "settled": true, "exit_code": 0, "signal": null })
+            }
+            subprocess_wire::METHOD_READ => json!({ "text": "", "lossy": false }),
+            subprocess_wire::METHOD_TERMINATE | subprocess_wire::METHOD_DISPOSE => json!({}),
+            other => json!({ "error": format!("unscripted method {other}") }),
+        };
+        let bytes = reply.to_string();
+        if bytes.len() > cap {
+            return 1;
+        }
+        // SAFETY: capacity was checked; the lengths are the host contract.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+            *out_len = bytes.len();
+        }
+        0
+    }
+
+    CALLS.lock().expect("lock").clear();
+    *SPAWNED.lock().expect("lock") = None;
+    {
+        let mut chunks = CHUNKS.lock().expect("lock");
+        chunks.clear();
+        chunks.push_back(json!({
+            "data": fr_wire::base64::encode_base64(b"line1\n\xc3"),
+            "eof": false,
+        }));
+        chunks.push_back(json!({
+            "data": fr_wire::base64::encode_base64(b"\xbcber\n"),
+            "eof": false,
+        }));
+        chunks.push_back(json!({ "data": "", "eof": true }));
+        drop(chunks);
+    }
+    let host = dougong_abi::HostExports {
+        host_handle: std::ptr::null_mut(),
+        require,
+        ..inert_host_exports()
+    };
+    let config = Config::default();
+    let stopped = AtomicBool::new(false);
+    let git = crate::archive_host::UnconfinedGit {
+        outbound: Outbound::new(host),
+        config: &config,
+        stopped: &stopped,
+    };
+    let output = GitOps::run(&git, "/tmp", &["status", "--porcelain"]).expect("git run");
+    assert_eq!(output.stdout, "line1\nüber\n");
+    assert!(!output.lossy);
+    let spawned = SPAWNED.lock().expect("lock").clone().expect("spawned");
+    assert_eq!(spawned["stdio"]["stdout"], json!("pipe"));
+    let calls = CALLS.lock().expect("lock").clone();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|method| **method == subprocess_wire::METHOD_READ_STREAM)
+            .count(),
+        3,
+        "{calls:?}"
+    );
+}
+
+/// A disposed worktree service refuses archive Git commands before any spawn.
+#[test]
+fn unconfined_git_refuses_when_the_service_is_disposed() {
+    let config = Config::default();
+    let stopped = AtomicBool::new(true);
+    let host = inert_host_exports();
+    let git = crate::archive_host::UnconfinedGit {
+        outbound: Outbound::new(host),
+        config: &config,
+        stopped: &stopped,
+    };
+    let error = GitOps::run(&git, "/tmp", &["status"]).expect_err("disposed refuses");
+    assert!(error.contains("disposed"), "{error}");
+}

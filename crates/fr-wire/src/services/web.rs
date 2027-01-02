@@ -422,6 +422,13 @@ pub mod workspace {
     /// `{workspace: null}` when the Workspace is unknown (the dsh 0.4
     /// `archiveAllSessions`).
     pub const METHOD_ARCHIVE_ALL_SESSIONS: u32 = 20;
+    /// Reads only the archived Session id set (`{}` →
+    /// `{archivedSessionIds}`).
+    ///
+    /// The dedicated read the subagent pre-step archive gate uses
+    /// instead of the full baseline snapshot (the dsh in-process
+    /// `archivedSessionIds` set).
+    pub const METHOD_ARCHIVED_SESSION_IDS: u32 = 21;
 }
 
 /// The `'workspaceFiles'` service face (owner crate `fr-workspace`,

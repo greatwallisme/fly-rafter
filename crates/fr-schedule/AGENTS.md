@@ -32,7 +32,7 @@ Host 级 schedule 服务（dsh 0.4 `@deepseek-ai/dsh-schedule`）：任务属于
 - 投递 floor：每任务最小 60 秒；`new` 目标按 `newSessionIntervalSeconds`（≥60）。
 - 重启后 outstanding-delivery 恢复对齐 dsh `recoverOutstandingExecution`：激活目标 Session、在 inbox（next-turn/next-step）按 `messageId` 定位、持有同消息任务槽；目标 idle 时移除 inbox 项、以同一消息身份重新 followup 并 flush；失败释放槽并写诊断。
 - `schedule_create` target 描述在激活授权后经 `builtin-tools#METHOD_SCHEDULE_LIMITS` 推送 `deliveryLimits().newSessionIntervalSeconds` 刷新。
-- archive admission/stop 已挂接：`Schedules::archive_activity`/`stop_session_archive_tasks` 在同一管理队列内读取/删除 active 任务（`session` 与 `new_once`），失败也发 `schedule/changed` 并带 `schedule stop failed`；事件入口在 `src/plugin_shell/archive_events.rs`。
+- archive admission/stop 已挂接：`Schedules::archive_activity`/`stop_session_archive_tasks` 在同一管理队列内读取/删除 active 任务（`session` 与 `new_once`），失败也发 `schedule/changed` 并带 `schedule stop failed`；事件入口在 `src/plugin_shell/archive_events.rs`。`WireScheduleSeams::delete_tasks` 走 storage-domain `METHOD_DELETE_RECORDS`（12）单次批写并解析 `deleted` 计数（缺计数/畸形应答拒绝）。
 - 已登记偏差（见 task_plan）：Source `submit` 无 fr 生产者未实现。
 
 ## 测试与合约

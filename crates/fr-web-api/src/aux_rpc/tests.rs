@@ -756,6 +756,10 @@ fn file_references_dispatch_owned() -> Vec<(String, String)> {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the dispatcher agreement table mirrors the export table one entry per method"
+)]
 fn interaction_table_and_dispatcher_agree_exactly() {
     // Every descriptor row needs a dispatch arm and vice versa (the
     // session namespace pins the same equality via `exported_methods()`);
@@ -819,6 +823,7 @@ fn interaction_table_and_dispatcher_agree_exactly() {
         ("terminal".to_owned(), "close".to_owned()),
         ("terminal".to_owned(), "retain".to_owned()),
         ("terminal".to_owned(), "attach".to_owned()),
+        ("terminal".to_owned(), "watch".to_owned()),
         ("job".to_owned(), "list".to_owned()),
         ("job".to_owned(), "follow".to_owned()),
         ("job".to_owned(), "kill".to_owned()),

@@ -298,6 +298,35 @@ impl Outbound {
         self.call_json(subprocess::SERVICE_NAME, subprocess::METHOD_READ, &payload)
     }
 
+    /// `subprocess.readStream`: one bounded raw chunk from a `pipe`
+    /// stream (the dsh streamed stdout face used by the archive
+    /// inspection so Git output is never cut at a fixed retention cap).
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or an invalid reply shape.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the wait slice is at most a few milliseconds, exactly representable as f64"
+    )]
+    pub fn subprocess_read_stream(
+        &self,
+        handle: &str,
+        stream: &str,
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
+        let payload = json!({
+            "handle": handle,
+            "stream": stream,
+            "timeout_ms": timeout_ms as f64,
+        });
+        self.call_json(
+            subprocess::SERVICE_NAME,
+            subprocess::METHOD_READ_STREAM,
+            &payload,
+        )
+    }
+
     /// `subprocess.terminate`: begins the managed-range termination
     /// procedure (idempotent).
     ///

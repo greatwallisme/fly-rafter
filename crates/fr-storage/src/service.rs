@@ -39,6 +39,8 @@ pub const METHOD_CLOSE: u32 = 9;
 pub const METHOD_COMMIT: u32 = 10;
 /// Method 11: refuses one prepared open after an invalid record.
 pub const METHOD_REFUSE: u32 = 11;
+/// Method 12: deletes a batch of records durably in one domain write.
+pub const METHOD_DELETE_RECORDS: u32 = 12;
 
 /// The dispatch face (pure JSON-in/JSON-out so the surface stays
 /// testable).
@@ -74,6 +76,7 @@ impl StorageDomainService {
             METHOD_TABLE_ENTRIES => self.table_entries(&request)?,
             METHOD_PUT_RECORD => self.put_record(&request)?,
             METHOD_DELETE_RECORD => self.delete_record(&request)?,
+            METHOD_DELETE_RECORDS => self.delete_records(&request)?,
             METHOD_SET_GLOBAL => self.set_global(&request)?,
             METHOD_GLOBAL_GET => self.global_get(&request)?,
             METHOD_CLOSE => self.close(&request)?,
@@ -98,6 +101,7 @@ impl StorageDomainService {
                 "table_entries": METHOD_TABLE_ENTRIES,
                 "put_record": METHOD_PUT_RECORD,
                 "delete_record": METHOD_DELETE_RECORD,
+                "delete_records": METHOD_DELETE_RECORDS,
                 "set_global": METHOD_SET_GLOBAL,
                 "global_get": METHOD_GLOBAL_GET,
                 "close": METHOD_CLOSE,
@@ -254,6 +258,20 @@ impl StorageDomainService {
         Ok(json!({ "deleted": deleted }))
     }
 
+    /// Deletes a batch of records on one open domain in one durable
+    /// write (the dsh `KvTable.deleteMany` count of present records).
+    fn delete_records(&self, request: &Value) -> Result<Value, String> {
+        let domain = self.open_domain(request)?;
+        let table = string_field(request, "table")?;
+        let keys = strings_field(request, "keys")?;
+        let deleted = domain
+            .table(&table)
+            .map_err(|error| error.to_string())?
+            .delete_many(&keys)
+            .map_err(|error| error.to_string())?;
+        Ok(json!({ "deleted": deleted }))
+    }
+
     /// Writes the global singleton on one open domain.
     fn set_global(&self, request: &Value) -> Result<Value, String> {
         let domain = self.open_domain(request)?;
@@ -388,6 +406,8 @@ mod tests {
         assert_eq!(value["name"], PLUGIN_NAME);
         assert_eq!(value["service"], "storage-domain");
         assert_eq!(value["methods"]["open"], METHOD_OPEN);
+        assert_eq!(value["methods"]["delete_records"], METHOD_DELETE_RECORDS);
+        assert_eq!(METHOD_DELETE_RECORDS, 12);
         std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
     }
 
@@ -649,6 +669,62 @@ mod tests {
         );
         let reopened = again.unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(reopened["records"]["tasks"], json!({}));
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn the_wire_delete_records_removes_a_batch_in_one_call() {
+        let (service, root) = service("delete-records");
+        serve_json(
+            &service,
+            METHOD_OPEN,
+            &json!({
+                "name": "schedule", "version": 1, "tables": ["tasks"], "hasGlobal": false,
+            }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        serve_json(&service, METHOD_COMMIT, &json!({"name": "schedule"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        for key in ["a", "b", "c"] {
+            serve_json(
+                &service,
+                METHOD_PUT_RECORD,
+                &json!({
+                    "domain": "schedule", "table": "tasks", "key": key, "value": {"k": key},
+                }),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let deleted = serve_json(
+            &service,
+            METHOD_DELETE_RECORDS,
+            &json!({
+                "domain": "schedule", "table": "tasks",
+                "keys": ["a", "missing", "c", "a"],
+            }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(deleted["deleted"], json!(2));
+        let entries = serve_json(
+            &service,
+            METHOD_TABLE_ENTRIES,
+            &json!({ "domain": "schedule", "table": "tasks" }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            entries["entries"].as_array().map(|rows| rows
+                .iter()
+                .map(|row| row["key"].clone())
+                .collect::<Vec<_>>()),
+            Some(vec![json!("b")])
+        );
+        let malformed = serve_json(
+            &service,
+            METHOD_DELETE_RECORDS,
+            &json!({ "domain": "schedule", "table": "tasks", "keys": ["ok", 1] }),
+        )
+        .expect_err("non-string key refuses");
+        assert!(malformed.contains("non-string entry"), "{malformed}");
         std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
     }
 }

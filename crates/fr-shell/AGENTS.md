@@ -5,8 +5,8 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v11）；支持 `plugin` feature（默认开）隔离 DSO 导出符号。
-- provide：`shell`, `subprocess`, `jobs`, `terminals`（一个导出表，四分带：subprocess 低带、jobs 1000+、shell 2000+、terminals 3000+）。`terminals` 的 3011/3012 是侧栏 Agent 终端后端注册/注销（`terminal-panel` 插件经此把配置落到同 crate 后端），4000+ 浏览器带含 4012 `handBack`。
-- inject：`session-persistence`, `sandbox`, `sandbox-policy`, `tools`。
+- provide：`shell`, `subprocess`, `jobs`, `terminals`（一个导出表，四分带：subprocess 低带、jobs 1000+、shell 2000+、terminals 3000+）。`terminals` 的 3011/3012 是侧栏 Agent 终端后端注册/注销（`terminal-panel` 插件经此把配置落到同 crate 后端），4000+ 浏览器带含 4012 `handBack` 与 4013/4014 整名单 watch（`watchOpen`/`watchPoll`，dsh `terminal/watch`）。
+- inject：`session-persistence`, `sandbox`, `sandbox-policy`, `tools`；optional（ABI v11）：`working-directory`（侧栏低层 spawn cwd 的当前提交目录读取，缺席回落持久化头）。
 - listen：`session/disposed`（按 owner 清理 PTY/浏览器终端）、`workspace/session-activity`/`workspace/session-stop`（job family archive admission：owned running/stopping 作业报告与按 `session stopped` 停止）。
 
 ## 关键文件
@@ -45,6 +45,11 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 - `tests/spill_cleanup.rs`：spill 生命期两条（超帽丢弃不留孤儿 / 上限内保留可读文件），按私有目录文件普查断言而非只看 `spill_path`。
 - 集成：`cargo test -p fr-shell` 的 `config_defaults` / `residue`。
 - 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（shell 工具/PTY 面）；subagent 相关面见 subagent 合约。
+
+## Phase 10.6 终端运行时细节
+
+- `BrowserTerminals` watch 代际：`watch_open` 以当前 `list(sessionId)` 为开场并记录名单/修订（流 id `term-watch-<uuid>`）；`watch_poll` 在名单变化时发一帧完整 `WebTerminalInfo[]` 并推进修订，未变静默；`dispose_all` 将活代际标 closed，下一次 poll 答 `closed:true` 后移除；未知代际报 not open。
+- `panel_working_directory`：优先经可选 `working-directory#get` 读运行期提交目录，失败回落 `session-persistence#persisted-list` 头 `cwd`，最后回落进程当前目录；descriptor 增 `"optional":["working-directory"]`。
 
 ## Phase 10.5 流式管道
 

@@ -12,10 +12,10 @@ satisfies: [REQ-FR-WEB, REQ-FR-TOOLS]
 
 - `fr-shell` MUST：`BrowserTerminals` 直接持有 `LocalPtySession`，`WebTerminalInfo` 携带 `origin`/`control`/`agentReleased`/`sandboxMode`；`attach` 输入命令支持 `typed`，用户首键把 Agent 终端的 `control` 切为 `user` 并广播 `state` 帧。
 - `fr-shell` MUST：新增 `terminal-panel` 后端（`PanelTerminalBackend`）及配置解析/校验（`backend-type`/`cols`/`rows`/`preferred-shells`/`environment`/`startup-*`/`prompt-*`/`probe-interval-ms`/`idle-*`/`timeout-ms`/`max-read-bytes`），子代理以 dsh 逐字文案拒绝；启动等待使用 silence/timeout/probe 阈值；发送使用 prompt/idle/timeout/probe 阈值并在策略变化时以 `POLICY_CHANGED` 拒绝；`control=user` 时以 `TAKEN_OVER` 拒绝；启动失败按 closeOrRelease 清理。
-- `fr-shell` MUST：`terminals` 服务新增 `METHOD_REGISTER_PANEL_BACKEND`/`METHOD_UNREGISTER_PANEL_BACKEND`（3011/3012），`terminals` 浏览器带新增 `METHOD_HAND_BACK`（4012）；`terminal` 快照（3000 带）携带 `control`。
+- `fr-shell` MUST：`terminals` 服务新增 `METHOD_REGISTER_PANEL_BACKEND`/`METHOD_UNREGISTER_PANEL_BACKEND`（3011/3012），`terminals` 浏览器带新增 `METHOD_HAND_BACK`（4012）与整名单 watch（`METHOD_WATCH_OPEN`/`METHOD_WATCH_POLL` = 4013/4014，Phase 10.6 补齐）；`terminal` 快照（3000 带）携带 `control`。
 - `fr-terminal-panel` MUST：注入 `system-prompt`，注册 `tool:pty-panel` 段（order 1710，dsh GUIDANCE 逐字）；激活时用解析后的配置注册侧栏后端，teardown 释放后端/段/工具；`user_terminal_list` 只保留 `control=user` 的终端；`user_terminal_read` 传 `maxBytes`。
 - Web MUST：`terminal/handBack` 描述符与适配器转发；客户端 `terminalHandBack`、`WebTerminalInfo` 扩展字段、`typed` 输入标记、TerminalPage 手势窗口与 Agent/沙箱徽标、`TerminalHandBack` 浮层与确认 Modal。
-- 已知偏差（记录）：未实现 `terminal/watch` 活体名单流与 Agent 终端自动打开新标签页（侧栏经 `terminal/list` 在挂载/重连时发现）；`fr-terminal-panel` 仍为 opt-in，部署 patch 需同时关闭 `fr-shell` 的 `terminal-backend` 内置 `shell` 后端再挂 `fr-terminal-panel`。
+- 已知偏差（记录）：`terminal/watch` 活体名单流与 Agent 终端自动打开新标签页已由 Phase 10.6 补齐（`task-req-fr-phase10-6-terminal-worktree-archive.spec.md`）；`fr-terminal-panel` 保持 opt-in（dsh 仅 experimental terminal bundle 挂载），部署 patch 需同时关闭 `fr-shell` 的 `terminal-backend` 内置 `shell` 后端再挂 `fr-terminal-panel`，重复注册拒绝会附带该提示且 `doc/web-serving-runbook.md` 给出 patch 示例。
 
 ## Boundaries
 

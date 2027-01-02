@@ -145,6 +145,13 @@ export interface TerminalStreams {
     signal: AbortSignal,
     uplink?: AsyncIterable<TerminalInput>,
   ): AsyncIterable<TerminalFrame>
+  /** Watches one Session's whole roster (the dsh `terminal/watch`
+   * stream: the current roster first, then a fresh whole roster after
+   * creation, removal or any published state change). */
+  openTerminalWatch?(
+    sessionId: string,
+    signal: AbortSignal,
+  ): AsyncIterable<readonly WebTerminalInfo[]>
 }
 
 /** Consumes one attach generation: the opening snapshot first, then

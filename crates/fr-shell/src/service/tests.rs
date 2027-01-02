@@ -1229,7 +1229,7 @@ fn terminal_service() -> ShellService {
     .expect("service")
 }
 
-fn terminals_call(service: &ShellService, method: u32, payload: &Value) -> Value {
+pub(super) fn terminals_call(service: &ShellService, method: u32, payload: &Value) -> Value {
     serde_json::from_slice(
         &service
             .serve(method, &serde_json::to_vec(payload).expect("encode"))
@@ -1260,6 +1260,9 @@ fn the_web_band_selectors_bind_the_fr_wire_table() {
     assert_eq!(wire::METHOD_CLOSE, 4009);
     assert_eq!(wire::METHOD_SCREEN_READ, 4010);
     assert_eq!(wire::METHOD_ACTIVITY, 4011);
+    assert_eq!(wire::METHOD_HAND_BACK, 4012);
+    assert_eq!(wire::METHOD_WATCH_OPEN, 4013);
+    assert_eq!(wire::METHOD_WATCH_POLL, 4014);
     assert_eq!(jobs_wire::METHOD_LIFECYCLE_SUBSCRIBE, 1009);
     assert_eq!(jobs_wire::METHOD_ROWS, 1010);
     assert_eq!(jobs_wire::METHOD_FOLLOW_OPEN, 1011);

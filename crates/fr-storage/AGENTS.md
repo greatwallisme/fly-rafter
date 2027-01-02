@@ -23,7 +23,7 @@ storage-domain seam：声明式 domain 描述、每 domain 一条 FIFO 写链、
 ## 数据流与状态机
 
 - 读取：同步从内存返回。
-- 写入：入队到该 domain 的 FIFO 链 → 逐个原子发布 → emit 变更。
+- 写入：入队到该 domain 的 FIFO 链 → 逐个原子发布 → emit 变更。`KvTable::delete_many`（`DeleteMany` 槽）在一槽内过滤存在键/去重、单次 unit `delete_records` 批量写，内存提交后逐键发 `Deleted` 事件；single 布局一次原子发布并失败回滚全部被删条目，per-record 布局先校验全部 key 再暂存改名并清理（暂存失败回滚）。
 - 打开：facility 校验 domain 名 → 打开 unit → 交消费者校验记录。
 - 记录 schema 归消费方包所有；消费方在 `load_all` 后校验，首条非法记录即拒绝 open。
 

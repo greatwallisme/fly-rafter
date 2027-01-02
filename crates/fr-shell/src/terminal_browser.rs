@@ -440,6 +440,22 @@ pub struct BrowserTerminals {
     owners: Mutex<HashMap<String, OwnedSession>>,
     /// The live stream generations keyed by the adapter stream id.
     streams: Mutex<HashMap<String, StreamGeneration>>,
+    /// The live whole-roster watch generations keyed by the adapter
+    /// stream id (the dsh `TerminalController.watch` streams).
+    watch_streams: Mutex<HashMap<String, WatchGeneration>>,
+}
+
+/// One live whole-roster watch generation.
+struct WatchGeneration {
+    /// The session id whose retained roster is watched.
+    session_id: String,
+    /// The monotonic roster revision (advanced on every emitted
+    /// whole-roster change).
+    revision: u64,
+    /// The last roster emitted to this generation.
+    last: Vec<Value>,
+    /// Whether the terminal domain was disposed (the poll closes).
+    closed: bool,
 }
 
 /// One live stream generation.
@@ -545,6 +561,7 @@ impl BrowserTerminals {
         Self {
             owners: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
+            watch_streams: Mutex::new(HashMap::new()),
         }
     }
 
@@ -590,6 +607,70 @@ impl BrowserTerminals {
                 terminal.info.to_value()
             })
             .collect()
+    }
+
+    /// Opens one whole-roster watch generation (the dsh
+    /// `TerminalController.watch` stream): the opening value is the
+    /// current retained roster and the generation is seeded with it so
+    /// the first poll emits only changes.
+    #[must_use]
+    pub fn watch_open(&self, session_id: &str) -> Value {
+        let roster = self.list(session_id);
+        let stream_id = format!("term-watch-{}", uuid::Uuid::new_v4());
+        let generation = WatchGeneration {
+            session_id: session_id.to_owned(),
+            revision: 1,
+            last: roster.clone(),
+            closed: false,
+        };
+        crate::recover(&self.watch_streams).insert(stream_id.clone(), generation);
+        json!({ "streamId": stream_id, "open": roster })
+    }
+
+    /// Polls one watch generation (the dsh whole-roster stream face):
+    /// returns one whole roster value when the retained set or any
+    /// published terminal state changed since the last emitted roster.
+    ///
+    /// # Errors
+    ///
+    /// The stream bookkeeping refusal (an unknown generation).
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the watch-stream lock is the atomic roster/revision bookkeeping boundary"
+    )]
+    pub fn watch_poll(
+        &self,
+        stream_id: &str,
+        cursor: u64,
+    ) -> Result<(Vec<Value>, u64, bool), String> {
+        let session_id = {
+            let streams = crate::recover(&self.watch_streams);
+            let Some(generation) = streams.get(stream_id) else {
+                return Err(format!("terminal stream {stream_id} is not open"));
+            };
+            if generation.closed {
+                drop(streams);
+                crate::recover(&self.watch_streams).remove(stream_id);
+                return Ok((Vec::new(), cursor, true));
+            }
+            generation.session_id.clone()
+        };
+        let roster = self.list(&session_id);
+        let mut streams = crate::recover(&self.watch_streams);
+        let Some(generation) = streams.get_mut(stream_id) else {
+            return Ok((Vec::new(), cursor, true));
+        };
+        if generation.closed {
+            streams.remove(stream_id);
+            return Ok((Vec::new(), cursor, true));
+        }
+        if generation.last != roster {
+            generation.last.clone_from(&roster);
+            generation.revision += 1;
+            let next = generation.revision.max(cursor);
+            return Ok((vec![Value::Array(roster)], next, false));
+        }
+        Ok((Vec::new(), generation.revision.max(cursor), false))
     }
 
     /// Reads one terminal's rendered screen page without taking control
@@ -1363,6 +1444,9 @@ impl BrowserTerminals {
                 .collect()
         };
         crate::recover(&self.streams).clear();
+        for generation in crate::recover(&self.watch_streams).values_mut() {
+            generation.closed = true;
+        }
         for terminal in terminals {
             let mut terminal = crate::recover(&terminal);
             if !terminal.closed {

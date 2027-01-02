@@ -80,6 +80,10 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 ## 0.4 对齐（Phase 10.3 可选依赖）
 - descriptor `optional`（ABI v11 D38）：`auxiliaryModel`、`subprocess` 从静态 inject 迁出；`models/catalog` 在 `auxiliaryModel` 缺席（`inactive_dependency`）时静默省略 `auxiliarySlots`/`auxiliaryAutomatic`，`workspaceFiles/search` 在 `subprocess` 缺席时答 `workspace-file/search-failed` `Workspace file search requires a subprocess provider`。
 
+## 0.4 对齐（Phase 10.6 terminal watch）
+
+- `terminal` 命名空间新增 `watch` stream 行（参数 `sessionId`）：`terminal_jobs::terminal_watch_open` 经 terminals `METHOD_WATCH_OPEN`（4013）取开场 roster 作首帧，尾 `{kind:"adapter", streamId:"term-watch-…", cursor:0}`；`plugin_shell/streams.rs` 的 `stream_poll` 按 `term-watch-` 前缀转发 `METHOD_WATCH_POLL`（4014）透传 `frames`/`cursor`/`closed`。
+
 ## 0.4 对齐（Phase 10.5 workspace search 流式与取消）
 
 - `workspaceFiles/search` 以 `stdout: "pipe"` spawn ripgrep，经 `subprocess#METHOD_READ_STREAM`（11）循环读取 raw 块（64 KiB 背压块，跨块保留残片、EOF 收尾无 NUL 记录、每条记录 lossy 解码）；不再使用 `waitOutput` 512 KiB 分页与 64 MiB 保留窗。

@@ -300,6 +300,20 @@ pub fn resolve_config(config: &Value) -> Result<RowConfig, String> {
     Ok(resolved)
 }
 
+/// Formats one backend-registration refusal; the duplicate-backend arm
+/// carries the opt-in deployment hint (fr-shell's built-in `shell`
+/// backend and terminal-panel's default `backend-type: shell` collide
+/// unless the built-in row is switched off).
+fn backend_registration_error(error: &str) -> String {
+    if error.contains("is already registered") {
+        format!(
+            "backend registration failed: {error}; when enabling terminal-panel set the fr-shell row's terminal-backend to false so the built-in backend does not collide"
+        )
+    } else {
+        format!("backend registration failed: {error}")
+    }
+}
+
 /// Calls one service and decodes the JSON reply.
 fn require_service(
     link: &HostLink,
@@ -662,7 +676,7 @@ impl ShellState {
             Err(error) => {
                 Self::unregister_section(&link);
                 Self::unregister_tools(&link, &tool_ids);
-                return Err(format!("backend registration failed: {error}"));
+                return Err(backend_registration_error(&error));
             }
         };
         let Some(token) = serde_json::from_slice::<Value>(&reply)

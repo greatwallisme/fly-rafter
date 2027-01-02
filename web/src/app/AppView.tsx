@@ -58,7 +58,9 @@ import { SessionStatsPills } from '../components/stats/StatsPills.tsx'
 import { subagentChatAddress } from '../components/subagent-chat-address.ts'
 import { TrajectoryPane } from '../components/trajectory/TrajectoryPane.tsx'
 import { workflowMemberAvailable } from '../components/workflow/workflow-run-timeline.ts'
+import { requestTerminalFocus } from '../components/terminal-roster.ts'
 import { useComposerHeight } from './use-composer-height.ts'
+import { useTerminalOpener } from './use-terminal-opener.ts'
 import type { JSX } from 'react'
 import { useCallback, useMemo, useState } from 'react'
 
@@ -112,6 +114,14 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
     // seat's pending echo.
     await newSession(undefined, workspaceId)
   }, [newSession])
+  // The dsh `AgentTerminalOpener`: a running Agent terminal surfaced by the
+  // roster watch opens the dock's terminal page focused on its identity.
+  const openAgentTerminal = useCallback((dockSessionId: string, terminalId: string) => {
+    requestTerminalFocus(dockSessionId, terminalId)
+    openDock()
+    setPendingDockTab({ kind: TERMINAL_KIND, contentId: 'sidebar://terminal', title: '终端' })
+  }, [openDock, setPendingDockTab])
+  useTerminalOpener(terminalStreams, state.connection.state === 'connected', selectedId, openAgentTerminal)
   return (
     <div
       className="frame"

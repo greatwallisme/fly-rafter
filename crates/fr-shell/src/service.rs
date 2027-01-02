@@ -707,3 +707,5 @@ fn outcome_message(outcome: Option<Outcome>, kill_reason: Option<String>) -> Val
 mod pipe_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watch_tests;

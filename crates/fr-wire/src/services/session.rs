@@ -670,6 +670,10 @@ pub mod storage_domain {
     pub const METHOD_PUT_RECORD: u32 = 5;
     /// Deletes one record durably (`{deleted: bool}`).
     pub const METHOD_DELETE_RECORD: u32 = 6;
+    /// Deletes a batch of records durably in one domain write
+    /// (`{domain, table, keys}` → `{deleted: u64}`; the dsh
+    /// `KvTable.deleteMany` count of present records removed).
+    pub const METHOD_DELETE_RECORDS: u32 = 12;
     /// Writes the global singleton durably.
     pub const METHOD_SET_GLOBAL: u32 = 7;
     /// Reads the global singleton.
@@ -1000,6 +1004,19 @@ pub mod terminals_browser {
     /// "needs-confirmation" | "unavailable"}` or the value-shaped
     /// `terminal/unavailable` refusal.
     pub const METHOD_HAND_BACK: u32 = 4012;
+    /// Opens one whole-roster watch generation (the dsh
+    /// `TerminalController.watch` stream).
+    ///
+    /// `{sessionId}` → `{stream: {streamId, open: WebTerminalInfo[]}}`;
+    /// the opening value is the current retained roster.
+    pub const METHOD_WATCH_OPEN: u32 = 4013;
+    /// Polls one watch generation: a whole roster value is queued when
+    /// the retained set or any published terminal state changed since
+    /// the last emitted roster.
+    ///
+    /// `{streamId, cursor}` → `{frames, cursor, closed}`; `closed` turns
+    /// true when the terminal domain is disposed.
+    pub const METHOD_WATCH_POLL: u32 = 4014;
 }
 
 /// The `'compaction'` service face (owner crate `fr-compaction`).

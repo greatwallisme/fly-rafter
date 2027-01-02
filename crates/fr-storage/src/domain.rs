@@ -153,6 +153,13 @@ enum Job {
         key: String,
         reply: Sender<Result<bool, FrStorageError>>,
     },
+    /// Deletes one batch of records on the chain in one durable write;
+    /// existence is decided at the slot (the dsh `deleteMany`).
+    DeleteMany {
+        table: String,
+        keys: Vec<String>,
+        reply: Sender<Result<usize, FrStorageError>>,
+    },
     /// Writes the global singleton on the chain.
     SetGlobal {
         value: Value,
@@ -207,6 +214,10 @@ fn run_worker(shared: &Arc<DomainShared>, rx: &mpsc::Receiver<Job>) {
             }
             Job::Delete { table, key, reply } => {
                 let outcome = chain_delete(shared, &table, &key);
+                let _ = reply.send(outcome);
+            }
+            Job::DeleteMany { table, keys, reply } => {
+                let outcome = chain_delete_many(shared, &table, &keys);
                 let _ = reply.send(outcome);
             }
             Job::SetGlobal { value, reply } => {
@@ -286,6 +297,50 @@ fn chain_delete(
         value: None,
     });
     Ok(true)
+}
+
+/// Chain slot for one batch delete: present keys are decided at this
+/// job's chain slot, the durable write is one unit call, and every
+/// removed key emits its change after memory reaches the committed
+/// batch state (the dsh `deleteMany` order).
+fn chain_delete_many(
+    shared: &Arc<DomainShared>,
+    table: &str,
+    keys: &[String],
+) -> Result<usize, FrStorageError> {
+    let mut present: Vec<String> = Vec::new();
+    {
+        let memory = lock_memory(&shared.memory)?;
+        if let Some(records) = memory.tables.get(table) {
+            for key in keys {
+                if records.contains_key(key) && !present.contains(key) {
+                    present.push(key.clone());
+                }
+            }
+        }
+        drop(memory);
+    }
+    if present.is_empty() {
+        return Ok(0);
+    }
+    shared.unit.delete_records(table, &present)?;
+    let mut memory = lock_memory(&shared.memory)?;
+    if let Some(records) = memory.tables.get_mut(table) {
+        for key in &present {
+            records.remove(key);
+        }
+    }
+    drop(memory);
+    for key in &present {
+        (shared.emit)(&DomainChanged {
+            domain: shared.spec_name.clone(),
+            table: table.to_owned(),
+            key: key.clone(),
+            operation: DomainOperation::Deleted,
+            value: None,
+        });
+    }
+    Ok(present.len())
 }
 
 /// Chain slot for one global set: durability, memory, emit.
@@ -733,6 +788,24 @@ impl KvTable {
         rx.recv()
             .map_err(|error| FrStorageError::closed(format!("domain worker exited: {error}")))?
     }
+
+    /// Deletes a batch of records durably in one domain write; absent
+    /// keys are ignored, duplicates count once, and the reply is the
+    /// number of present records removed (the dsh `deleteMany`).
+    ///
+    /// # Errors
+    /// Rejects a closed or draining domain and a failed durable write.
+    pub fn delete_many(&self, keys: &[String]) -> Result<usize, FrStorageError> {
+        self.domain.reject_writes()?;
+        let (tx, rx) = mpsc::channel();
+        self.domain.send_job(Job::DeleteMany {
+            table: self.table.clone(),
+            keys: keys.to_vec(),
+            reply: tx,
+        })?;
+        rx.recv()
+            .map_err(|error| FrStorageError::closed(format!("domain worker exited: {error}")))?
+    }
 }
 
 #[cfg(test)]
@@ -850,6 +923,38 @@ mod tests {
         assert_eq!(
             events.lock().unwrap_or_else(|_| panic!("poisoned")).len(),
             2
+        );
+        domain.close();
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn delete_many_removes_present_keys_in_one_event_batch() {
+        let (domain, root, events) = opened("delete-many");
+        let table = domain.table("tasks").unwrap_or_else(|e| panic!("{e}"));
+        for key in ["a", "b", "c"] {
+            table.put(key, json!(key)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        events.lock().unwrap_or_else(|_| panic!("poisoned")).clear();
+        let removed = table
+            .delete_many(&[
+                "a".to_owned(),
+                "missing".to_owned(),
+                "a".to_owned(),
+                "c".to_owned(),
+            ])
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(removed, 2);
+        assert_eq!(table.keys().unwrap_or_else(|e| panic!("{e}")), vec!["b"]);
+        assert_eq!(
+            events.lock().unwrap_or_else(|_| panic!("poisoned")).clone(),
+            vec!["tasks:a:deleted".to_owned(), "tasks:c:deleted".to_owned()]
+        );
+        assert_eq!(
+            table
+                .delete_many(&["ghost".to_owned()])
+                .unwrap_or_else(|e| panic!("{e}")),
+            0
         );
         domain.close();
         std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));

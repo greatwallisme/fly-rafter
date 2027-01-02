@@ -5,7 +5,7 @@ import { unavailableError } from '../api/errors.ts'
 import { ApiError, createWebClient, createWebConnectionRpc, sessionAddressOf } from '../api/index.ts'
 import { HISTORY_PAGE_OPTIONS, type SessionEventLike } from '../api/stream.ts'
 import type { JobFollowFrame, JobListFrame, JobStreams } from '../api/jobs.ts'
-import type { TerminalFrame, TerminalStreams } from '../api/terminal.ts'
+import type { TerminalFrame, TerminalStreams, WebTerminalInfo } from '../api/terminal.ts'
 import type { TodoItem } from '../components/TodoPanel.tsx'
 import { useImageResolver } from '../components/image-resolver.ts'
 import type { SettingsInvalidations } from '../components/settings/SettingsPage.tsx'
@@ -49,6 +49,11 @@ export function useSessionStream(input: useSessionStreamInput) {
         const client = clientRef.current
         if (client === undefined) throw unavailableError('连接尚未建立')
         return client.mux.open(endpoint, { args }, signal, uplink) as AsyncIterable<TerminalFrame>
+      },
+      openTerminalWatch: (sessionId, signal) => {
+        const client = clientRef.current
+        if (client === undefined) throw unavailableError('连接尚未建立')
+        return client.mux.open('terminal/watch', { args: { sessionId } }, signal) as AsyncIterable<readonly WebTerminalInfo[]>
       },
     }
   }, [])

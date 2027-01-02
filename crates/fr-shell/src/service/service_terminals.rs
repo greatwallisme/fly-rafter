@@ -355,6 +355,20 @@ impl ShellService {
                         |outcome| Ok(json!({ "outcome": outcome })),
                     )
             }
+            wire::METHOD_WATCH_OPEN => {
+                let session_id = require_str(request, "sessionId", "terminals watch")?;
+                let open = self.browser().watch_open(&session_id);
+                Ok(json!({ "stream": open }))
+            }
+            wire::METHOD_WATCH_POLL => {
+                let stream_id = require_str(request, "streamId", "terminals watch poll")?;
+                let cursor = request.get("cursor").and_then(Value::as_u64).unwrap_or(0);
+                let (frames, next, closed) = self
+                    .browser()
+                    .watch_poll(&stream_id, cursor)
+                    .map_err(|error| format!("terminals watch poll: {error}"))?;
+                Ok(json!({ "frames": frames, "cursor": next, "closed": closed }))
+            }
             other => Err(format!("unknown terminals browser method {other}")),
         }
     }

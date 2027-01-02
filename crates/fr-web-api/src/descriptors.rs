@@ -115,9 +115,8 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("schedule", "deliveryLimits"),
     // The W4-c terminal rows (appendix v3 §8.5 row 3): the dsh
     // `@Remote` set — seven unary (the six W4-c rows plus the 0.4
-    // `handBack`) plus the two streams (`retain`/`attach`; the terminal
-    // bytes ride stream frames). The 0.4 `watch` roster stream is a
-    // recorded deviation.
+    // `handBack`) plus the three streams (`retain`/`attach`/`watch`; the
+    // terminal bytes and whole-roster frames ride the adapter-poll tail).
     ("terminal", "environment"),
     ("terminal", "shells"),
     ("terminal", "list"),
@@ -127,6 +126,7 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("terminal", "close"),
     ("terminal", "retain"),
     ("terminal", "attach"),
+    ("terminal", "watch"),
     // The W4-c job rows (appendix v3 §8.5 row 4): the dsh three-method
     // set — the roster and observation streams plus the human kill.
     ("job", "list"),
@@ -762,9 +762,13 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             ],
             true,
         )),
+        // The terminal watch roster and the job list roster share the
+        // same session-scoped stream descriptor shape.
+        ("terminal", "watch") | ("job", "list") => {
+            Some(("stream", vec![text("sessionId", true)], true))
+        }
         // The W4-c job rows: the roster/observation streams and the
         // human kill (the request fields ride verbatim).
-        ("job", "list") => Some(("stream", vec![text("sessionId", true)], true)),
         ("job", "follow") => Some((
             "stream",
             vec![

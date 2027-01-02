@@ -22,8 +22,8 @@
 ## 失败路径与不变量
 
 - 无 initiating agent → `user terminal tools require an initiating agent`；子代理 → dsh 逐字文案。
-- fr 偏差（记入 task_plan Phase 10）：未实现 `terminal/watch` 活体名单流与 Agent 终端自动打开新标签页（侧栏经 `terminal/list` 在挂载/重连时发现）；`tool:pty-panel` 段顺序使用字面量 1710（固定抽取面尚无 0.4 表项，Phase 12 重生成并入）；侧栏后端注册后由 `fr-shell` 持有执行体（配置与激活时机仍由本插件拥有）。
-- 不随 shipped bundle 挂载（dsh 仅在 experimental terminal bundle 挂载）；部署 patch 加 `- id: terminal-panel; name: fr-terminal-panel` 并把 `fr-shell` 行 `terminal-backend: false`（避免内置 `shell` 后端与 terminal-panel 的 `backend-type` 重复）后启用。
+- fr 偏差（记入 task_plan Phase 10）：`tool:pty-panel` 段顺序使用字面量 1710（固定抽取面尚无 0.4 表项，Phase 12 重生成并入）；侧栏后端注册后由 `fr-shell` 持有执行体（配置与激活时机仍由本插件拥有）。`terminal/watch` 与自动开页已由 Phase 10.6 在 fr-shell/fr-web-api/Web 客户端补齐。
+- 不随 shipped bundle 挂载（dsh 仅在 experimental terminal bundle 挂载）；部署 patch 加 `- id: terminal-panel; name: fr-terminal-panel` 并把 `fr-shell` 行 `terminal-backend: false`（避免内置 `shell` 后端与 terminal-panel 的 `backend-type` 重复）后启用；重复注册拒绝附带该 opt-in 提示，`doc/web-serving-runbook.md` 给出 patch 示例。
 
 ## 测试与合约
 

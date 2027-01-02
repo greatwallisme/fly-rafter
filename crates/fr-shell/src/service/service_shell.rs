@@ -29,6 +29,65 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+/// Resolves the working directory for a low-level sidebar spawn without
+/// an explicit `cwd`: the optional `working-directory` service's
+/// committed directory first (it observes runtime `set`/host changes),
+/// then the persisted Session header's `cwd`, then the process launch
+/// directory. The terminal tools always pass the resolved cwd
+/// themselves, so this seam only backs direct low-level spawns.
+///
+/// # Errors
+///
+/// The persistence refusal text or a current-directory read failure.
+pub(super) fn panel_working_directory(
+    link: Option<&crate::plugin_shell::HostLink>,
+    owner: &str,
+) -> Result<String, String> {
+    let Some(link) = link else {
+        return std::env::current_dir()
+            .map(|path| path.to_string_lossy().into_owned())
+            .map_err(|error| format!("working directory read failed: {error}"));
+    };
+    if let Ok(payload) = serde_json::to_vec(&json!({ "agent": owner }))
+        && let Ok(reply) = link.require(
+            fr_wire::services::working_directory::SERVICE_NAME,
+            fr_wire::services::working_directory::METHOD_GET,
+            &payload,
+        )
+        && let Ok(document) = serde_json::from_slice::<Value>(&reply)
+        && let Some(cwd) = document.get("cwd").and_then(Value::as_str)
+    {
+        return Ok(cwd.to_owned());
+    }
+    let reply = link.require(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+        b"{}",
+    )?;
+    let reply: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("persisted list reply decode failed: {error}"))?;
+    if let Some(cwd) = reply
+        .get("sessions")
+        .and_then(Value::as_array)
+        .and_then(|sessions| {
+            sessions.iter().find_map(|row| {
+                (row.pointer("/header/id").and_then(Value::as_str) == Some(owner))
+                    .then(|| {
+                        row.pointer("/header/cwd")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .flatten()
+            })
+        })
+    {
+        return Ok(cwd);
+    }
+    std::env::current_dir()
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| format!("working directory read failed: {error}"))
+}
+
 impl ShellService {
     /// Assembles the service over the registry and the cross-plugin
     /// seams, mounting the sandbox executor variant for both kinds (the
@@ -184,46 +243,7 @@ impl ShellService {
             });
         let link = self.link;
         let working_directory_seam: crate::terminal_panel::backend::WorkingDirectory =
-            Arc::new(move |owner: &str| {
-                let Some(link) = link else {
-                    return std::env::current_dir()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .map_err(|error| format!("working directory read failed: {error}"));
-                };
-                // The persisted header carries the Session cwd; the
-                // terminal tools always pass the working-directory
-                // service's resolved cwd, so this arm only backs a
-                // direct low-level spawn without one (no extra inject
-                // on the shell artifact).
-                let reply = link.require(
-                    fr_wire::services::session_persistence::SERVICE_NAME,
-                    fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
-                    b"{}",
-                )?;
-                let reply: Value = serde_json::from_slice(&reply)
-                    .map_err(|error| format!("persisted list reply decode failed: {error}"))?;
-                if let Some(cwd) =
-                    reply
-                        .get("sessions")
-                        .and_then(Value::as_array)
-                        .and_then(|sessions| {
-                            sessions.iter().find_map(|row| {
-                                (row.pointer("/header/id").and_then(Value::as_str) == Some(owner))
-                                    .then(|| {
-                                        row.pointer("/header/cwd")
-                                            .and_then(Value::as_str)
-                                            .map(str::to_owned)
-                                    })
-                                    .flatten()
-                            })
-                        })
-                {
-                    return Ok(cwd);
-                }
-                std::env::current_dir()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .map_err(|error| format!("working directory read failed: {error}"))
-            });
+            Arc::new(move |owner: &str| panel_working_directory(link.as_ref(), owner));
         let link = self.link;
         let is_subagent: crate::terminal_panel::backend::SubagentCheck =
             Arc::new(move |owner: &str| {

@@ -25,11 +25,16 @@ import {
   type TerminalFrame,
   type TerminalInput,
   type TerminalStreams,
-  type WebTerminalInfo,
 } from '../api/terminal.ts'
 import { useAppState } from '../state/hooks.ts'
 import type { RpcCaller } from '../transport/rpc.ts'
 import { TerminalHandBack } from './TerminalHandBack.tsx'
+import {
+  agentControlledIds,
+  applyTerminalRoster,
+  drainTerminalFocus,
+  type TerminalTab,
+} from './terminal-roster.ts'
 
 /** The zh dictionary (ui-sidebar-terminal `locales.ts` verbatim; the
  * keys the page consumes). */
@@ -59,12 +64,6 @@ const zh = {
 const TYPED_INPUT_WINDOW_MS = 250
 const INPUT_GESTURES = ['keydown', 'beforeinput', 'paste', 'compositionend', 'drop', 'mousedown', 'touchstart'] as const
 const FOCUS_REPORTS = new Set(['\x1b[I', '\x1b[O'])
-
-/** One open page tab (the identity plus its recovered info). */
-interface TerminalTab {
-  readonly id: string
-  info: WebTerminalInfo | undefined
-}
 
 /** One input command before the attach generation stamps its sequence. */
 type TerminalInputCommand =
@@ -120,6 +119,13 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
   const connected = connection.state === 'connected'
   const [environment, setEnvironment] = useState<TerminalEnvironment | undefined>(undefined)
   const [tabs, setTabs] = useState<readonly TerminalTab[]>([])
+  const tabsRef = useRef<readonly TerminalTab[]>([])
+  const agentControlledRef = useRef<ReadonlySet<string>>(new Set())
+  const setTabsNow = (next: readonly TerminalTab[] | ((current: readonly TerminalTab[]) => readonly TerminalTab[])): void => {
+    const value = typeof next === 'function' ? next(tabsRef.current) : next
+    tabsRef.current = value
+    setTabs(value)
+  }
   const [activeId, setActiveId] = useState<string | undefined>(undefined)
   const [stateLine, setStateLine] = useState<string | undefined>(undefined)
   const [disconnected, setDisconnected] = useState(false)
@@ -153,8 +159,10 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
     let cancelled = false
     void terminalList(rpc, sessionId).then((rows) => {
       if (cancelled) return
-      setTabs(rows.map(row => ({ id: row.id, info: row })))
-      setActiveId(rows[0]?.id)
+      setTabsNow(rows.map(row => ({ id: row.id, info: row })))
+      agentControlledRef.current = agentControlledIds(rows)
+      const focused = drainTerminalFocus(sessionId).at(-1)
+      setActiveId(rows.some(row => row.id === focused) ? focused : rows[0]?.id)
       setRestoreDone(true)
     }, (_error: unknown) => {
       if (!cancelled) {
@@ -169,6 +177,34 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
     }, () => {})
     return () => { cancelled = true; restored.current = false }
   }, [rpc, sessionId])
+
+  // The whole-roster watch (the dsh `terminal/watch` stream): a newly
+  // started Agent terminal opens a tab without a reconnect, and a tab of
+  // an Agent-controlled terminal that left the roster closes (the dsh
+  // `openAgentTerminals`/`closeEndedAgentTerminals` rules).
+  useEffect(() => {
+    const openWatch = streams?.openTerminalWatch
+    if (!connected || sessionId === undefined || streams === undefined || openWatch === undefined || !restoreDone) return
+    const controller = new AbortController()
+    let disposed = false
+    void (async () => {
+      try {
+        for await (const roster of openWatch.call(streams, sessionId, controller.signal)) {
+          if (disposed) return
+          const next = applyTerminalRoster(tabsRef.current, roster, agentControlledRef.current)
+          agentControlledRef.current = next.agentControlled
+          setTabsNow(next.tabs)
+          const focused = drainTerminalFocus(sessionId).at(-1)
+          if (focused !== undefined && next.tabs.some(tab => tab.id === focused)) setActiveId(focused)
+          else if (next.added.length > 0) setActiveId(next.added.at(-1))
+        }
+      } catch (error) {
+        if (disposed || controller.signal.aborted) return
+        console.error('[terminal] roster watch failed:', error)
+      }
+    })()
+    return () => { disposed = true; controller.abort() }
+  }, [connected, streams, sessionId, restoreDone])
 
   // The xterm instance owns the screen, cursor, ANSI parsing and key
   // encoding (Backspace, Ctrl+C, Tab, arrows, paste, IME). It lives for
@@ -345,7 +381,7 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
           xterm.options.disableStdin = !frame.writable
           xterm.resize(frame.info.cols, frame.info.rows)
           xterm.write(frame.screen)
-          setTabs((current) => current.map((tab) =>
+          setTabsNow((current) => current.map((tab) =>
             tab.id === frame.info.id ? { ...tab, info: frame.info } : tab))
           setStateLine(undefined)
           fitNowRef.current?.()
@@ -355,7 +391,7 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
           break
         case 'state':
           xterm.options.disableStdin = !frame.writable
-          setTabs((current) => current.map((tab) =>
+          setTabsNow((current) => current.map((tab) =>
             tab.id === frame.info.id ? { ...tab, info: frame.info } : tab))
           if (frame.info.state === 'exited') setStateLine(zh.exited(frame.info.exitCode))
           else if (frame.info.state === 'failed') setStateLine(zh.failed)
@@ -386,7 +422,7 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
       })
       setLimitReached(false)
       setCreateError(undefined)
-      setTabs((current) => [...current, { id: info.id, info }])
+      setTabsNow((current) => [...current, { id: info.id, info }])
       setActiveId(info.id)
     } catch (error) {
       // The refusal arm follows the dsh code word: only the
@@ -424,10 +460,10 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
       // for the retry (never a fabricated closed state).
       return
     }
-    setTabs((current) => current.filter((tab) => tab.id !== identity))
+    setTabsNow((current) => current.filter((tab) => tab.id !== identity))
     setActiveId((current) => {
       if (current !== identity) return current
-      return tabs.find((tab) => tab.id !== identity)?.id
+      return tabsRef.current.find((tab) => tab.id !== identity)?.id
     })
   }
 
@@ -441,7 +477,7 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
       setStateLine(zh.closed)
       return
     }
-    setTabs((current) => current.map((tab) =>
+    setTabsNow((current) => current.map((tab) =>
       tab.id === recovered.id ? { ...tab, info: recovered } : tab))
     setDisconnected(false)
     setReconnectNonce((value) => value + 1)

@@ -248,10 +248,24 @@ impl ScheduleSeams for WireScheduleSeams {
     }
 
     fn delete_tasks(&self, ids: &[String]) -> Result<usize, String> {
-        for id in ids {
-            self.delete_task(id)?;
-        }
-        Ok(ids.len())
+        let reply = self.link.require(
+            fr_wire::services::storage_domain::SERVICE_NAME,
+            fr_wire::services::storage_domain::METHOD_DELETE_RECORDS,
+            &serde_json::to_vec(&json!({
+                "domain": DOMAIN_NAME,
+                "table": DOMAIN_TABLE,
+                "keys": ids,
+            }))
+            .map_err(|error| format!("delete encode failed: {error}"))?,
+        )?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("delete reply decode failed: {error}"))?;
+        let deleted = parsed
+            .get("deleted")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "delete reply carries no deleted count".to_owned())?;
+        usize::try_from(deleted)
+            .map_err(|_error| "delete reply count exceeds the platform size".to_owned())
     }
 
     fn emit_changed(&self) {
@@ -1053,6 +1067,7 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 #[cfg(test)]
 mod tests {
     use super::{INJECTED_SERVICES, PLUGIN_NAME, PROVIDED_SERVICES, config_from, descriptor_json};
+    use crate::service::ScheduleSeams as _;
 
     #[test]
     fn the_descriptor_names_the_schedule_face_and_the_edges() {
@@ -1094,5 +1109,114 @@ mod tests {
         assert_eq!(defaults.new_session_interval_seconds, 60);
         config_from(br#"{"new-session-interval-seconds": 59}"#).unwrap_err();
         config_from(br#"{"delivery-history-days": 0}"#).unwrap_err();
+    }
+
+    #[test]
+    fn wire_delete_tasks_uses_the_storage_domain_batch_delete() {
+        use std::sync::Mutex;
+        static RECORDED: Mutex<Vec<(String, u32, serde_json::Value)>> = Mutex::new(Vec::new());
+        extern "C" fn require(
+            _host: *mut std::os::raw::c_void,
+            service: *const u8,
+            service_len: usize,
+            method: u32,
+            in_data: *const u8,
+            in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // SAFETY: the host passes valid buffers for their lengths.
+            let service = unsafe {
+                std::str::from_utf8_unchecked(fr_host_link::read_host_slice(service, service_len))
+            }
+            .to_owned();
+            let payload: serde_json::Value = if in_len == 0 || in_data.is_null() {
+                serde_json::Value::Null
+            } else {
+                // SAFETY: nonzero length with a valid pointer.
+                serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
+                    .unwrap_or(serde_json::Value::Null)
+            };
+            RECORDED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((service, method, payload));
+            let reply = serde_json::json!({ "deleted": 2 }).to_string();
+            if reply.len() > cap {
+                return 1;
+            }
+            // SAFETY: capacity was checked; the lengths are the host contract.
+            unsafe {
+                std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+                *out_len = reply.len();
+            }
+            0
+        }
+        RECORDED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let seams = super::WireScheduleSeams {
+            link: fr_host_link::HostLink::new(host),
+        };
+        let removed = seams
+            .delete_tasks(&["a".to_owned(), "b".to_owned()])
+            .expect("batch delete");
+        assert_eq!(removed, 2);
+        let recorded = RECORDED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!(recorded[0].0, "storage-domain");
+        assert_eq!(
+            recorded[0].1,
+            fr_wire::services::storage_domain::METHOD_DELETE_RECORDS
+        );
+        assert_eq!(recorded[0].2["keys"], serde_json::json!(["a", "b"]));
+    }
+
+    #[test]
+    fn wire_delete_tasks_rejects_a_malformed_batch_reply() {
+        extern "C" fn require(
+            _host: *mut std::os::raw::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            _method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            let reply = serde_json::json!({ "ok": true }).to_string();
+            if reply.len() > cap {
+                return 1;
+            }
+            // SAFETY: capacity was checked; the lengths are the host contract.
+            unsafe {
+                std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+                *out_len = reply.len();
+            }
+            0
+        }
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let seams = super::WireScheduleSeams {
+            link: fr_host_link::HostLink::new(host),
+        };
+        let error = seams
+            .delete_tasks(&["a".to_owned()])
+            .expect_err("malformed reply refuses");
+        assert!(error.contains("deleted count"), "{error}");
     }
 }

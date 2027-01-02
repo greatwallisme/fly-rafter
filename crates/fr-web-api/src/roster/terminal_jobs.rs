@@ -280,6 +280,42 @@ pub fn terminal_retain_open(
     Ok(stream_open(document.get("stream").unwrap_or(&Value::Null)))
 }
 
+/// Opens one `terminal/watch` stream (the dsh whole-roster stream; the
+/// opening `WebTerminalInfo[]` roster answers at open, then a fresh
+/// whole roster whenever the retained set changes).
+///
+/// # Errors
+///
+/// The domain refusal (the same projection as retain).
+pub fn terminal_watch_open(
+    services: &dyn Services,
+    args: &Value,
+) -> Result<TerminalStreamOpen, RpcError> {
+    let reply = call_terminals(
+        services,
+        terminals_wire::METHOD_WATCH_OPEN,
+        &json!({ "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null) }),
+    );
+    let document = match reply {
+        RpcResult::Ok(success) => success.value.unwrap_or(Value::Null),
+        RpcResult::Err(failure) => return Err(failure.error),
+    };
+    if let Some(error) = document.get("error") {
+        return Err(RpcError::new(
+            error
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or(fr_wire::web_rpc::CODE_INTERNAL),
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            error.get("details").cloned().unwrap_or_else(|| json!({})),
+        ));
+    }
+    Ok(stream_open(document.get("stream").unwrap_or(&Value::Null)))
+}
+
 /// Opens one `terminal/attach` stream (the dsh screen-recovery face;
 /// the opening `snapshot` frame answers at open, uplink input rides the
 /// gateway's `UPLINK` deposit, and the poll drains output/state/ack).
@@ -440,6 +476,7 @@ pub fn terminal_job_stream_dispatch(
     match endpoint {
         "terminal/retain" => Some(terminal_retain_open(services, args)),
         "terminal/attach" => Some(terminal_attach_open(services, args)),
+        "terminal/watch" => Some(terminal_watch_open(services, args)),
         "job/list" => Some(job_list_open(services, args)),
         "job/follow" => Some(job_follow_open(services, args)),
         _ => None,

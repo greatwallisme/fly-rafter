@@ -654,7 +654,7 @@ impl Seams for WireSeams {
         };
         match self.outbound.require(
             workspace::SERVICE_NAME,
-            workspace::METHOD_BASELINE,
+            workspace::METHOD_ARCHIVED_SESSION_IDS,
             &payload,
         ) {
             Ok(reply) => serde_json::from_slice::<Value>(&reply)
@@ -670,7 +670,7 @@ impl Seams for WireSeams {
             }
             Err((_, detail)) => {
                 eprintln!(
-                    "fr-subagent: workspace baseline read failed: {}",
+                    "fr-subagent: workspace archived-ids read failed: {}",
                     Outbound::message_of(&detail)
                 );
                 Vec::new()
@@ -1248,6 +1248,54 @@ mod tests {
         assert!(
             recorded.requires.lock().expect("lock").is_empty(),
             "a refused watch must abort before any context registers"
+        );
+    }
+
+    #[test]
+    fn archived_session_ids_reads_the_dedicated_workspace_method() {
+        use std::sync::Mutex;
+        static CALLS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn require(
+            _host: *mut std::os::raw::c_void,
+            service: *const u8,
+            service_len: usize,
+            method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // SAFETY: the name buffer is valid for `service_len`.
+            let service = unsafe {
+                String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                    .into_owned()
+            };
+            CALLS.lock().expect("lock").push((service, method));
+            // SAFETY: caller-owned out-buffer contract.
+            if unsafe {
+                dougong_abi::write_out(br#"{"archivedSessionIds":["s1","s2"]}"#, out, cap, out_len)
+            } {
+                dougong_abi::STATUS_OK
+            } else {
+                dougong_abi::STATUS_CAPACITY
+            }
+        }
+        CALLS.lock().expect("lock").clear();
+        let host = HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let seams = WireSeams::new(Outbound::new(host));
+        assert_eq!(seams.archived_session_ids(), vec!["s1", "s2"]);
+        let calls = CALLS.lock().expect("lock").clone();
+        assert_eq!(
+            calls,
+            vec![(
+                workspace::SERVICE_NAME.to_owned(),
+                workspace::METHOD_ARCHIVED_SESSION_IDS
+            )]
         );
     }
 }

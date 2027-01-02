@@ -328,3 +328,16 @@ fn user_terminal_tools_list_only_user_controlled_terminals_and_pass_max_bytes() 
         json!("No user terminal has id a1; call user_terminal_list for current ids.")
     );
 }
+
+#[test]
+fn duplicate_backend_registration_carries_the_opt_in_hint() {
+    let duplicate =
+        super::backend_registration_error("a PTY backend named \"shell\" is already registered");
+    assert!(duplicate.contains("backend registration failed"));
+    assert!(
+        duplicate.contains("terminal-backend to false"),
+        "{duplicate}"
+    );
+    let other = super::backend_registration_error("transport closed");
+    assert_eq!(other, "backend registration failed: transport closed");
+}

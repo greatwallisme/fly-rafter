@@ -404,3 +404,51 @@ fn the_web_components_contract_pins_the_phase_10_5_web_surfaces() {
     assert!(card.contains("useTranslate(NS)"));
     assert!(card.contains("useLocale()"));
 }
+
+/// The dsh `terminal/watch` client face: the mux watch helper, the pure
+/// roster reconciliation (open new Agent terminals, close ended
+/// Agent-controlled tabs), the opener hook wired into the app shell, and
+/// the dock focus hand-off.
+#[test]
+fn the_web_components_contract_pins_the_terminal_watch_and_opener() {
+    let api = read_web("src/api/terminal.ts");
+    for anchor in ["openTerminalWatch", "terminal/watch", "WebTerminalInfo"] {
+        assert!(api.contains(anchor), "the terminal api carries {anchor}");
+    }
+    let roster = read_web("src/components/terminal-roster.ts");
+    for anchor in [
+        "isAgentRunning",
+        "agentControlledIds",
+        "newAgentTerminals",
+        "applyTerminalRoster",
+        "requestTerminalFocus",
+        "drainTerminalFocus",
+    ] {
+        assert!(
+            roster.contains(anchor),
+            "the roster helper carries {anchor}"
+        );
+    }
+    let stream = read_web("src/app/use-session-stream.ts");
+    assert!(stream.contains("openTerminalWatch"));
+    let opener = read_web("src/app/use-terminal-opener.ts");
+    for anchor in ["useTerminalOpener", "newAgentTerminals"] {
+        assert!(opener.contains(anchor), "the opener hook carries {anchor}");
+    }
+    let app = read_web("src/app/AppView.tsx");
+    for anchor in [
+        "useTerminalOpener",
+        "requestTerminalFocus",
+        "openAgentTerminal",
+    ] {
+        assert!(app.contains(anchor), "the app view carries {anchor}");
+    }
+    let page = read_web("src/components/TerminalPage.tsx");
+    for anchor in [
+        "applyTerminalRoster",
+        "openTerminalWatch",
+        "drainTerminalFocus",
+    ] {
+        assert!(page.contains(anchor), "the terminal page carries {anchor}");
+    }
+}

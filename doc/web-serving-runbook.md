@@ -103,6 +103,25 @@ curl -sS -o /dev/null -w '%{http_code}\n' "http://<bind-host>:3080/"
 
 本机可达而浏览器不可达 = 成因二（转发/换绑）；本机也不可达 = 看是否残留实例（成因一）或未真正启动。
 
+## 6. 启用 terminal-panel（opt-in 侧栏 Agent 终端）
+
+`fr-terminal-panel` 不随 shipped bundle 挂载（对齐 dsh 实验 terminal bundle 的 opt-in 语义）。它注册的侧栏后端默认 `backend-type: shell`，会与 `fr-shell` 行的内置 `terminal-backend: true` 后端同名冲突（重复注册 fail-closed）。启用时必须在同一部署 patch 里关闭内置后端行并插入插件行：
+
+```yaml
+- id: shell
+  name: fr-shell
+  config:
+    terminal-backend: false
+
+- insert:
+    - id: terminal-panel
+      name: fr-terminal-panel
+      config:
+        read-user-terminals: true
+```
+
+若忘记关闭内置后端，激活会失败并给出重复注册提示（`a PTY backend named "shell" is already registered; when enabling terminal-panel set the fr-shell row's terminal-backend to false ...`）。
+
 ## 参考
 
 - 启动面真源：`crates/fr-web/`（`runtime_glue.rs`、`http/listener.rs`、`web_startup.rs`）。

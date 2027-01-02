@@ -72,6 +72,12 @@ pub(super) fn stream_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>,
                 fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
                 json!({ "streamId": format!("term-attach-{rest}"), "cursor": cursor }),
             )
+        } else if let Some(rest) = stream_id.strip_prefix("term-watch-") {
+            poll_route(
+                fr_wire::services::terminals_browser::SERVICE_NAME,
+                fr_wire::services::terminals_browser::METHOD_WATCH_POLL,
+                json!({ "streamId": format!("term-watch-{rest}"), "cursor": cursor }),
+            )
         } else if let Some(rest) = stream_id.strip_prefix("search-stream-") {
             poll_route(
                 fr_wire::services::session_search::SERVICE_NAME,

@@ -1292,3 +1292,34 @@ fn terminal_hand_back_forwards_the_outcome_and_projects_refusals() {
         "Terminal no longer exists in this Session"
     );
 }
+
+/// The terminal watch adapter forwards the opening roster as the open
+/// frame and names the adapter-poll tail under the domain stream id.
+#[test]
+fn terminal_watch_open_answers_the_roster_and_the_adapter_tail() {
+    use crate::roster::terminal_jobs::terminal_job_stream_dispatch;
+    use fr_wire::services::terminals_browser as terminals_wire;
+    let roster = json!([{ "id": "t1", "origin": "agent", "control": "agent", "state": "running" }]);
+    let services = Scripted::default().with(
+        terminals_wire::SERVICE_NAME,
+        terminals_wire::METHOD_WATCH_OPEN,
+        json!({
+            "stream": { "streamId": "term-watch-abc", "open": roster },
+        }),
+    );
+    let opened =
+        terminal_job_stream_dispatch(&services, "terminal/watch", &json!({ "sessionId": "s1" }))
+            .expect("owned")
+            .expect("watch opens");
+    assert_eq!(opened.frames, vec![roster]);
+    assert_eq!(opened.tail["kind"], json!("adapter"));
+    assert_eq!(opened.tail["streamId"], json!("term-watch-abc"));
+    assert_eq!(opened.tail["cursor"], json!(0));
+    assert_eq!(
+        services.calls_of(
+            terminals_wire::SERVICE_NAME,
+            terminals_wire::METHOD_WATCH_OPEN
+        ),
+        1
+    );
+}

@@ -45,13 +45,17 @@ use fr_sandbox::seam::{ConfinedArgv, SandboxExecutionPolicy, SandboxMode, Sandbo
 pub const PLUGIN_NAME: &str = "fr-shell";
 
 /// The static descriptor: four provided services over one export
-/// table, three injected seams, no listeners. The former `agent` inject
-/// was unused by the owner-liveness closure (the M1 closure answers
-/// live unconditionally), so it was removed in the 2026-11-09 22h cycle
-/// cut: it closed the agent-loop → skills → tools-builtin → shell →
-/// agent declaration cycle once skills became a declared inject.
+/// table, four injected seams plus the optional `working-directory`
+/// capability (the terminal-panel backend's current cwd read; absent
+/// combinations fall back to the persisted Session header). The former
+/// `agent` inject was unused by the owner-liveness closure (the M1
+/// closure answers live unconditionally), so it was removed in the
+/// 2026-11-09 22h cycle cut: it closed the agent-loop → skills →
+/// tools-builtin → shell → agent declaration cycle once skills became a
+/// declared inject.
 const DESCRIPTOR: &str = "{\"name\":\"fr-shell\",\"provide\":[\"shell\",\"subprocess\",\"jobs\
 \",\"terminals\"],\"inject\":[\"session-persistence\",\"sandbox\",\"sandbox-policy\",\"tools\"\
+],\"optional\":[\"working-directory\"\
 ],\"listen\":{\"session/disposed\":1,\"workspace/session-activity\":2,\"workspace/session-stop\":3}}";
 
 /// The descriptor listen id for `session/disposed` (the per-owner PTY

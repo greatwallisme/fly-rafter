@@ -670,7 +670,7 @@ fn descriptor_json() -> String {
     reason = "the match table mirrors the wire face one arm per method; splitting it would hide the correspondence (the builtin-tools serve precedent)"
 )]
 pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-    if !(workspace_wire::METHOD_DESCRIBE..=workspace_wire::METHOD_ARCHIVE_ALL_SESSIONS)
+    if !(workspace_wire::METHOD_DESCRIBE..=workspace_wire::METHOD_ARCHIVED_SESSION_IDS)
         .contains(&method)
     {
         return Err(format!("unknown workspace method {method}"));
@@ -836,6 +836,9 @@ pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Resul
             }
             let view = registry.environment_set_resources(&id, parsed)?;
             json!({ "environment": environment_view_value(&view) })
+        }
+        workspace_wire::METHOD_ARCHIVED_SESSION_IDS => {
+            json!({ "archivedSessionIds": registry.archived_session_ids()? })
         }
         workspace_wire::METHOD_ENVIRONMENT_UNAVAILABLE => {
             let resources = request
@@ -1318,6 +1321,25 @@ mod tests {
         )
         .expect_err("unknown workspace refuses");
         assert!(error.contains("nope"), "{error}");
+    }
+
+    #[test]
+    fn archived_session_ids_method_reads_only_the_archived_set() {
+        let t = crate::support::harness();
+        t.paths.directory("/tmp/ws-a");
+        let _ = t.registry.create("/tmp/ws-a").expect("ws");
+        t.headers.push("s1", Some("/tmp/ws-a"), 100);
+        t.registry.start().expect("starts");
+        t.registry.archive_session("s1", false).expect("archives");
+        let state = registry_state(t.registry);
+        let reply = dispatch(
+            &state,
+            super::workspace_wire::METHOD_ARCHIVED_SESSION_IDS,
+            b"{}",
+        )
+        .expect("archived ids");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(value, serde_json::json!({ "archivedSessionIds": ["s1"] }));
     }
 
     fn registry_state(registry: crate::registry::WorkspaceRegistry) -> super::ShellState {
