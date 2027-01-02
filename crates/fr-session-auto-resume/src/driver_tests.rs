@@ -937,6 +937,10 @@ fn restoration_forgets_missing_sessions_and_reports_coded_failures() {
                 .all(|item| item["status"].as_str() == Some("failed"))
             && scripted.markers().keys().cloned().collect::<Vec<_>>() == vec!["s-held"]
             && scripted.runs().len() == 1
+            && scripted
+                .runs()
+                .values()
+                .all(|report| report.items.len() == 3)
     });
     assert!(item_of(&core, "s-notfound").is_none());
     let busy = item_of(&core, "s-busy").expect("busy item");

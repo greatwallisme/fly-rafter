@@ -154,6 +154,17 @@ pub mod agent {
     /// → `{cleared:true}`; the dsh `agent.inbox.clear()` carrier the subagent
     /// fork step uses so inherited queued input is not processed).
     pub const METHOD_INBOX_CLEAR: u32 = 27;
+    /// Prepends one message at the head of the next-step inbox queue.
+    ///
+    /// `{sessionId, message, wakeup?}` → `{queued:true}`; the dsh
+    /// `agent.inbox.prepend('next-step', message)` face the goal-round driver
+    /// uses to restore other claimed messages without reordering them.
+    /// `wakeup: true` additionally starts a turn when the loop is idle (the
+    /// fr asynchronous-restore equivalent of dsh's synchronous prepend
+    /// becoming visible before turn-end); it defaults to false. A message id
+    /// already pending in either queue is skipped (the dsh
+    /// `restoreOtherClaimed` guard).
+    pub const METHOD_INBOX_PREPEND: u32 = 28;
     /// Prompt-variable provider endpoint: `{{provider}}` (dsh agent-loop
     /// init registers the `provider` variable reading
     /// `context.modelSelection?.provider ?? context.agent?.options.provider`).

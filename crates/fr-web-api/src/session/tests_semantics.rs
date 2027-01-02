@@ -12,6 +12,7 @@ use super::tests::{
 use fr_wire::services::{
     agent, session_persistence, session_projections, session_search, workspace,
 };
+use fr_wire::web_rpc::RpcResult;
 
 /// A stored log with three messages inside one turn: the history quota
 /// counts `user/message`/`assistant/message` appends.
@@ -482,4 +483,73 @@ fn search_stream_maps_frames_and_passes_the_filters() {
         json!(true)
     );
     assert_eq!(stream_call.2["options"]["continuation"], json!(true));
+}
+
+#[test]
+fn a_cold_session_resume_failure_maps_writer_held() {
+    // Another Host process owns the session's write lease: dsh surfaces
+    // `session/writer-held` (details `{sessionId}`) instead of an internal
+    // error, so the client localizes "another instance is using this session".
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": false })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_REQUEST_HEADER,
+            Ok(json!({})),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_RESUME,
+            Err(
+                "session resume failed: require session-persistence.1001 failed with host status 1: {\"error\":\"session/writer-held: session \\\"s1\\\" is already owned by another writer\"}"
+                    .to_owned(),
+            ),
+        );
+    let result = run(
+        &services,
+        "prompt",
+        &json!({ "sessionId": "s1", "content": [{"type": "text", "text": "hi"}] }),
+    );
+    let failure = match result {
+        RpcResult::Err(failure) => failure,
+        RpcResult::Ok(_) => panic!("the resume refusal must surface"),
+    };
+    assert_eq!(failure.error.code, "session/writer-held");
+    assert_eq!(
+        failure.error.message,
+        "session \"s1\" is already owned by another writer"
+    );
+    assert_eq!(failure.error.details["sessionId"], "s1");
+}
+
+#[test]
+fn a_cold_session_resume_failure_remains_internal_for_unknown_errors() {
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": false })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_REQUEST_HEADER,
+            Ok(json!({})),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_RESUME,
+            Err("boom".to_owned()),
+        );
+    assert_eq!(
+        code(&run(
+            &services,
+            "prompt",
+            &json!({ "sessionId": "s1", "content": [{"type": "text", "text": "hi"}] })
+        )),
+        "gateway/internal"
+    );
 }

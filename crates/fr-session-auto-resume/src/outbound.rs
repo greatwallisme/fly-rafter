@@ -157,6 +157,24 @@ fn error_message(error: &Value) -> String {
     error.to_string()
 }
 
+/// Classifies one agent-resume failure: not-found, another writer holds the
+/// session lease (dsh `SessionAlreadyOwnedError` → `session/writer-held`),
+/// or an uncoded failure the caller reports without a code.
+pub fn classify_resume_refusal(message: String) -> ResolveError {
+    // Check the coded token before the loose not-found substring: an opaque
+    // session id containing "not found" must not shadow a writer-held refusal.
+    if let Some(detail) = fr_wire::outbound::coded_error_detail(&message, "session/writer-held") {
+        return ResolveError::Coded {
+            code: "session/writer-held".to_owned(),
+            message: detail,
+        };
+    }
+    if message.contains("not found") {
+        return ResolveError::NotFound(message);
+    }
+    ResolveError::Uncoded(message)
+}
+
 impl Seams for WireSeams {
     fn put_marker(&self, session: &str, marker: &RunningMarker) -> Result<(), String> {
         self.storage_ok(
@@ -271,13 +289,7 @@ impl Seams for WireSeams {
         }
         match self.call_unwrapped(agent::SERVICE_NAME, agent::METHOD_RESUME, &resume) {
             Ok(_) => Ok(()),
-            Err(message) => {
-                if message.contains("not found") {
-                    Err(ResolveError::NotFound(message))
-                } else {
-                    Err(ResolveError::Uncoded(message))
-                }
-            }
+            Err(message) => Err(classify_resume_refusal(message)),
         }
     }
 

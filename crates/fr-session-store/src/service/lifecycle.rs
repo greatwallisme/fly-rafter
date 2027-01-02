@@ -398,6 +398,26 @@ pub(super) fn latest_completed_prefix_boundary(events: &[SessionEvent]) -> Optio
     Some(boundary)
 }
 
+/// Maps one resume-open refusal to the wire failure text. A taken write
+/// claim or cross-process writer lease is the dsh `session/writer-held`
+/// failure (`SessionAlreadyOwnedError`): carry the stable code token so
+/// consumers (the Web session resolver and session-auto-resume) preserve the
+/// marker instead of mistaking another writer for an internal fault.
+pub(super) fn resume_open_error(error: impl std::fmt::Display) -> String {
+    let message = error.to_string();
+    // Every `PersistError::AlreadyOwned` text: the kernel lease holder
+    // (`another writer`), the in-process write claim, or the lease inode
+    // verification exhaustion (all `SessionAlreadyOwnedError` in dsh).
+    if message.contains("is already owned by another writer")
+        || message.contains("is already owned by an active write handle")
+        || message.contains("write lock could not be verified against its lock file")
+    {
+        format!("session/writer-held: {message}")
+    } else {
+        message
+    }
+}
+
 pub(super) fn service_resume(
     service: &mut SessionService,
     request: &serde_json::Value,
@@ -406,7 +426,7 @@ pub(super) fn service_resume(
     let data = service
         .provider()
         .open_write(&id)
-        .map_err(|error| error.to_string())?;
+        .map_err(resume_open_error)?;
     let cwd = data.header().cwd.clone();
     let data_id = data.data_id();
     let (session_id, detach) = service

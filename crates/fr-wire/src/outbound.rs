@@ -87,6 +87,38 @@ pub fn error_message(detail: &str) -> String {
         .unwrap_or_else(|| detail.to_owned())
 }
 
+/// Extracts the detail of one coded wire failure (`"<code>: <message>"`)
+/// from a detail document, including nested transport envelopes.
+///
+/// Several service faces encode dsh-style stable error codes as the
+/// leading `"<code>:"` token in their failure text (for example
+/// `session/writer-held: ...`). Consumers that must surface or branch on
+/// that code read the detail here rather than re-implementing envelope
+/// unwrapping. Returns `None` when the code token is absent.
+#[must_use]
+pub fn coded_error_detail(detail: &str, code: &str) -> Option<String> {
+    let mut message = error_message(detail);
+    // Drill through nested transport envelopes (`require ... failed:
+    // {"error":"session resume failed: {"error":"<code>: ..."}"}`).
+    for _ in 0..8 {
+        let Some(start) = message.find("{\"error\":") else {
+            break;
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&message[start..]) else {
+            break;
+        };
+        let Some(inner) = parsed.get("error").and_then(serde_json::Value::as_str) else {
+            break;
+        };
+        inner.clone_into(&mut message);
+    }
+    let marker = format!("{code}:");
+    // Anchor at the unwrapped message head: an opaque session id or another
+    // message quoting the token must not forge a coded failure.
+    let rest = message.strip_prefix(&marker)?.trim();
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
 /// Recognizes the kernel's `inactive_dependency` outbound refusal.
 ///
 /// The service is declared (required or optional) but no provider is
@@ -120,8 +152,8 @@ pub fn is_inactive_dependency(detail: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        INITIAL_REPLY_CAPACITY, MAX_REPLY_CAPACITY, call_growable, error_message,
-        is_inactive_dependency,
+        INITIAL_REPLY_CAPACITY, MAX_REPLY_CAPACITY, call_growable, coded_error_detail,
+        error_message, is_inactive_dependency,
     };
     use dougong_abi::{STATUS_CAPACITY, STATUS_FAILED, STATUS_OK};
 
@@ -182,6 +214,51 @@ mod tests {
             error_message("plain transport text"),
             "plain transport text",
             "a bare detail passes through"
+        );
+    }
+
+    #[test]
+    fn coded_error_detail_unwraps_nested_transport_envelopes() {
+        let detail = "require session-persistence.1001 failed with host status 1: {\"error\":\"session/writer-held: session \\\"s1\\\" is already owned by another writer\"}";
+        assert_eq!(
+            coded_error_detail(detail, "session/writer-held").as_deref(),
+            Some("session \"s1\" is already owned by another writer")
+        );
+        let nested = "session resume failed: require session-persistence.1001 failed with host status 1: {\"error\":\"session/writer-held: session \\\"s1\\\" is already owned by an active write handle\"}";
+        assert_eq!(
+            coded_error_detail(nested, "session/writer-held").as_deref(),
+            Some("session \"s1\" is already owned by an active write handle")
+        );
+        let double = serde_json::json!({
+            "error": "session resume failed: require session-persistence.1001 failed with host status 1: {\"error\":\"session/writer-held: session \\\"s1\\\" is already owned by another writer\"}"
+        })
+        .to_string();
+        assert_eq!(
+            coded_error_detail(&double, "session/writer-held").as_deref(),
+            Some("session \"s1\" is already owned by another writer")
+        );
+    }
+
+    #[test]
+    fn coded_error_detail_returns_none_for_uncoded_messages() {
+        assert_eq!(
+            coded_error_detail("plain transport text", "session/writer-held"),
+            None
+        );
+        assert_eq!(
+            coded_error_detail(
+                "{\"error\":\"session/not-found: session \\\"s1\\\" not found\"}",
+                "session/writer-held"
+            ),
+            None
+        );
+        assert_eq!(
+            coded_error_detail(
+                "{\"error\":\"failed to resume session \\\"x session/writer-held: y\\\": permission denied\"}",
+                "session/writer-held"
+            ),
+            None,
+            "an embedded token inside an opaque id must not forge a coded failure"
         );
     }
 

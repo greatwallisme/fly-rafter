@@ -19,7 +19,7 @@ struct Fake {
     live: Mutex<HashMap<String, String>>,
     goals: Mutex<HashMap<String, GoalView>>,
     followups: Mutex<Vec<(String, Value)>>,
-    steers: Mutex<Vec<(String, Value)>>,
+    prepends: Mutex<Vec<(String, Value)>>,
     cancels: Mutex<Vec<(String, Value, bool)>>,
     disarms: Mutex<Vec<String>>,
     pauses: Mutex<Vec<(String, String, i64)>>,
@@ -28,6 +28,7 @@ struct Fake {
     removed: Mutex<Vec<(String, String)>>,
     progressing: AtomicBool,
     fail_followup: Mutex<Option<String>>,
+    fail_prepend: Mutex<Option<String>>,
     warnings: Mutex<Vec<String>>,
 }
 
@@ -97,8 +98,12 @@ impl DriverSeams for Fake {
         Ok(())
     }
 
-    fn steer(&self, session: &str, message: &Value) -> Result<(), String> {
-        self.steers
+    fn prepend(&self, session: &str, message: &Value) -> Result<(), String> {
+        let failure = self.fail_prepend.lock().expect("lock").take();
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        self.prepends
             .lock()
             .expect("lock")
             .push((session.to_owned(), message.clone()));
@@ -208,8 +213,8 @@ impl DriverSeams for SharedFake {
     fn inbox_remove(&self, session: &str, message_id: &str) -> Result<(), String> {
         self.0.inbox_remove(session, message_id)
     }
-    fn steer(&self, session: &str, message: &Value) -> Result<(), String> {
-        self.0.steer(session, message)
+    fn prepend(&self, session: &str, message: &Value) -> Result<(), String> {
+        self.0.prepend(session, message)
     }
     fn flush(&self, session: &str) -> Result<(), String> {
         self.0.flush(session)
@@ -443,13 +448,20 @@ fn a_stale_reservation_rejects_and_restores_other_claimed_messages() {
         "content": [{ "type": "text", "text": "also do this" }],
         "source": { "kind": "user" },
     });
+    let human_later = json!({
+        "role": "user",
+        "id": "human-3",
+        "content": [{ "type": "text", "text": "and this" }],
+        "source": { "kind": "user" },
+    });
     // Human work inserted while the reservation is still queued marks it
     // stale before the claimed batch reaches the pre-step fence.
     driver.on_inbox_inserted("s1", &human, true);
+    driver.on_inbox_inserted("s1", &human_later, true);
     driver.on_inbox_claimed("s1", &message);
     let payload = json!({
         "sessionId": "s1",
-        "messages": [message, human],
+        "messages": [message, human, human_later],
         "turn": 1,
         "step": 1,
         "modelSelection": { "provider": "p", "model": "m" },
@@ -457,9 +469,69 @@ fn a_stale_reservation_rejects_and_restores_other_claimed_messages() {
     let outcome = driver.pre_step(&payload, false);
     assert_eq!(outcome, PreStepOutcome::Reply(json!({ "kind": "reject" })));
     driver.run_ready();
-    let steers = fake.steers.lock().expect("lock").clone();
-    assert_eq!(steers.len(), 1);
-    assert_eq!(steers[0].1["id"], "human-2");
+    let prepends = fake.prepends.lock().expect("lock").clone();
+    assert_eq!(prepends.len(), 2);
+    // Reverse prepends keep the original claimed order at the queue head:
+    // prepend(human-3) then prepend(human-2) leaves [human-2, human-3].
+    assert_eq!(prepends[0].1["id"], "human-3");
+    assert_eq!(prepends[1].1["id"], "human-2");
+}
+
+#[test]
+fn a_failed_prepend_retains_the_remaining_claimed_messages() {
+    let (driver, fake) = setup(goal_view("active", "armed", 0, 3));
+    trigger_idle(&driver, &fake);
+    let (_, message) = fake.last_followup();
+    let human = json!({
+        "role": "user",
+        "id": "human-2",
+        "content": [{ "type": "text", "text": "also do this" }],
+        "source": { "kind": "user" },
+    });
+    let human_later = json!({
+        "role": "user",
+        "id": "human-3",
+        "content": [{ "type": "text", "text": "and this" }],
+        "source": { "kind": "user" },
+    });
+    driver.on_inbox_inserted("s1", &human, true);
+    driver.on_inbox_inserted("s1", &human_later, true);
+    driver.on_inbox_claimed("s1", &message);
+    *fake.fail_prepend.lock().expect("lock") = Some("boom".to_owned());
+    let payload = json!({
+        "sessionId": "s1",
+        "messages": [message, human, human_later],
+        "turn": 1,
+        "step": 1,
+        "modelSelection": { "provider": "p", "model": "m" },
+    });
+    assert_eq!(
+        driver.pre_step(&payload, false),
+        PreStepOutcome::Reply(json!({ "kind": "reject" }))
+    );
+    driver.run_ready();
+    assert!(
+        fake.prepends.lock().expect("lock").is_empty(),
+        "the first refused restore records nothing"
+    );
+    assert!(
+        fake.warnings
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|line| line.contains("retaining the remaining messages")),
+        "the refusal names the retained input"
+    );
+    // The next drive pass retries the retained pair in reverse prepend order.
+    fake.set_status("s1", "idle");
+    driver.on_agent_status("s1", "idle");
+    driver.run_ready();
+    let prepends = fake.prepends.lock().expect("lock").clone();
+    let ids: Vec<&str> = prepends
+        .iter()
+        .filter_map(|(_, message)| message["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["human-3", "human-2"]);
 }
 
 #[test]

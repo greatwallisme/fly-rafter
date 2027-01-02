@@ -205,8 +205,8 @@
     "crates/fr-web-api/src/session.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1636,
-      "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
+      "lines": 1626,
+      "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests; Phase 10.7 extracted resume_failure into session/create.rs (1636→1626)"
     },
     "crates/fr-web-api/src/session/tests.rs": {
       "kind": "rust-test",

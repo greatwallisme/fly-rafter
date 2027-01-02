@@ -207,6 +207,16 @@ unsafe fn run_setup(host: &FakeHost, config: &[u8]) -> *mut c_void {
 }
 
 #[test]
+fn descriptor_listens_only_to_the_auto_resume_face() {
+    let descriptor: Value =
+        serde_json::from_str(&super::descriptor_json()).expect("descriptor JSON");
+    assert_eq!(
+        descriptor["listen"],
+        json!({"session/event-auto-resume": 1})
+    );
+}
+
+#[test]
 fn plugin_shell_opens_the_domain_registers_the_projection_and_grants_web_api() {
     let host = FakeHost::with_snapshot(empty_snapshot());
     *host.web_api_inactive.lock().expect("lock") = 1;
@@ -228,8 +238,6 @@ fn plugin_shell_opens_the_domain_registers_the_projection_and_grants_web_api() {
             "missing inject {inject}: {descriptor}"
         );
     }
-    assert_eq!(descriptor["listen"]["session/event"], 1);
-
     // SAFETY: the fixture keeps the pointer and byte ranges live for the test call.
     let raw = unsafe { run_setup(&host, b"{}") };
     assert!(!raw.is_null(), "setup succeeds");
@@ -381,4 +389,40 @@ fn plugin_shell_retries_the_web_api_grant_until_the_provider_commits() {
         host.find("storage-domain", 9).is_some(),
         "teardown closes the committed domain"
     );
+}
+
+#[test]
+fn resume_refusal_classification_keeps_the_writer_held_code() {
+    use crate::driver::ResolveError;
+    let writer = crate::outbound::classify_resume_refusal(
+        "session resume failed: require session-persistence.1001 failed with host status 1: {\"error\":\"session/writer-held: session \\\"s1\\\" is already owned by another writer\"}".to_owned(),
+    );
+    match writer {
+        ResolveError::Coded { code, message } => {
+            assert_eq!(code, "session/writer-held");
+            assert_eq!(message, "session \"s1\" is already owned by another writer");
+        }
+        other => panic!("expected coded writer-held, got {other:?}"),
+    }
+    // A session id containing "not found" must not shadow the coded refusal.
+    let shadowed = crate::outbound::classify_resume_refusal(
+        "session resume failed: require session-persistence.1001 failed with host status 1: {\"error\":\"session/writer-held: session \\\"x not found y\\\" is already owned by another writer\"}".to_owned(),
+    );
+    assert!(matches!(
+        shadowed,
+        ResolveError::Coded { code, .. } if code == "session/writer-held"
+    ));
+}
+
+#[test]
+fn resume_refusal_classification_preserves_not_found_and_uncoded() {
+    use crate::driver::ResolveError;
+    assert!(matches!(
+        crate::outbound::classify_resume_refusal("session \"s1\" not found".to_owned()),
+        ResolveError::NotFound(_)
+    ));
+    assert!(matches!(
+        crate::outbound::classify_resume_refusal("boom".to_owned()),
+        ResolveError::Uncoded(_)
+    ));
 }

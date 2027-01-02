@@ -263,3 +263,22 @@ fn persisted_delete_checks_capabilities_before_descendants_first_removal() {
     .expect_err("a live session refuses a reservation");
     assert!(error.contains("already reserved"), "{error}");
 }
+
+/// Every `PersistError::AlreadyOwned` text (the three ownership refusal
+/// messages) maps to the dsh `session/writer-held` token; other failures
+/// pass through unchanged.
+#[test]
+fn resume_open_error_marks_every_already_owned_phrase() {
+    for message in [
+        "session \"s1\" is already owned by another writer",
+        "session \"s1\" is already owned by an active write handle",
+        "session \"s1\" write lock could not be verified against its lock file",
+    ] {
+        let mapped = super::lifecycle::resume_open_error(message);
+        assert_eq!(mapped, format!("session/writer-held: {message}"));
+    }
+    assert_eq!(
+        super::lifecycle::resume_open_error("session \"s1\" not found"),
+        "session \"s1\" not found"
+    );
+}

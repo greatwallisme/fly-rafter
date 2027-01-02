@@ -294,6 +294,13 @@ impl LoopInbox {
         }
     }
 
+    /// Whether one message id is still pending in either queue (the dsh
+    /// `nextStep`/`nextTurn` duplicate guard).
+    #[must_use]
+    pub fn contains(&self, message_id: &MessageId) -> bool {
+        self.locate(message_id).is_some()
+    }
+
     /// Where one id pends, next-turn first (dsh `locate`).
     fn locate(&self, message_id: &MessageId) -> Option<(InboxTarget, i64)> {
         for (target, list) in [

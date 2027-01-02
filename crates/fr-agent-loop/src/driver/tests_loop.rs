@@ -23,6 +23,106 @@ use std::time::Duration;
 use std::time::Instant;
 
 #[test]
+fn a_prepended_inbox_input_lands_at_the_head_without_waking() {
+    let harness = harness(Vec::new());
+    let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+    harness.mailbox.enqueue(InboundCommand::Input {
+        target: crate::inbox::InboxTarget::NextStep,
+        message: user_message("m2", "later"),
+        wakeup: false,
+    });
+    harness.mailbox.enqueue(InboundCommand::PrependInput {
+        target: crate::inbox::InboxTarget::NextStep,
+        message: user_message("m1", "first"),
+        wakeup: false,
+    });
+    wait_for(
+        &harness.session,
+        |session| session.typed("agent/inbox/spliced").len() >= 2,
+        "both inbox splices commit",
+    );
+    let inbox = folded_inbox(&harness.session);
+    let ids: Vec<String> = inbox
+        .next_step
+        .iter()
+        .filter_map(|message| crate::inbox::message_id(message).map(|id| id.as_str().to_owned()))
+        .collect();
+    assert_eq!(ids, vec!["m1".to_owned(), "m2".to_owned()]);
+    assert!(
+        harness
+            .session
+            .lock()
+            .expect("session")
+            .typed("turn/start")
+            .is_empty(),
+        "a prepend never wakes the driver"
+    );
+    drop(thread);
+}
+
+#[test]
+fn a_waking_prepend_starts_a_turn_for_the_restored_input() {
+    let harness = harness(vec![ScriptedLlm::text_generation("hello")]);
+    let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+    harness.mailbox.enqueue(InboundCommand::PrependInput {
+        target: crate::inbox::InboxTarget::NextStep,
+        message: user_message("m1", "restored context"),
+        wakeup: true,
+    });
+    wait_for(
+        &harness.session,
+        |session| !session.typed("turn/end").is_empty(),
+        "the restored input starts a turn",
+    );
+    let session = harness.session.lock().expect("test session lock");
+    assert_ne!(session.typed("turn/start").len(), 0);
+    assert_eq!(session.typed("user/message").len(), 1);
+    drop(session);
+    drop(thread);
+}
+
+#[test]
+fn a_prepended_duplicate_id_is_skipped() {
+    let harness = harness(Vec::new());
+    let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+    for _ in 0..2 {
+        harness.mailbox.enqueue(InboundCommand::PrependInput {
+            target: crate::inbox::InboxTarget::NextStep,
+            message: user_message("m1", "once"),
+            wakeup: false,
+        });
+    }
+    harness.mailbox.enqueue(InboundCommand::Input {
+        target: crate::inbox::InboxTarget::NextStep,
+        message: user_message("m2", "later"),
+        wakeup: false,
+    });
+    wait_for(
+        &harness.session,
+        |session| session.typed("agent/inbox/spliced").len() >= 2,
+        "the duplicate prepend commits no second splice",
+    );
+    let inbox = folded_inbox(&harness.session);
+    let ids: Vec<String> = inbox
+        .next_step
+        .iter()
+        .filter_map(|message| crate::inbox::message_id(message).map(|id| id.as_str().to_owned()))
+        .collect();
+    assert_eq!(ids, vec!["m1".to_owned(), "m2".to_owned()]);
+    assert_eq!(
+        harness
+            .session
+            .lock()
+            .expect("session")
+            .typed("agent/inbox/spliced")
+            .len(),
+        2,
+        "the duplicate id is skipped, not rejected"
+    );
+    drop(thread);
+}
+
+#[test]
 fn full_turn_commits_the_boundary_shape() {
     let harness = harness(vec![ScriptedLlm::text_generation("hello")]);
     let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));

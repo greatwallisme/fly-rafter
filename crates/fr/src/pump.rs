@@ -44,6 +44,7 @@ const EVENT_SESSION_TITLE: &str = "session/event-title";
 const EVENT_SESSION_TURN: &str = "session/event-turn";
 const EVENT_SESSION_ASSISTANT: &str = "session/event-assistant";
 const EVENT_SESSION_SANDBOX: &str = "session/event-sandbox";
+const EVENT_SESSION_AUTO_RESUME: &str = "session/event-auto-resume";
 
 /// The pump lane's stop flag: shutdown flips it and joins the thread.
 #[derive(Clone, Debug, Default)]
@@ -110,7 +111,18 @@ pub async fn final_drain(ctx: &Context) {
         return;
     };
     for (name, payload) in decode_records(&reply) {
-        let _dispatched = ctx.serial(&name, payload).await;
+        if name == EVENT_SESSION {
+            // Shutdown drains must reach the targeted observer faces too:
+            // the last turn/end or session/title otherwise only reaches the
+            // full transcript mirror, leaving auto-resume/goal markers stale.
+            let routes = session_event_routes(&payload);
+            let _dispatched = ctx.serial(&name, payload).await;
+            for (route, body) in routes {
+                let _dispatched = ctx.serial(route, body).await;
+            }
+        } else {
+            let _dispatched = ctx.serial(&name, payload).await;
+        }
     }
 }
 
@@ -194,6 +206,10 @@ fn session_event_routes(payload: &serde_json::Value) -> Vec<(&'static str, serde
                 EVENT_SESSION_PROJECTION,
                 projection_event_envelope(payload, event, kind),
             ));
+            routes.push((EVENT_SESSION_AUTO_RESUME, payload.clone()));
+        }
+        "session/title" => {
+            routes.push((EVENT_SESSION_AUTO_RESUME, payload.clone()));
         }
         "user/message" => {
             routes.push((EVENT_SESSION_TITLE, payload.clone()));
@@ -270,10 +286,24 @@ fn projection_data(event: &serde_json::Value, kind: &str) -> serde_json::Value {
         return serde_json::json!({});
     };
     match kind {
-        "turn/start" | "turn/end" => data.get("turn").map_or_else(
+        "turn/start" => data.get("turn").map_or_else(
             || serde_json::json!({}),
             |turn| serde_json::json!({ "turn": turn }),
         ),
+        "turn/end" => {
+            // The goal-round driver consumes `reason` (max-tokens disarm,
+            // user-abort pause, disposed disarm); the bare turn id is not
+            // enough, so the projection row keeps the reason verbatim while
+            // the workspace-changes turn face stays minimal.
+            let mut slim = serde_json::Map::new();
+            if let Some(turn) = data.get("turn") {
+                slim.insert("turn".to_owned(), turn.clone());
+            }
+            if let Some(reason) = data.get("reason") {
+                slim.insert("reason".to_owned(), reason.clone());
+            }
+            serde_json::Value::Object(slim)
+        }
         "todo/write" | "goal/change" | "tool/ptc-dispatch" => {
             serde_json::Value::Object(data.clone())
         }
@@ -482,10 +512,34 @@ mod tests {
         let reply = serde_json::to_vec(&serde_json::json!({
             "records": [
                 {"kind": "disposed", "payload": {"sessionId": "s1"}},
-                {"kind": "event", "payload": {"sessionId": "s2"}},
+                {"kind": "event", "payload": {
+                    "sessionId": "s2",
+                    "event": {
+                        "type": "turn/end",
+                        "seq": 7,
+                        "time": 8,
+                        "data": {"turn": 1, "reason": {"kind": "max-tokens"}},
+                    },
+                }},
             ],
         }))
         .expect("the drain reply encodes");
+        let routed: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let route_listener = |route: &'static str| {
+            let sink = Arc::clone(&routed);
+            Arc::new(
+                move |_ctx: dougong::Context, payload: serde_json::Value, _next: Next| {
+                    let sink = Arc::clone(&sink);
+                    Box::pin(async move {
+                        sink.lock()
+                            .expect("route sink")
+                            .push((route.to_owned(), payload));
+                        Ok(serde_json::Value::Null)
+                    }) as BoxFuture<dougong::Result<serde_json::Value>>
+                },
+            ) as Listener
+        };
         rt.block_on(async {
             let _listeners = ctx
                 .on("session/disposed", Arc::clone(&listener))
@@ -495,6 +549,14 @@ mod tests {
                 .on("session/event", listener)
                 .await
                 .expect("the event probe registers");
+            let _auto_listeners = ctx
+                .on("session/event-auto-resume", route_listener("auto"))
+                .await
+                .expect("the auto-resume face probe registers");
+            let _projection_listeners = ctx
+                .on("session/event-projection", route_listener("projection"))
+                .await
+                .expect("the projection face probe registers");
             ctx.provide(
                 "session-persistence",
                 Invoker::new(Arc::new(DrainReply(reply))),
@@ -510,6 +572,21 @@ mod tests {
             vec!["s1".to_owned(), "s2".to_owned()],
             "both drained records reached their listeners before shutdown returned"
         );
+        let routed = routed.lock().expect("route sink");
+        let auto = routed
+            .iter()
+            .find(|(route, _)| route == "auto")
+            .expect("the auto-resume face received the drained turn/end");
+        assert_eq!(auto.1["event"]["data"]["reason"]["kind"], "max-tokens");
+        let projection = routed
+            .iter()
+            .find(|(route, _)| route == "projection")
+            .expect("the projection face received the drained turn/end");
+        assert_eq!(
+            projection.1["event"]["data"],
+            serde_json::json!({"turn": 1, "reason": {"kind": "max-tokens"}})
+        );
+        drop(routed);
     }
 
     /// The relay is the pump lane's emit leg: a lane thread carries no tokio
@@ -600,7 +677,7 @@ mod tests {
 
         let routes = session_event_routes(&record(
             "turn/end",
-            serde_json::json!({"turn": 3, "reason": {"kind": "completed"}}),
+            serde_json::json!({"turn": 3, "reason": {"kind": "aborted", "reason": {"kind": "disposed"}}}),
         ));
         let names: Vec<&str> = routes.iter().map(|(name, _)| *name).collect();
         assert_eq!(
@@ -608,10 +685,27 @@ mod tests {
             vec![
                 "session/event-count",
                 "session/event-turn",
-                "session/event-projection"
+                "session/event-projection",
+                "session/event-auto-resume"
             ]
         );
-        assert_eq!(routes[1].1["event"]["data"], serde_json::json!({"turn": 3}));
+        assert_eq!(
+            routes[1].1["event"]["data"],
+            serde_json::json!({"turn": 3}),
+            "the workspace-changes turn face stays minimal"
+        );
+
+        let routes = session_event_routes(&record("turn/start", serde_json::json!({"turn": 1})));
+        let names: Vec<&str> = routes.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "session/event-count",
+                "session/event-turn",
+                "session/event-projection",
+                "session/event-auto-resume"
+            ]
+        );
 
         let routes = session_event_routes(&record(
             "sandbox/mode",
@@ -631,6 +725,77 @@ mod tests {
         assert_eq!(
             routes.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
             vec!["session/event-count"]
+        );
+    }
+
+    #[test]
+    fn session_event_routes_keep_turn_end_reason_for_projection() {
+        let payload = serde_json::json!({
+            "sessionId": "s1",
+            "event": {
+                "type": "turn/end",
+                "seq": 7,
+                "time": 8,
+                "data": {"turn": 3, "reason": {"kind": "max-tokens"}},
+            },
+        });
+        let routes = session_event_routes(&payload);
+        let projection = routes
+            .iter()
+            .find(|(name, _)| *name == "session/event-projection")
+            .expect("the projection route exists");
+        assert_eq!(
+            projection.1["event"]["data"],
+            serde_json::json!({"turn": 3, "reason": {"kind": "max-tokens"}}),
+            "a missing reason would make the goal driver miss max-tokens/disposed aborts"
+        );
+    }
+
+    #[test]
+    fn session_event_routes_route_session_title_only_to_auto_resume() {
+        let payload = serde_json::json!({
+            "sessionId": "s1",
+            "event": {
+                "type": "session/title",
+                "seq": 9,
+                "time": 10,
+                "data": {"title": "Renamed"},
+            },
+        });
+        let routes = session_event_routes(&payload);
+        assert_eq!(
+            routes.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            vec!["session/event-count", "session/event-auto-resume"],
+            "title changes must not wake the full transcript/title faces"
+        );
+        assert_eq!(
+            routes[1].1, payload,
+            "the auto-resume face carries the event row"
+        );
+    }
+
+    #[test]
+    fn session_event_routes_keep_unobserved_events_count_only() {
+        let payload = serde_json::json!({
+            "sessionId": "s1",
+            "event": {"type": "step/end", "seq": 3, "time": 4, "data": {"turn": 1}},
+        });
+        let routes = session_event_routes(&payload);
+        assert_eq!(
+            routes.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            vec!["session/event-count"],
+            "an event without a consumer face never fans out"
+        );
+    }
+
+    #[test]
+    fn session_event_routes_tolerate_a_record_without_event_object() {
+        let payload = serde_json::json!({"sessionId": "s1", "event": "malformed"});
+        let routes = session_event_routes(&payload);
+        assert_eq!(
+            routes.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            vec!["session/event-count"],
+            "a malformed row degrades to the identity-only count face instead of panicking"
         );
     }
 }

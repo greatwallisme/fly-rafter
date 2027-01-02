@@ -29,6 +29,7 @@ Fly Rafter 宿主二进制：装配器 + 事件泵 + 入口分发；宿主对 ag
 - 退出：runner 经 `headless/exit {code}` emit 请求退出；`exit_watcher` 送入关停通道，`serve_until_shutdown` 在信号与退出通道之间 select。
 - 运行期 reconcile：`LiveTree.reconciler` 为共享锁持有的 `Reconciler`（bridge 监听器与 shutdown 共用）；bridge 经 `FiberHandle::dispose` 在 retire 前摘除。
 - 启动事实：app argv 快照与 model facts 烘进入口插件行 config，再由插件自 provide 的 startup 服务在 boot 窗中继回插件。launcher 在 layered env 装载后、runtime 创建前写 `FR_PROFILE` / `FR_PROFILE_DIR` 进程事实（settings/plugin-inventory/agent-preset 读取；`.env` 同名值被 launcher profile 覆盖）。
+- 定向事件路由（Phase 10.7）：`session/event-projection` 的 `turn/end` data 保留 `reason`（goal-round-driver 消费）；`turn/start`/`turn/end`/`session/title` 追加 `session/event-auto-resume` 完整事件行（auto-resume 消费）；无消费面事件只走 `session/event-count`；缺 `event` 对象的畸形记录退化为 count 行且不 panic。
 
 ## 失败路径与不变量
 

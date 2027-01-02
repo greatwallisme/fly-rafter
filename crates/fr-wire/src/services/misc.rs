@@ -39,6 +39,10 @@ pub mod events {
     /// Targeted session-event routing: the minimal `sandbox/mode` row
     /// (type + mode) for the ptc observer.
     pub const EVENT_SESSION_SANDBOX: &str = "session/event-sandbox";
+    /// Targeted session-event routing: the full event row for the
+    /// session-auto-resume observer (`turn/start`, `turn/end`, and
+    /// `session/title` only; the unobserved transcript stays off this face).
+    pub const EVENT_SESSION_AUTO_RESUME: &str = "session/event-auto-resume";
     /// Serial: one agent was entered and is ready for per-agent
     /// initialization (the dsh `agent/created`; the fr wire names the
     /// session and lifecycle source instead of the live agent object).

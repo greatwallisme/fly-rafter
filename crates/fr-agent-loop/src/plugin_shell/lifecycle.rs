@@ -1,11 +1,11 @@
 use super::{
     CreateRequest, LiveSetRequest, METHOD_CANCEL, METHOD_CREATE, METHOD_CREATE_FROM_DATA,
     METHOD_DISPOSE, METHOD_FOLD, METHOD_FOLD_INBOX, METHOD_FOLLOWUP, METHOD_INBOX_CLEAR,
-    METHOD_INBOX_MUTATE, METHOD_INJECT, METHOD_LIST, METHOD_LIVE, METHOD_LIVE_SET,
-    METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT,
-    METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, METHOD_VIEW_INBOX,
-    ResumeRequest, SERVICE_NAME, SessionRequest, Shared, ShellState, dispatch, parse,
-    session_mailbox,
+    METHOD_INBOX_MUTATE, METHOD_INBOX_PREPEND, METHOD_INJECT, METHOD_LIST, METHOD_LIVE,
+    METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
+    METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS,
+    METHOD_STEER, METHOD_VIEW_INBOX, ResumeRequest, SERVICE_NAME, SessionRequest, Shared,
+    ShellState, dispatch, parse, session_mailbox,
 };
 use crate::agent_events::AgentEvents;
 use crate::driver::AgentOptions;
@@ -100,6 +100,7 @@ pub(super) const fn session_method_entry(method: u32) -> Option<&'static str> {
         METHOD_MAINTENANCE_END => "maintenance-end",
         METHOD_INBOX_MUTATE => "inbox-mutate",
         METHOD_INBOX_CLEAR => "inbox-clear",
+        METHOD_INBOX_PREPEND => "inbox-prepend",
         _ => return None,
     })
 }

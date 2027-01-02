@@ -155,10 +155,10 @@ impl DriverSeams for WireSeams {
         )
     }
 
-    fn steer(&self, session: &str, message: &Value) -> Result<(), String> {
+    fn prepend(&self, session: &str, message: &Value) -> Result<(), String> {
         self.agent_ok(
-            fr_wire::services::agent::METHOD_STEER,
-            &json!({ "sessionId": session, "message": message }),
+            fr_wire::services::agent::METHOD_INBOX_PREPEND,
+            &json!({ "sessionId": session, "message": message, "wakeup": true }),
         )
     }
 

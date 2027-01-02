@@ -32,6 +32,18 @@ pub(super) struct MessageRequest {
     pub(super) selection: Option<RouteSelection>,
 }
 
+/// `inbox-prepend` payload: the dsh `agent.inbox.prepend('next-step', …)`
+/// face plus the fr `wakeup` extension (the restore path is asynchronous,
+/// so the caller may ask the loop to start a turn when it is idle).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PrependRequest {
+    pub(super) session_id: String,
+    pub(super) message: Message,
+    #[serde(default)]
+    pub(super) wakeup: bool,
+}
+
 /// `cancel` payload (dsh `cancel(cause, { keepInbox })`).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -765,3 +765,25 @@ fn preset_refusal(text: &str) -> RpcResult {
     }
     super::internal(format!("failed to resolve the agent preset: {text}"))
 }
+
+/// Maps one cold-session resume refusal (the dsh `resolveAgent` error arms):
+/// not found → `session/not-found`; another writer's lease →
+/// `session/writer-held` (details `{sessionId}`); anything else stays
+/// `gateway/internal`.
+pub(super) fn resume_failure(session_id: &str, error: &str) -> RpcResult {
+    if error.contains("not found") {
+        return super::failure(
+            "session/not-found",
+            format!("session \"{session_id}\" not found"),
+            json!({ "sessionId": session_id }),
+        );
+    }
+    if let Some(message) = fr_wire::outbound::coded_error_detail(error, "session/writer-held") {
+        return super::failure(
+            "session/writer-held",
+            message,
+            json!({ "sessionId": session_id }),
+        );
+    }
+    super::internal(format!("session resume failed: {error}"))
+}

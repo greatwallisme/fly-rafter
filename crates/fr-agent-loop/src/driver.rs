@@ -373,6 +373,33 @@ impl LoopDriver {
                     drop(self.throw_error(error));
                 }
             }
+            // Prepends one input at the head of an inbox queue (the dsh
+            // `agent.inbox.prepend` closure face). A duplicate id already
+            // pending in either queue is skipped (dsh `restoreOtherClaimed`);
+            // `wakeup` starts a turn when the loop is idle.
+            InboundCommand::PrependInput {
+                target,
+                message,
+                wakeup,
+            } => {
+                let waking_after_abort = wakeup && self.non_idle_aborted();
+                let already_pending = fr_wire::inbox::message_id(&message)
+                    .is_some_and(|id| self.state.inbox().contains(id));
+                if !already_pending {
+                    let result = self
+                        .state
+                        .inbox_mut()
+                        .prepend(target, message)
+                        .map_err(DriverError::Inbox);
+                    if let Err(error) = result {
+                        drop(self.throw_error(error));
+                        return;
+                    }
+                }
+                if wakeup {
+                    self.wake_driver(waking_after_abort);
+                }
+            }
         }
     }
     /// Applies one queued-occurrence mutation to the folded inbox (the

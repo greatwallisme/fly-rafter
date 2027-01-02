@@ -47,8 +47,8 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "session-title",
 ];
 
-/// The descriptor listen ids.
-const EVENT_SESSION_EVENT: u32 = 1;
+/// The descriptor listen id for the targeted auto-resume event face.
+const EVENT_SESSION_AUTO_RESUME: u32 = 1;
 
 /// The `sessionAutoResume` service method selectors.
 pub const METHOD_DESCRIBE: u32 = fr_wire::services::session_auto_resume::METHOD_DESCRIBE;
@@ -76,7 +76,7 @@ fn descriptor_json() -> String {
         "provide": PROVIDED_SERVICES,
         "inject": INJECTED_SERVICES,
         "listen": {
-            fr_wire::services::events::EVENT_SESSION: EVENT_SESSION_EVENT,
+            fr_wire::services::events::EVENT_SESSION_AUTO_RESUME: EVENT_SESSION_AUTO_RESUME,
         },
     })
     .to_string()
@@ -405,7 +405,7 @@ pub unsafe extern "C" fn call(
 /// Runs one serial event listener crossing: parses the payload and feeds the
 /// core's observer fast path (no cross-plugin call).
 pub fn handle_event(state: &ShellState, event: u32, payload: &[u8]) {
-    if event != EVENT_SESSION_EVENT {
+    if event != EVENT_SESSION_AUTO_RESUME {
         return;
     }
     let Ok(value) = serde_json::from_slice::<Value>(payload) else {

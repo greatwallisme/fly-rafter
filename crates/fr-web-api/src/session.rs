@@ -574,17 +574,7 @@ pub(crate) fn ensure_live(services: &dyn Services, session_id: &str) -> Result<(
     services
         .call(agent::SERVICE_NAME, agent::METHOD_RESUME, &resume)
         .map(|_reply| ())
-        .map_err(|error| {
-            if error.contains("not found") {
-                failure(
-                    "session/not-found",
-                    format!("session \"{session_id}\" not found"),
-                    json!({ "sessionId": session_id }),
-                )
-            } else {
-                internal(format!("session resume failed: {error}"))
-            }
-        })
+        .map_err(|error| create::resume_failure(session_id, &error))
 }
 
 fn prompt(

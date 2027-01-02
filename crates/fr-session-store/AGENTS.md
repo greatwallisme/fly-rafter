@@ -30,6 +30,7 @@
 - 只实现 v4；世代命名永不改名；日志追加式。
 - create hook 失败时关闭句柄并回滚，id 可重试；announce veto 经 disposed 关闭句柄。
 - 过期实例拒绝 create/open/fork；teardown 先 expire 再 dispose_all。
+- `session-resume` 的写占用拒绝（进程内 claim 或跨进程 `SessionWriteLease`）以 `session/writer-held: ` 前缀返回，供 Web/auto-resume 消费 dsh 稳定码；其他打开失败文本原样。
 - 未知方法按服务带拒绝（`unknown session-persistence method N` / `unknown session-data method N`）。
 
 ## 测试与合约

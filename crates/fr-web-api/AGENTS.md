@@ -36,7 +36,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 ## 失败路径与不变量
 
 - 未知方法 fail-loud（STATUS_FAILED + JSON error 体）。
-- 域失败答 dsh 错误码（`session/*`、`gateway/*`）；域服务不可达答 `gateway/internal`；绝不伪造业务值（`openWorkspacePath` 不伪造 `opened`、`searchStream` 无 provider 答 `available:false` 的 done 帧、`projections` 缺失答 `session/projections-unavailable`）。
+- 域失败答 dsh 错误码（`session/*`、`gateway/*`）；域服务不可达答 `gateway/internal`；绝不伪造业务值（`openWorkspacePath` 不伪造 `opened`、`searchStream` 无 provider 答 `available:false` 的 done 帧、`projections` 缺失答 `session/projections-unavailable`）。`ensure_live` 的冷会话 resume 失败映射：not found → `session/not-found`；`session/writer-held` token（`coded_error_detail`）→ `session/writer-held`（message 为 detail、details `{sessionId}`）；其他 → `gateway/internal`。
 - 服务名常量 owner 侧以测试钉住（附录 v3 §9.1 行表）。
 - descriptor 静态 inject 与附录行表逐字一致；provider 契约卡钉无环。
 - 体游标表在 `teardown` 前清空；无自有线程。

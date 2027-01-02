@@ -671,7 +671,7 @@ fn dispose_releases_the_lease_so_resume_reopens_in_process() {
     )
     .expect_err("a live session still owns the write lease");
     assert!(
-        refusal.contains("already owned"),
+        refusal.contains("already owned") && refusal.starts_with("session/writer-held: "),
         "the refusal names the write lease: {refusal}"
     );
 
@@ -815,7 +815,7 @@ fn resume_appends_the_ordinary_end_seed_marker() {
         &serde_json::json!({ "id": "m1" }),
     )
     .expect_err("second resume");
-    assert!(error.contains("already owned"), "{error}");
+    assert!(error.starts_with("session/writer-held: "), "{error}");
 }
 
 /// The resume write must start past what the handle already stores: the

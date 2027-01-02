@@ -1,11 +1,11 @@
 use super::{
     CancelRequest, EVENT_CHUNK_READY, EVENT_TOOLS_SETTLED, InboundCommand, InboxMutateAction,
     InboxMutateRequest, METHOD_CANCEL, METHOD_DESCRIBE, METHOD_FOLLOWUP, METHOD_INBOX_CLEAR,
-    METHOD_INBOX_MUTATE, METHOD_INJECT, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
-    METHOD_MAINTENANCE_POLL, METHOD_PROMPT_VARIABLE_MODEL, METHOD_PROMPT_VARIABLE_PROVIDER,
-    METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, MessageRequest, PLUGIN_NAME,
-    SERVICE_NAME, SendRequest, SessionMap, SessionRequest, SetOptionsRequest, StatusRequest,
-    WindowRequest, session_mailbox,
+    METHOD_INBOX_MUTATE, METHOD_INBOX_PREPEND, METHOD_INJECT, METHOD_MAINTENANCE_BEGIN,
+    METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_PROMPT_VARIABLE_MODEL,
+    METHOD_PROMPT_VARIABLE_PROVIDER, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER,
+    MessageRequest, PLUGIN_NAME, PrependRequest, SERVICE_NAME, SendRequest, SessionMap,
+    SessionRequest, SetOptionsRequest, StatusRequest, WindowRequest, session_mailbox,
 };
 use crate::driver::AgentOptions;
 use crate::inbox::InboxTarget;
@@ -238,6 +238,14 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
             return Ok(
                 serde_json::to_vec(&serde_json::json!({ "cleared": true })).unwrap_or_default()
             );
+        }
+        METHOD_INBOX_PREPEND => {
+            let request: PrependRequest = parse(payload, "inbox-prepend")?;
+            session_mailbox(sessions, &request.session_id).enqueue(InboundCommand::PrependInput {
+                target: InboxTarget::NextStep,
+                message: request.message,
+                wakeup: request.wakeup,
+            });
         }
         METHOD_PROMPT_VARIABLE_PROVIDER => return prompt_variable(payload, true),
         METHOD_PROMPT_VARIABLE_MODEL => return prompt_variable(payload, false),

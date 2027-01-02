@@ -56,3 +56,9 @@
 - `terminals_browser` 新增 `METHOD_WATCH_OPEN = 4013`（`{sessionId}` → `{stream:{streamId, open: WebTerminalInfo[]}}`）与 `METHOD_WATCH_POLL = 4014`（`{streamId, cursor}` → `{frames, cursor, closed}`）：整名单 list 活体流（dsh `TerminalController.watch`）。
 - `storage_domain` 新增 `METHOD_DELETE_RECORDS = 12`（`{domain, table, keys}` → `{deleted}`）：单 domain 写的批删（dsh `KvTable.deleteMany`）。
 - `workspace` 新增 `METHOD_ARCHIVED_SESSION_IDS = 21`（`{}` → `{archivedSessionIds}`）：subagent 归档祖先门专用读。
+
+## 服务面与事件（Phase 10.7）
+
+- `agent` 新增 `METHOD_INBOX_PREPEND = 28`（`{sessionId, message, wakeup?}` → `{queued:true}`）：dsh `agent.inbox.prepend('next-step', …)` 入队面，默认不唤醒；`wakeup:true` 在空闲时启动 turn（fr 异步恢复扩展），重复 pending id 跳过。
+- `events` 新增 `EVENT_SESSION_AUTO_RESUME = "session/event-auto-resume"`（`turn/start`/`turn/end`/`session/title` 的完整事件行定向面）；`EVENT_SESSION_PROJECTION` 的 `turn/end` data 保留 `reason`。
+- `outbound::coded_error_detail(detail, code)`：从一层或多层 `{"error":"…"}` 信封提取 `"<code>: <detail>"` 的 detail；code 必须位于解包后消息头（内嵌 token 不匹配），缺失返回 `None`（`session/writer-held` 等稳定码的消费侧统一解析）。

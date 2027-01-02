@@ -49,6 +49,18 @@ pub enum InboundCommand {
     /// Clears every pending inbox occurrence (the dsh `agent.inbox.clear()`
     /// carrier the subagent fork step uses).
     ClearInbox,
+    /// Prepends one input at the head of an inbox queue (the dsh
+    /// `agent.inbox.prepend` closure face). `wakeup` starts a turn when the
+    /// loop is idle (fr extension for the asynchronous restore path; default
+    /// false); an id already pending in either queue is skipped.
+    PrependInput {
+        /// Which inbox queue the input targets.
+        target: InboxTarget,
+        /// The queued user message.
+        message: Message,
+        /// Whether the entry wakes an idle driver.
+        wakeup: bool,
+    },
 }
 
 /// Why the loop's retry-backoff park ended (the `wait_retry_backoff`

@@ -135,13 +135,14 @@ pub trait DriverSeams: std::fmt::Debug + Send + Sync {
     /// The wire refusal text.
     fn inbox_remove(&self, session: &str, message_id: &str) -> Result<(), String>;
 
-    /// Queues one message for the next step boundary with wake (the fr
-    /// restore carrier for dsh `inbox.prepend('next-step', …)`).
+    /// Prepends one message at the head of the next-step inbox (dsh
+    /// `agent.inbox.prepend('next-step', …)`), waking an idle loop because
+    /// the fr restore runs asynchronously after the rejected turn settled.
     ///
     /// # Errors
     ///
     /// The wire refusal text.
-    fn steer(&self, session: &str, message: &Value) -> Result<(), String>;
+    fn prepend(&self, session: &str, message: &Value) -> Result<(), String>;
 
     /// Flushes the session persistence writer (dsh `sessions.flush`).
     ///
@@ -742,11 +743,23 @@ impl Driver {
     /// scheduling work.
     fn flush_pending_flags(&self, session: &str) {
         let restore = self.with_state(session, |state| std::mem::take(&mut state.pending_restore));
-        for message in restore {
-            if let Err(error) = self.seams.steer(session, &message) {
+        // dsh prepends each retained message in reverse so the original
+        // claimed order survives at the head of next-step. On the first
+        // refusal, retain that message and every earlier one for the next
+        // drive pass instead of dropping already-claimed input.
+        for (index, message) in restore.iter().enumerate().rev() {
+            if let Err(error) = self.seams.prepend(session, message) {
+                let message_id = message_id_of(message).unwrap_or("<unknown>");
                 self.seams.warn(&format!(
-                    "could not restore a claimed message for agent \"{session}\": {error}"
+                    "could not restore claimed message \"{message_id}\" for agent \"{session}\": {error}; retaining the remaining messages for the next drive"
                 ));
+                let retained = restore[..=index].to_vec();
+                self.with_state(session, |state| {
+                    let mut merged = retained;
+                    merged.append(&mut state.pending_restore);
+                    state.pending_restore = merged;
+                });
+                break;
             }
         }
         let rejected = self.with_state(session, |state| state.pending_prompt_rejected.take());
@@ -1266,8 +1279,8 @@ impl Driver {
     /// Queues the other messages a rejected step batch claimed for the
     /// next-step restore (dsh `restoreOtherClaimed`): the submitted round
     /// message and round-zero goal messages stay dropped; the worker
-    /// steers the rest back into next-step in their original order (fr's
-    /// steer appends rather than prepending at the front).
+    /// prepends the rest back at the head of next-step in their original
+    /// order.
     fn queue_restore(&self, session: &str, messages: &[Value], submitted_id: &str) {
         self.with_state(session, |state| {
             let retained: Vec<Value> = messages

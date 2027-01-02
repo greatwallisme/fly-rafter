@@ -1,11 +1,12 @@
 use super::{
     CancelCause, InboundCommand, LifecycleArm, METHOD_CANCEL, METHOD_CREATE,
     METHOD_CREATE_FROM_DATA, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE,
-    METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
-    METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS,
-    METHOD_STATUS, METHOD_STEER, PLUGIN_NAME, SessionMap, ShellState, dispatch, dispatch_lifecycle,
-    dispatch_routed, handle_chunk_ready, handle_tools_settled, parent_lifecycle_arm,
-    realm_adopt_handshake, session_mailbox, shutdown_and_join,
+    METHOD_INBOX_PREPEND, METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN,
+    METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME,
+    METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, PLUGIN_NAME, SessionMap,
+    ShellState, dispatch, dispatch_lifecycle, dispatch_routed, handle_chunk_ready,
+    handle_tools_settled, parent_lifecycle_arm, realm_adopt_handshake, session_mailbox,
+    shutdown_and_join,
 };
 use crate::driver::AgentOptions;
 use crate::inbox::InboxTarget;
@@ -431,6 +432,62 @@ fn four_entries_queue_inputs_with_their_targets() {
                 wakeup: true,
             },
         ]
+    );
+}
+
+#[test]
+fn inbox_prepend_queues_a_non_waking_next_step_input() {
+    let map = empty_map();
+    let payload = input_payload("restored");
+    let reply = dispatch(METHOD_INBOX_PREPEND, payload.to_string().as_bytes(), &map)
+        .expect("inbox prepend");
+    let reply: serde_json::Value = serde_json::from_slice(&reply).expect("reply JSON");
+    assert_eq!(reply["queued"], true);
+    assert_eq!(
+        session_mailbox(&map, "s1").drain_commands(),
+        vec![InboundCommand::PrependInput {
+            target: InboxTarget::NextStep,
+            message: user_message("restored"),
+            wakeup: false,
+        }]
+    );
+}
+
+#[test]
+fn inbox_prepend_accepts_the_wakeup_extension() {
+    let map = empty_map();
+    let mut payload = input_payload("waking");
+    payload["wakeup"] = serde_json::json!(true);
+    dispatch(METHOD_INBOX_PREPEND, payload.to_string().as_bytes(), &map)
+        .expect("waking inbox prepend");
+    assert_eq!(
+        session_mailbox(&map, "s1").drain_commands(),
+        vec![InboundCommand::PrependInput {
+            target: InboxTarget::NextStep,
+            message: user_message("waking"),
+            wakeup: true,
+        }]
+    );
+}
+
+#[test]
+fn the_session_method_entry_table_covers_inbox_prepend() {
+    assert_eq!(
+        super::lifecycle::session_method_entry(super::METHOD_INBOX_PREPEND),
+        Some("inbox-prepend"),
+        "a realm child must route the new session-scoped method locally"
+    );
+}
+
+#[test]
+fn inbox_prepend_rejects_a_malformed_payload() {
+    let map = empty_map();
+    let error = dispatch(METHOD_INBOX_PREPEND, b"not-json", &map)
+        .expect_err("a malformed prepend payload refuses");
+    assert!(error.contains("inbox-prepend"), "{error}");
+    assert_eq!(
+        session_mailbox(&map, "s1").drain_commands(),
+        Vec::<InboundCommand>::new()
     );
 }
 
